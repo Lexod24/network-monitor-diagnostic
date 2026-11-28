@@ -4469,6 +4469,28 @@ namespace NetworkMonitorApp
         public static int Run(string outputPath)
         {
             List<string> results = new List<string>();
+            bool cleanupBulkSelection = false;
+            try
+            {
+                using (TemporaryCleanupPage cleanupPage = new TemporaryCleanupPage())
+                {
+                    System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    System.Reflection.FieldInfo selectField = typeof(TemporaryCleanupPage).GetField("selectAllCheckBox", flags);
+                    System.Reflection.FieldInfo categoriesField = typeof(TemporaryCleanupPage).GetField("categories", flags);
+                    CheckBox selectAll = selectField == null ? null : selectField.GetValue(cleanupPage) as CheckBox;
+                    List<CleanupCategory> cleanupCategories = categoriesField == null ? null : categoriesField.GetValue(cleanupPage) as List<CleanupCategory>;
+                    if (selectAll != null && cleanupCategories != null && cleanupCategories.Count > 0)
+                    {
+                        selectAll.Checked = true;
+                        bool allChecked = cleanupCategories.All(delegate(CleanupCategory category) { return category.Selected.Checked; });
+                        selectAll.Checked = false;
+                        bool allUnchecked = cleanupCategories.All(delegate(CleanupCategory category) { return !category.Selected.Checked; });
+                        cleanupBulkSelection = allChecked && allUnchecked;
+                    }
+                }
+            }
+            catch { }
+            results.Add((cleanupBulkSelection ? "PASS" : "FAIL") + " | cleanup select/deselect all | " + (cleanupBulkSelection ? "master control updates every cleanup category in both directions" : "bulk category selection did not complete"));
             DateTime memoryNow = new DateTime(2026, 1, 1, 0, 1, 0, DateTimeKind.Local);
             bool memoryPolicy = !MemoryOptimizerPolicy.ShouldOptimize(false, 5, 15, memoryNow.AddSeconds(-40), memoryNow, null, 5, false) &&
                 !MemoryOptimizerPolicy.ShouldOptimize(true, 15, 15, memoryNow.AddSeconds(-40), memoryNow, null, 5, false) &&
