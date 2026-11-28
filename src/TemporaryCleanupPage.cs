@@ -54,6 +54,8 @@ namespace NetworkMonitorApp
         private readonly Label selectedDetails;
         private readonly Label status;
         private readonly Label categoriesHeading;
+        private Label browserSectionHeading;
+        private Panel browserSectionRule;
         private readonly Label previewHeading;
         private readonly TextBox previewText;
         private readonly CheckBox selectAllCheckBox;
@@ -234,8 +236,18 @@ namespace NetworkMonitorApp
         private void CreateCategoryCards()
         {
             int y = 0;
+            bool browserSectionCreated = false;
             foreach (CleanupCategory category in categories)
             {
+                if (category.IsBrowserCategory && !browserSectionCreated)
+                {
+                    browserSectionCreated = true;
+                    browserSectionHeading = new Label { Location = new Point(8, y), Size = new Size(190, 22), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Sapphire, BackColor = LiquidGlassTheme.Window, AutoEllipsis = true };
+                    categoryList.Controls.Add(browserSectionHeading);
+                    browserSectionRule = new Panel { Location = new Point(8, y + 25), Size = new Size(Math.Max(220, categoryList.ClientSize.Width - 26), 1), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = LiquidGlassTheme.Stroke };
+                    categoryList.Controls.Add(browserSectionRule);
+                    y += 34;
+                }
                 SoftSurfacePanel card = new SoftSurfacePanel { Location = new Point(0, y), Size = new Size(Math.Max(400, categoryList.ClientSize.Width - 18), 66), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 12, Padding = new Padding(10) };
                 category.Card = card;
                 category.Selected = new CheckBox { Location = new Point(12, 18), Size = new Size(22, 24), AutoSize = false, Checked = false, BackColor = Color.Transparent, ForeColor = LiquidGlassTheme.Text, Cursor = Cursors.Hand };
@@ -277,6 +289,7 @@ namespace NetworkMonitorApp
             heading.Text = ro ? "Curățare fișiere temporare" : "Temporary file cleanup";
             subtitle.Text = ro ? "Scanează și previzualizează fișierele. Se șterg numai categoriile bifate de tine." : "Scan and preview files first. Only categories you select are deleted.";
             categoriesHeading.Text = ro ? "Categorii temporare" : "Temporary file categories";
+            if (browserSectionHeading != null) browserSectionHeading.Text = ro ? "Date din browser" : "Browser data";
             scanButton.Text = ro ? "Scanează" : "Scan";
             cleanButton.Text = ro ? "Șterge selecția" : "Clean selected";
             status.Text = ro
