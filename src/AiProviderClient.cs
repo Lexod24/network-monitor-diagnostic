@@ -325,7 +325,7 @@ namespace NetworkMonitorApp
             }
             catch (Exception)
             {
-                MessageBox.Show(this, Localization.Get(romanian ? AppLanguage.Romanian : AppLanguage.English, "AIProviderSaveError"), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                GlassMessageDialog.Show(this, Localization.Get(romanian ? AppLanguage.Romanian : AppLanguage.English, "AIProviderSaveError"), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 DialogResult = DialogResult.None;
             }
         }

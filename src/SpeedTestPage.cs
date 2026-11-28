@@ -208,7 +208,7 @@ namespace NetworkMonitorApp
             Controls.Add(heading);
             Controls.Add(subtitle);
 
-            SoftSurfacePanel controls = new SoftSurfacePanel { Location = new Point(24, 105), Size = new Size(1188, 126), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(14) };
+            SoftSurfacePanel controls = new SoftSurfacePanel { Location = new Point(24, 105), Size = new Size(1188, 126), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(14), AutoScroll = true };
             Controls.Add(controls);
             providerLabel = new Label { AutoSize = true, Location = new Point(18, 16), Font = new Font("Segoe UI", 8.5F), ForeColor = LiquidGlassTheme.SecondaryText };
             controls.Controls.Add(providerLabel);
@@ -253,7 +253,15 @@ namespace NetworkMonitorApp
             Label empty = new Label { TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill, Font = new Font("Segoe UI", 10F), ForeColor = LiquidGlassTheme.SecondaryText };
             empty.Name = "emptyState";
             browserHost.Controls.Add(empty);
-            Resize += delegate { controls.Width = Math.Max(660, ClientSize.Width - 48); disclosure.Width = Math.Max(600, ClientSize.Width - 60); browserSurface.Width = Math.Max(600, ClientSize.Width - 48); browserSurface.Height = Math.Max(300, ClientSize.Height - 329); };
+            Resize += delegate
+            {
+                int contentWidth = Math.Max(320, ClientSize.Width - 48);
+                controls.Width = contentWidth;
+                disclosure.Width = Math.Max(280, contentWidth - 12);
+                browserSurface.Width = contentWidth;
+                browserSurface.Height = Math.Max(220, ClientSize.Height - 329);
+                status.Width = Math.Max(280, controls.ClientSize.Width - 36);
+            };
             UpdateLanguage();
         }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Text;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -27,6 +28,7 @@ internal static class LoadLatencyWebView2Smoke
     {
         private readonly WebView2 view;
         private readonly Timer timeout;
+        private bool bootstrapLoaded;
 
         internal SmokeForm()
         {
@@ -53,13 +55,13 @@ internal static class LoadLatencyWebView2Smoke
             {
                 WebView2EmbeddedRuntime.PrepareNativeLoader();
                 await view.EnsureCoreWebView2Async();
-                bool allowInitialLocalDocument = true;
+                bool allowInitialBootstrap = true;
                 view.CoreWebView2.NavigationStarting += delegate(object navigationSender, CoreWebView2NavigationStartingEventArgs navigationArgs)
                 {
-                    if (allowInitialLocalDocument && navigationArgs.Uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase))
+                    if (allowInitialBootstrap && String.Equals(navigationArgs.Uri, LoadLatencyTestPolicy.BootstrapUri, StringComparison.OrdinalIgnoreCase))
                     {
-                        allowInitialLocalDocument = false;
-                        diagnostics.AppendLine("Allowed initial local document navigation.");
+                        allowInitialBootstrap = false;
+                        diagnostics.AppendLine("Allowed the fixed Cloudflare same-origin bootstrap page.");
                         return;
                     }
                     Uri uri;
@@ -74,6 +76,17 @@ internal static class LoadLatencyWebView2Smoke
                 {
                     if (!navigationArgs.IsSuccess) diagnostics.AppendLine("Navigation error: " + navigationArgs.WebErrorStatus);
                 };
+                view.CoreWebView2.NavigationCompleted += async delegate(object navigationSender, CoreWebView2NavigationCompletedEventArgs navigationArgs)
+                {
+                    if (!navigationArgs.IsSuccess || bootstrapLoaded) return;
+                    Uri current;
+                    if (!Uri.TryCreate(view.Source == null ? null : view.Source.ToString(), UriKind.Absolute, out current) ||
+                        !String.Equals(current.AbsoluteUri, LoadLatencyTestPolicy.BootstrapUri, StringComparison.OrdinalIgnoreCase)) return;
+                    bootstrapLoaded = true;
+                    string page = "<!doctype html><html><body><script>window.chrome.webview.postMessage(JSON.stringify({type:'ready',origin:location.origin}));</script></body></html>";
+                    string writePage = "document.open();document.write(" + new JavaScriptSerializer().Serialize(page) + ");document.close();";
+                    await view.CoreWebView2.ExecuteScriptAsync(writePage);
+                };
                 view.CoreWebView2.WebMessageReceived += delegate(object messageSender, CoreWebView2WebMessageReceivedEventArgs messageArgs)
                 {
                     string message = messageArgs.TryGetWebMessageAsString();
@@ -83,17 +96,22 @@ internal static class LoadLatencyWebView2Smoke
                         timeout.Stop();
                         Close();
                     }
-                    else if (message == "{\"type\":\"ready\"}")
+                    else if (message != null && message.Contains("\"type\":\"ready\"") && message.Contains("\"origin\":\"https://speed.cloudflare.com\""))
                     {
                         exitCode = 0;
-                        diagnostics.AppendLine("PASS: hidden WebView2 loaded the measurement module and sent ready; no start command or external test traffic was sent.");
+                        diagnostics.AppendLine("PASS: hidden WebView2 loaded the fixed Cloudflare bootstrap page, preserved its same-origin context through document replacement, and sent ready; no measurement payload was sent.");
+                        timeout.Stop();
+                        Close();
+                    }
+                    else if (message != null && message.Contains("\"type\":\"ready\""))
+                    {
+                        diagnostics.AppendLine("FAIL: the injected page did not retain the Cloudflare origin: " + message);
                         timeout.Stop();
                         Close();
                     }
                     else diagnostics.AppendLine("Web message: " + message);
                 };
-                allowInitialLocalDocument = true;
-                view.NavigateToString(LoadLatencyTestPolicy.BuildModule(AppLanguage.English));
+                view.CoreWebView2.Navigate(LoadLatencyTestPolicy.BootstrapUri);
             }
             catch (Exception ex)
             {

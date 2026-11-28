@@ -182,7 +182,7 @@ namespace NetworkMonitorApp
             }
             catch (Exception ex)
             {
-                try { MessageBox.Show("Network Monitor could not finish the update. Your existing version was kept when possible.\r\n\r\n" + ex.Message, "Network Monitor update", MessageBoxButtons.OK, MessageBoxIcon.Warning); } catch { }
+                try { GlassMessageDialog.Show("Network Monitor could not finish the update. Your existing version was kept when possible.\r\n\r\n" + ex.Message, "Network Monitor update", MessageBoxButtons.OK, MessageBoxIcon.Warning); } catch { }
                 return 1;
             }
         }

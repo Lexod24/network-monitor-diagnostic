@@ -1938,6 +1938,261 @@ namespace NetworkMonitorApp
         }
     }
 
+    internal static class GlassMessageDialog
+    {
+        private static AppLanguage language = AppLanguage.English;
+
+        internal static void SetLanguage(AppLanguage value) { language = value; }
+
+        internal static DialogResult Show(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
+        {
+            return Show(null, text, caption, buttons, icon);
+        }
+
+        internal static DialogResult Show(IWin32Window owner, string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
+        {
+            using (GlassMessageForm dialog = new GlassMessageForm(text, caption, buttons, icon, language))
+                return owner == null ? dialog.ShowDialog() : dialog.ShowDialog(owner);
+        }
+
+        private sealed class GlassMessageForm : Form
+        {
+            private readonly AppLanguage language;
+            private readonly DialogResult closeResult;
+
+            internal GlassMessageForm(string message, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, AppLanguage selectedLanguage)
+            {
+                language = selectedLanguage;
+                string safeCaption = String.IsNullOrWhiteSpace(caption) ? Localization.Get(language, "AppTitle") : caption;
+                string safeMessage = message ?? String.Empty;
+                Text = safeCaption;
+                StartPosition = FormStartPosition.CenterParent;
+                FormBorderStyle = FormBorderStyle.None;
+                ShowInTaskbar = false;
+                ShowIcon = false;
+                ControlBox = false;
+                MinimizeBox = false;
+                MaximizeBox = false;
+                BackColor = LiquidGlassTheme.Window;
+                ForeColor = LiquidGlassTheme.Text;
+                Font = new Font("Segoe UI", 9F);
+
+                DialogResult safeClose = SafeCloseResult(buttons);
+                closeResult = safeClose;
+                Size working = GetWorkingAreaSize(Owner);
+                int width = Math.Min(580, Math.Max(420, working.Width - 48));
+                int messageWidth = width - 104;
+                using (Font messageFont = new Font("Segoe UI", 9.5F))
+                {
+                    Size measured = TextRenderer.MeasureText(safeMessage, messageFont, new Size(messageWidth, Int32.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                    int messageHeight = Math.Max(34, measured.Height + 2);
+                    int desiredHeight = 44 + Math.Max(88, messageHeight + 38) + 72;
+                    int height = Math.Min(desiredHeight, Math.Max(220, working.Height - 48));
+                    ClientSize = new Size(width, height);
+                    BuildContents(safeCaption, safeMessage, messageFont, messageWidth, messageHeight, buttons, icon, safeClose);
+                }
+
+                FormClosing += delegate { if (DialogResult == DialogResult.None) DialogResult = closeResult; };
+                GlassWindowEffects.Attach(this, true);
+            }
+
+            private void BuildContents(string caption, string message, Font messageFont, int messageWidth, int messageHeight, MessageBoxButtons buttons, MessageBoxIcon icon, DialogResult safeClose)
+            {
+                TableLayoutPanel shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = LiquidGlassTheme.Window, Margin = Padding.Empty };
+                shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+                shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
+                shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+                shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 72F));
+
+                Panel titleBar = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.WindowRaised, Padding = new Padding(18, 0, 8, 0), Margin = Padding.Empty };
+                Label title = new Label { Text = caption, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent, AutoEllipsis = true };
+                GlassButton close = new GlassButton { Text = "×", Size = new Size(34, 30), Dock = DockStyle.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 15F), Cursor = Cursors.Hand, AccessibleName = language == AppLanguage.Romanian ? "Închide" : "Close" };
+                close.Click += delegate { DialogResult = safeClose; Close(); };
+                titleBar.Controls.Add(title);
+                titleBar.Controls.Add(close);
+                titleBar.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(this); };
+                title.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(this); };
+                shell.Controls.Add(titleBar, 0, 0);
+
+                Panel body = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window, AutoScroll = true, Margin = Padding.Empty };
+                Label glyph = new Label { Text = IconGlyph(icon), Location = new Point(22, 20), Size = new Size(38, 38), TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI Semibold", 19F, FontStyle.Bold), ForeColor = IconColor(icon), BackColor = Color.Transparent, AccessibleName = IconName(icon, language) };
+                Label text = new Label { Text = message, Location = new Point(74, 22), Size = new Size(messageWidth, messageHeight), Font = messageFont, ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent, UseMnemonic = false, AutoEllipsis = false, AccessibleRole = AccessibleRole.StaticText };
+                body.Controls.Add(glyph);
+                body.Controls.Add(text);
+                shell.Controls.Add(body, 0, 1);
+
+                Panel footer = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 14, 18, 14), BackColor = LiquidGlassTheme.WindowRaised, Margin = Padding.Empty };
+                FlowLayoutPanel actions = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.RightToLeft, BackColor = Color.Transparent, Margin = Padding.Empty };
+                List<GlassButton> created = CreateButtons(buttons, language);
+                foreach (GlassButton button in created)
+                {
+                    button.Margin = new Padding(7, 0, 0, 0);
+                    actions.Controls.Add(button);
+                    if (button.DialogResult == PrimaryResult(buttons)) AcceptButton = button;
+                    if (button.DialogResult == safeClose) CancelButton = button;
+                }
+                footer.Controls.Add(actions);
+                shell.Controls.Add(footer, 0, 2);
+                Controls.Add(shell);
+            }
+
+            private static List<GlassButton> CreateButtons(MessageBoxButtons buttons, AppLanguage language)
+            {
+                List<GlassButton> result = new List<GlassButton>();
+                DialogResult[] values;
+                switch (buttons)
+                {
+                    case MessageBoxButtons.OKCancel: values = new[] { DialogResult.OK, DialogResult.Cancel }; break;
+                    case MessageBoxButtons.YesNo: values = new[] { DialogResult.Yes, DialogResult.No }; break;
+                    case MessageBoxButtons.YesNoCancel: values = new[] { DialogResult.Yes, DialogResult.No, DialogResult.Cancel }; break;
+                    case MessageBoxButtons.RetryCancel: values = new[] { DialogResult.Retry, DialogResult.Cancel }; break;
+                    case MessageBoxButtons.AbortRetryIgnore: values = new[] { DialogResult.Abort, DialogResult.Retry, DialogResult.Ignore }; break;
+                    default: values = new[] { DialogResult.OK }; break;
+                }
+                DialogResult primary = PrimaryResult(buttons);
+                foreach (DialogResult value in values)
+                {
+                    bool isPrimary = value == primary;
+                    GlassButton button = new GlassButton
+                    {
+                        Name = "message" + value + "Button",
+                        Text = ButtonText(value, language),
+                        Size = new Size(value == DialogResult.Cancel ? 108 : 96, 38),
+                        DialogResult = value,
+                        BackColor = isPrimary ? LiquidGlassTheme.Sapphire : LiquidGlassTheme.GlassInset,
+                        ForeColor = isPrimary ? Color.FromArgb(9, 15, 24) : LiquidGlassTheme.Text,
+                        Font = new Font("Segoe UI Semibold", 9F, isPrimary ? FontStyle.Bold : FontStyle.Regular),
+                        Cursor = Cursors.Hand,
+                        AccessibleName = ButtonText(value, language)
+                    };
+                    result.Add(button);
+                }
+                return result;
+            }
+
+            private static DialogResult PrimaryResult(MessageBoxButtons buttons)
+            {
+                switch (buttons)
+                {
+                    case MessageBoxButtons.YesNo:
+                    case MessageBoxButtons.YesNoCancel: return DialogResult.Yes;
+                    case MessageBoxButtons.RetryCancel: return DialogResult.Retry;
+                    case MessageBoxButtons.AbortRetryIgnore: return DialogResult.Retry;
+                    default: return DialogResult.OK;
+                }
+            }
+
+            private static DialogResult SafeCloseResult(MessageBoxButtons buttons)
+            {
+                switch (buttons)
+                {
+                    case MessageBoxButtons.YesNo: return DialogResult.No;
+                    case MessageBoxButtons.YesNoCancel:
+                    case MessageBoxButtons.OKCancel:
+                    case MessageBoxButtons.RetryCancel: return DialogResult.Cancel;
+                    case MessageBoxButtons.AbortRetryIgnore: return DialogResult.Abort;
+                    default: return DialogResult.OK;
+                }
+            }
+
+            private static string ButtonText(DialogResult result, AppLanguage language)
+            {
+                bool ro = language == AppLanguage.Romanian;
+                switch (result)
+                {
+                    case DialogResult.Yes: return ro ? "Da" : "Yes";
+                    case DialogResult.No: return ro ? "Nu" : "No";
+                    case DialogResult.Cancel: return ro ? "Anulează" : "Cancel";
+                    case DialogResult.Retry: return ro ? "Reîncearcă" : "Retry";
+                    case DialogResult.Abort: return ro ? "Abandonează" : "Abort";
+                    case DialogResult.Ignore: return ro ? "Ignoră" : "Ignore";
+                    default: return ro ? "OK" : "OK";
+                }
+            }
+
+            private static string IconGlyph(MessageBoxIcon icon)
+            {
+                if (icon == MessageBoxIcon.Warning || icon == MessageBoxIcon.Exclamation) return "!";
+                if (icon == MessageBoxIcon.Error || icon == MessageBoxIcon.Hand || icon == MessageBoxIcon.Stop) return "×";
+                if (icon == MessageBoxIcon.Question) return "?";
+                return "i";
+            }
+
+            private static Color IconColor(MessageBoxIcon icon)
+            {
+                if (icon == MessageBoxIcon.Warning || icon == MessageBoxIcon.Exclamation) return LiquidGlassTheme.Warning;
+                if (icon == MessageBoxIcon.Error || icon == MessageBoxIcon.Hand || icon == MessageBoxIcon.Stop) return LiquidGlassTheme.Danger;
+                if (icon == MessageBoxIcon.Question) return LiquidGlassTheme.Sapphire;
+                return LiquidGlassTheme.Good;
+            }
+
+            private static string IconName(MessageBoxIcon icon, AppLanguage language)
+            {
+                bool ro = language == AppLanguage.Romanian;
+                if (icon == MessageBoxIcon.Warning || icon == MessageBoxIcon.Exclamation) return ro ? "Avertisment" : "Warning";
+                if (icon == MessageBoxIcon.Error || icon == MessageBoxIcon.Hand || icon == MessageBoxIcon.Stop) return ro ? "Eroare" : "Error";
+                if (icon == MessageBoxIcon.Question) return ro ? "Întrebare" : "Question";
+                return ro ? "Informație" : "Information";
+            }
+
+            private static Size GetWorkingAreaSize(IWin32Window owner)
+            {
+                Control control = owner as Control;
+                Screen screen = control != null && control.IsHandleCreated ? Screen.FromControl(control) : Screen.PrimaryScreen;
+                return screen == null ? new Size(1024, 768) : screen.WorkingArea.Size;
+            }
+        }
+    }
+
+    internal sealed class AutoScrollWheelFilter : IMessageFilter
+    {
+        private const int WmMouseWheel = 0x020A;
+
+        public bool PreFilterMessage(ref Message message)
+        {
+            if (message.Msg != WmMouseWheel) return false;
+            Point pointer = Control.MousePosition;
+            ScrollableControl scrollable = null;
+            Form active = Form.ActiveForm;
+            if (active != null && active.Visible) scrollable = FindScrollableAt(active, pointer);
+            if (scrollable == null)
+            {
+                for (int i = Application.OpenForms.Count - 1; i >= 0 && scrollable == null; i--)
+                {
+                    Form form = Application.OpenForms[i];
+                    if (form != active && form.Visible) scrollable = FindScrollableAt(form, pointer);
+                }
+            }
+            if (scrollable == null) return false;
+
+            int delta = unchecked((short)((message.WParam.ToInt64() >> 16) & 0xffff));
+            if (delta == 0) return true;
+            int lines = SystemInformation.MouseWheelScrollLines;
+            if (lines <= 0) lines = 3;
+            int currentY = Math.Max(0, -scrollable.AutoScrollPosition.Y);
+            int maximumY = Math.Max(0, scrollable.VerticalScroll.Maximum - scrollable.VerticalScroll.LargeChange + 1);
+            int nextY = Math.Max(0, Math.Min(maximumY, currentY - (delta / SystemInformation.MouseWheelScrollDelta) * lines * 20));
+            int currentX = Math.Max(0, -scrollable.AutoScrollPosition.X);
+            scrollable.AutoScrollPosition = new Point(currentX, nextY);
+            return true;
+        }
+
+        private static ScrollableControl FindScrollableAt(Control control, Point pointer)
+        {
+            if (control == null || control.IsDisposed || !control.Visible ||
+                !control.RectangleToScreen(control.ClientRectangle).Contains(pointer)) return null;
+
+            ScrollableControl candidate = control as ScrollableControl;
+            if (candidate != null && (!candidate.AutoScroll || !candidate.VerticalScroll.Visible)) candidate = null;
+            foreach (Control child in control.Controls)
+            {
+                ScrollableControl nested = FindScrollableAt(child, pointer);
+                if (nested != null) candidate = nested;
+            }
+            return candidate;
+        }
+    }
+
     internal sealed class LiquidBackdropPanel : Panel
     {
         public LiquidBackdropPanel()
@@ -2715,6 +2970,7 @@ namespace NetworkMonitorApp
         private readonly GlassButton reportViewButton;
         private readonly GlassButton speedTestViewButton;
         private readonly Panel monitorPage;
+        private readonly AutoScrollWheelFilter scrollWheelFilter;
         private readonly Panel reportPage;
         private readonly SpeedTestPage speedTestPage;
         private readonly Panel viewHost;
@@ -2747,6 +3003,7 @@ namespace NetworkMonitorApp
         private bool aiAnalysisInProgress;
         private bool routeTraceInProgress;
         private bool loadLatencyInProgress;
+        private DateTime lastOpenLogsLaunchUtc = DateTime.MinValue;
         private readonly List<LoadLatencySessionMarker> loadLatencyMarkers = new List<LoadLatencySessionMarker>();
         private string reportAiExplanation;
         private string reportAiProvider;
@@ -2760,12 +3017,13 @@ namespace NetworkMonitorApp
             catch { }
             Text = Localization.Get(language, "AppTitle");
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(980, 700);
-            ClientSize = new Size(1260, 860);
+            Rectangle workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+            MinimumSize = new Size(Math.Min(980, Math.Max(640, workArea.Width - 40)), Math.Min(700, Math.Max(540, workArea.Height - 40)));
+            ClientSize = new Size(Math.Min(1260, Math.Max(MinimumSize.Width, workArea.Width - 40)), Math.Min(860, Math.Max(MinimumSize.Height, workArea.Height - 40)));
             Font = new Font("Segoe UI", 9F);
             BackColor = LiquidGlassTheme.Window;
 
-            Panel header = new Panel { Dock = DockStyle.Top, Height = 118, BackColor = Color.White, Padding = new Padding(26, 12, 24, 0) };
+            Panel header = new Panel { Dock = DockStyle.Top, Height = 154, BackColor = Color.White, Padding = new Padding(26, 12, 24, 0) };
             Controls.Add(header);
 
             headingLabel = new Label { Text = Localization.Get(language, "Heading"), Font = new Font("Segoe UI Semibold", 18F, FontStyle.Bold), AutoSize = true, Location = new Point(26, 14), ForeColor = Color.FromArgb(28, 31, 36) };
@@ -2782,7 +3040,7 @@ namespace NetworkMonitorApp
             header.Resize += delegate { languageSelector.Location = new Point(Math.Max(20, header.ClientSize.Width - languageSelector.Width - 26), 22); };
             languageSelector.Location = new Point(Math.Max(20, header.ClientSize.Width - languageSelector.Width - 26), 22);
 
-            FlowLayoutPanel tools = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, WrapContents = false, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 5, 0, 7), BackColor = Color.White };
+            FlowLayoutPanel tools = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 80, WrapContents = true, AutoScroll = true, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 4, 0, 4), BackColor = Color.White };
             header.Controls.Add(tools);
 
             routeTraceButton = CreateToolbarButton(Localization.Get(language, "RouteTraceButton"), 132);
@@ -2834,6 +3092,8 @@ namespace NetworkMonitorApp
             viewHost.BringToFront();
 
             monitorPage = new LiquidBackdropPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = LiquidGlassTheme.Window };
+            scrollWheelFilter = new AutoScrollWheelFilter();
+            Application.AddMessageFilter(scrollWheelFilter);
             reportPage = new LiquidBackdropPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = LiquidGlassTheme.Window, Visible = false };
             speedTestPage = new SpeedTestPage() { Visible = false };
             viewHost.Controls.Add(monitorPage);
@@ -2941,9 +3201,11 @@ namespace NetworkMonitorApp
             disconnectAiButton.Enabled = ChatGptPlanClient.IsConnected;
             FormClosing += MainFormClosing;
             ApplyLanguage();
+            GlassMessageDialog.SetLanguage(language);
             LiquidGlassTheme.ApplyTree(this, startStopButton);
             GlassWindowEffects.Attach(this, false);
             Shown += delegate { GlassWindowEffects.ApplyDarkScrollbars(this); CheckForUpdatesOnStartup(); };
+            FormClosed += delegate { Application.RemoveMessageFilter(scrollWheelFilter); };
             ShowMonitorView();
         }
 
@@ -2966,12 +3228,12 @@ namespace NetworkMonitorApp
             if (IsDisposed || update == null) return;
             if (monitoring)
             {
-                MessageBox.Show(this, Localization.Get(language, "UpdateDuringMonitoring"), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                GlassMessageDialog.Show(this, Localization.Get(language, "UpdateDuringMonitoring"), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
             string prompt = Localization.Format(language, "UpdateAvailablePrompt", update.Version.ToString());
-            if (MessageBox.Show(this, prompt, Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
+            if (GlassMessageDialog.Show(this, prompt, Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
             if (updateInstallStarted) return;
             updateInstallStarted = true;
             startStopButton.Enabled = false;
@@ -2985,7 +3247,7 @@ namespace NetworkMonitorApp
                     SafeBeginInvoke(delegate
                     {
                         if (IsDisposed) return;
-                        MessageBox.Show(this, Localization.Get(language, "UpdateReady"), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        GlassMessageDialog.Show(this, Localization.Get(language, "UpdateReady"), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                         try
                         {
                             AutoUpdater.StartApplyAndExit(staged, Process.GetCurrentProcess().Id, Application.ExecutablePath);
@@ -2996,7 +3258,7 @@ namespace NetworkMonitorApp
                             updateInstallStarted = false;
                             startStopButton.Enabled = true;
                             ApplyLanguage();
-                            MessageBox.Show(this, Localization.Format(language, "UpdateFailed", ex.Message), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            GlassMessageDialog.Show(this, Localization.Format(language, "UpdateFailed", ex.Message), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         }
                     });
                 }
@@ -3008,7 +3270,7 @@ namespace NetworkMonitorApp
                         updateInstallStarted = false;
                         startStopButton.Enabled = true;
                         ApplyLanguage();
-                        MessageBox.Show(this, Localization.Format(language, "UpdateFailed", ex.Message), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        GlassMessageDialog.Show(this, Localization.Format(language, "UpdateFailed", ex.Message), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     });
                 }
             });
@@ -3017,6 +3279,7 @@ namespace NetworkMonitorApp
         private void LanguageChanged(object sender, EventArgs e)
         {
             language = languageSelector.SelectedIndex == 1 ? AppLanguage.Romanian : AppLanguage.English;
+            GlassMessageDialog.SetLanguage(language);
             ApplyLanguage();
         }
 
@@ -3334,7 +3597,7 @@ namespace NetworkMonitorApp
             catch
             {
                 outcome = "unavailable";
-                MessageBox.Show(this, Localization.Get(language, "LoadRuntimeUnavailable"), Localization.Get(language, "LoadTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                GlassMessageDialog.Show(this, Localization.Get(language, "LoadRuntimeUnavailable"), Localization.Get(language, "LoadTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             finally
             {
@@ -3366,7 +3629,7 @@ namespace NetworkMonitorApp
 
         private void AiButtonClicked(object sender, EventArgs e)
         {
-            DialogResult consent = MessageBox.Show(this, Localization.Get(language, "AIConsentPrompt"),
+            DialogResult consent = GlassMessageDialog.Show(this, Localization.Get(language, "AIConsentPrompt"),
                 Localization.Get(language, "AIConsentTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
             if (consent != DialogResult.Yes) return;
             aiSignInInProgress = true;
@@ -3385,8 +3648,8 @@ namespace NetworkMonitorApp
                     aiButton.Enabled = true;
                     disconnectAiButton.Enabled = ChatGptPlanClient.IsConnected;
                     aiStatusLabel.Text = Localization.Get(language, CurrentAiStatusKey());
-                    if (success) MessageBox.Show(this, Localization.Get(language, "AIConnectSuccess"), Localization.Get(language, "AIConnectedStatus"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    else MessageBox.Show(this, Localization.Get(language, "AIConnectFailure"), Localization.Get(language, "AIUnavailable"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    if (success) GlassMessageDialog.Show(this, Localization.Get(language, "AIConnectSuccess"), Localization.Get(language, "AIConnectedStatus"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    else GlassMessageDialog.Show(this, Localization.Get(language, "AIConnectFailure"), Localization.Get(language, "AIUnavailable"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 });
             });
         }
@@ -3424,14 +3687,14 @@ namespace NetworkMonitorApp
                     aiDisconnectInProgress = false;
                     aiButton.Enabled = true;
                     aiStatusLabel.Text = Localization.Get(language, CurrentAiStatusKey());
-                    MessageBox.Show(this, Localization.Get(language, disconnected ? "AIDisconnectSuccess" : "AIRevocationNote"), Localization.Get(language, "DisconnectChatGPT"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    GlassMessageDialog.Show(this, Localization.Get(language, disconnected ? "AIDisconnectSuccess" : "AIRevocationNote"), Localization.Get(language, "DisconnectChatGPT"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 });
             });
         }
 
         private void StartMonitoring()
         {
-            DialogResult eventConsent = MessageBox.Show(this, Localization.Get(language, "CollectWindowsEventsPrompt"),
+            DialogResult eventConsent = GlassMessageDialog.Show(this, Localization.Get(language, "CollectWindowsEventsPrompt"),
                 Localization.Get(language, "AppTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
             bool collectWindowsEvents = eventConsent == DialogResult.Yes;
             lock (samplesGate) { samples.Clear(); loadLatencyMarkers.Clear(); }
@@ -3650,6 +3913,8 @@ namespace NetworkMonitorApp
 
         private void OpenLogsClicked(object sender, EventArgs e)
         {
+            DateTime now = DateTime.UtcNow;
+            if (!ShouldLaunchLogs(now, ref lastOpenLogsLaunchUtc)) return;
             try
             {
                 Directory.CreateDirectory(CsvLogger.LogDirectory);
@@ -3657,13 +3922,20 @@ namespace NetworkMonitorApp
             }
                     catch (Exception)
             {
-                        MessageBox.Show(Localization.Get(language, "OpenLogsError"), Localization.Get(language, "AppTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        GlassMessageDialog.Show(Localization.Get(language, "OpenLogsError"), Localization.Get(language, "AppTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        internal static bool ShouldLaunchLogs(DateTime nowUtc, ref DateTime lastLaunchUtc)
+        {
+            if ((nowUtc - lastLaunchUtc).TotalMilliseconds < 1200) return false;
+            lastLaunchUtc = nowUtc;
+            return true;
         }
 
         private void RouteTraceClicked(object sender, EventArgs e)
         {
-            DialogResult confirmation = MessageBox.Show(this, Localization.Get(language, "RouteTraceConfirmPrompt"),
+            DialogResult confirmation = GlassMessageDialog.Show(this, Localization.Get(language, "RouteTraceConfirmPrompt"),
                 Localization.Get(language, "RouteTraceConfirmTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
             if (confirmation != DialogResult.Yes) return;
             routeTraceInProgress = true;
@@ -3989,8 +4261,8 @@ namespace NetworkMonitorApp
                 };
                 copy.Click += delegate
                 {
-                    try { Clipboard.SetText(preview.Text); MessageBox.Show(dialog, ro ? "Raportul a fost copiat." : "The report was copied.", dialog.Text, MessageBoxButtons.OK, MessageBoxIcon.Information); }
-                    catch (Exception ex) { MessageBox.Show(dialog, ex.Message, dialog.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                    try { Clipboard.SetText(preview.Text); GlassMessageDialog.Show(dialog, ro ? "Raportul a fost copiat." : "The report was copied.", dialog.Text, MessageBoxButtons.OK, MessageBoxIcon.Information); }
+                    catch (Exception ex) { GlassMessageDialog.Show(dialog, ex.Message, dialog.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
                 };
                 export.Click += delegate
                 {
@@ -3998,7 +4270,7 @@ namespace NetworkMonitorApp
                     {
                         if (save.ShowDialog(dialog) != DialogResult.OK) return;
                         try { File.WriteAllText(save.FileName, preview.Text, new UTF8Encoding(true)); }
-                        catch (Exception ex) { MessageBox.Show(dialog, ex.Message, dialog.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                        catch (Exception ex) { GlassMessageDialog.Show(dialog, ex.Message, dialog.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
                     }
                 };
                 dialog.Controls.Add(preview); dialog.Controls.Add(actions); dialog.Controls.Add(disclose); dialog.Controls.Add(privacy);
@@ -4084,10 +4356,17 @@ namespace NetworkMonitorApp
             bool loadBudgetRules = boundedDownload && boundedUpload && loadTargetGuard && boundedZeroRequests &&
                 LoadLatencyTestPolicy.MaximumPayloadBytes == 24 * 1024 * 1024 && LoadLatencyTestPolicy.MaximumDurationSeconds == 60;
             results.Add((loadBudgetRules ? "PASS" : "FAIL") + " | loaded-latency destination and traffic budget | " + (loadBudgetRules ? "only documented Cloudflare endpoints, fixed transfer sizes/counts, 24 MiB payload and zero-byte probes capped" : "loaded-latency request policy did not enforce its bounds"));
+            DateTime logClickTime = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            DateTime lastLogLaunch = DateTime.MinValue;
+            bool firstLogClick = MainForm.ShouldLaunchLogs(logClickTime, ref lastLogLaunch);
+            bool duplicateLogClick = MainForm.ShouldLaunchLogs(logClickTime.AddMilliseconds(150), ref lastLogLaunch);
+            bool laterLogClick = MainForm.ShouldLaunchLogs(logClickTime.AddMilliseconds(1300), ref lastLogLaunch);
+            bool logLaunchDebounce = firstLogClick && !duplicateLogClick && laterLogClick;
+            results.Add((logLaunchDebounce ? "PASS" : "FAIL") + " | open-logs click debounce | " + (logLaunchDebounce ? "a double click launches Explorer once; a later intentional click still works" : "duplicate Explorer launch was not suppressed"));
             string loadModule = LoadLatencyTestPolicy.BuildModule(AppLanguage.English);
             string loadModuleRo = LoadLatencyTestPolicy.BuildModule(AppLanguage.Romanian);
             bool loadPrivacy = loadModule.Contains("logAimApiUrl:null") && loadModule.Contains("logMeasurementApiUrl:null") &&
-                loadModule.Contains("connect-src https://speed.cloudflare.com") && loadModule.Contains("redirect:'error'") &&
+                loadModule.Contains("connect-src 'self'") && LoadLatencyTestPolicy.BootstrapUri == LoadLatencyTestPolicy.Origin + "/robots.txt" && loadModule.Contains("redirect:'error'") &&
                 loadModule.Contains("measurements:[{type:'latency',numPackets:10}") &&
                 loadModule.Contains("event.data==='cancel'") && loadModule.Contains("event.data==='start'") && loadModule.Contains("send('ready')") &&
                 loadModule.Contains("engine.pause()") && loadModule.Contains("policy.durationSeconds*1000") &&
@@ -4787,7 +5066,7 @@ namespace NetworkMonitorApp
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Network Monitor could not start:\r\n\r\n" + ex, "Network Monitor - Startup error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                GlassMessageDialog.Show("Network Monitor could not start:\r\n\r\n" + ex, "Network Monitor - Startup error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
         }
