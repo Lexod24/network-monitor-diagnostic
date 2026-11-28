@@ -167,7 +167,8 @@ namespace NetworkMonitorApp
                 StringBuilder html = new StringBuilder(sdk.Length + 10000);
                 html.Append("<!doctype html><html><head><meta charset='utf-8'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://speed.cloudflare.com; object-src 'none'; base-uri 'none'; form-action 'none'\"><meta name='viewport' content='width=device-width,initial-scale=1'><style>");
                 html.Append("*{box-sizing:border-box}body{margin:0;padding:24px;background:#090d14;color:#f4f6fa;font:14px 'Segoe UI',sans-serif}.card{max-width:860px;margin:0 auto;border:1px solid #384352;border-radius:22px;background:linear-gradient(145deg,#19212d,#10151e);padding:28px;box-shadow:0 18px 48px #0008}h1{font-size:24px;margin:0 0 8px}p{color:#aab6c7;line-height:1.55}.status{padding:12px 14px;border:1px solid #384352;border-radius:14px;background:#0b1018;margin:20px 0}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.metric{border:1px solid #384352;border-radius:16px;background:#111923;padding:16px;min-height:94px}.label{color:#aab6c7;font-size:12px}.value{font-size:23px;font-weight:600;margin-top:10px}.rate{margin-top:20px;color:#aab6c7}small{display:block;margin-top:22px;color:#8794a7;line-height:1.5}@media(max-width:640px){.grid{grid-template-columns:1fr}.card{padding:18px}}");
-                html.Append("</style></head><body><main class='card'><h1 id='heading'></h1><p id='subtitle'></p><div class='status' id='status'></div><section class='grid'><div class='metric'><div class='label' id='baselineLabel'></div><div class='value' id='baseline'>—</div></div><div class='metric'><div class='label' id='downloadLabel'></div><div class='value' id='download'>—</div></div><div class='metric'><div class='label' id='uploadLabel'></div><div class='value' id='upload'>—</div></div></section><div class='rate' id='downloadRate'></div><div class='rate' id='uploadRate'></div><small id='limits'></small></main><script type='module'>");
+                html.Append("</style></head><body><main class='card'><h1 id='heading'></h1><p id='subtitle'></p><div class='status' id='status'></div><section class='grid'><div class='metric'><div class='label' id='baselineLabel'></div><div class='value' id='baseline'>—</div></div><div class='metric'><div class='label' id='downloadLabel'></div><div class='value' id='download'>—</div></div><div class='metric'><div class='label' id='uploadLabel'></div><div class='value' id='upload'>—</div></div></section><div class='rate' id='downloadRate'></div><div class='rate' id='uploadRate'></div><small id='limits'></small></main><script>");
+                html.Append("window.addEventListener('error',function(e){try{window.chrome.webview.postMessage(JSON.stringify({type:'boot-error',message:String(e.message||'JavaScript error')}));}catch(_){}});window.addEventListener('unhandledrejection',function(e){try{window.chrome.webview.postMessage(JSON.stringify({type:'boot-error',message:String(e.reason||'Unhandled promise rejection')}));}catch(_){}});</script><script type='module'>");
                 html.Append(sdk).AppendLine();
                 html.Append("const policy=").Append(json.Serialize(policy)).Append(";const labels=").Append(json.Serialize(labels)).Append(@";
 const $=id=>document.getElementById(id);$('heading').textContent=labels.heading;$('subtitle').textContent=labels.subtitle;$('baselineLabel').textContent=labels.baseline;$('downloadLabel').textContent=labels.download;$('uploadLabel').textContent=labels.upload;
@@ -210,6 +211,7 @@ send('ready');
         private bool startRequested;
         private bool started;
         private DateTimeOffset startedAt;
+        private string startupDiagnostic;
         internal LoadLatencyResult Result { get; private set; }
 
         internal LoadLatencyTestDialog(AppLanguage selectedLanguage, Func<Task<bool>> onStart)
@@ -218,9 +220,9 @@ send('ready');
             beforeStart = onStart;
             Text = T("LoadTitle");
             StartPosition = FormStartPosition.CenterParent;
-            Size = new Size(900, 690);
+            ClientSize = new Size(900, 690);
             MinimumSize = new Size(740, 620);
-            FormBorderStyle = FormBorderStyle.Sizable;
+            FormBorderStyle = FormBorderStyle.None;
             BackColor = LiquidGlassTheme.Window;
             ForeColor = LiquidGlassTheme.Text;
             Font = new Font("Segoe UI", 9F);
@@ -230,7 +232,23 @@ send('ready');
             webView = new WebView2 { Location = new Point(-2, -2), Size = new Size(1, 1), Visible = false, DefaultBackgroundColor = Color.FromArgb(9, 13, 20) };
             Controls.Add(webView);
 
-            Panel root = new Panel { Dock = DockStyle.Fill, Padding = new Padding(22), BackColor = LiquidGlassTheme.Window };
+            TableLayoutPanel shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = LiquidGlassTheme.Window, Margin = Padding.Empty };
+            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 48F));
+            shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 72F));
+
+            Panel titleBar = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.WindowRaised, Padding = new Padding(20, 0, 12, 0), Margin = Padding.Empty };
+            Label windowTitle = new Label { Text = T("LoadTitle"), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent, AutoEllipsis = true };
+            GlassButton closeButton = new GlassButton { Text = "×", Size = new Size(36, 32), Dock = DockStyle.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 16F), Cursor = Cursors.Hand, AccessibleName = T("LoadCancel") };
+            closeButton.Click += delegate { CancelTest(); };
+            titleBar.Controls.Add(windowTitle);
+            titleBar.Controls.Add(closeButton);
+            titleBar.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(this); };
+            windowTitle.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(this); };
+            shell.Controls.Add(titleBar, 0, 0);
+
+            Panel root = new Panel { Dock = DockStyle.Fill, Padding = new Padding(22), BackColor = LiquidGlassTheme.Window, Margin = Padding.Empty };
             TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, BackColor = Color.Transparent, Margin = Padding.Empty };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 62F));
@@ -274,15 +292,16 @@ send('ready');
             layout.Controls.Add(rates, 0, 4);
             root.Controls.Add(layout);
 
-            Panel footer = new Panel { Dock = DockStyle.Bottom, Height = 72, Padding = new Padding(22, 12, 22, 16), BackColor = LiquidGlassTheme.WindowRaised };
+            Panel footer = new Panel { Dock = DockStyle.Fill, Padding = new Padding(22, 12, 22, 16), BackColor = LiquidGlassTheme.WindowRaised, Margin = Padding.Empty };
             cancelButton = new GlassButton { Name = "loadCancelButton", Text = T("LoadCancel"), Size = new Size(150, 38), Dock = DockStyle.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), Cursor = Cursors.Hand, AccessibleName = T("LoadCancel") };
             startButton = new GlassButton { Name = "loadStartButton", Text = T("LoadStartButton"), Size = new Size(160, 38), Dock = DockStyle.Right, Margin = new Padding(0, 0, 10, 0), BackColor = LiquidGlassTheme.Sapphire, ForeColor = Color.FromArgb(9, 15, 24), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), Cursor = Cursors.Hand, AccessibleName = T("LoadStartButton") };
             startButton.Click += StartTestClicked;
             cancelButton.Click += delegate { CancelTest(); };
             footer.Controls.Add(cancelButton);
             footer.Controls.Add(startButton);
-            Controls.Add(root);
-            Controls.Add(footer);
+            shell.Controls.Add(root, 0, 1);
+            shell.Controls.Add(footer, 0, 2);
+            Controls.Add(shell);
 
             timeoutTimer = new System.Windows.Forms.Timer { Interval = LoadLatencyTestPolicy.MaximumDurationSeconds * 1000 };
             timeoutTimer.Tick += delegate
@@ -291,14 +310,17 @@ send('ready');
                 try { if (webView.CoreWebView2 != null) webView.CoreWebView2.PostWebMessageAsString("cancel"); } catch { }
                 Finish("timeout", T("LoadTimeout"));
             };
-            startupTimer = new System.Windows.Forms.Timer { Interval = 12000 };
+            startupTimer = new System.Windows.Forms.Timer { Interval = 30000 };
             startupTimer.Tick += delegate
             {
                 startupTimer.Stop();
                 if (startRequested && !started && !completed)
                 {
                     try { if (webView.CoreWebView2 != null) webView.CoreWebView2.Stop(); } catch { }
-                    Finish("unavailable", T("LoadStartFailed"));
+                    string detail = String.IsNullOrWhiteSpace(startupDiagnostic)
+                        ? "WebView2 did not report that the embedded page was ready within 30 seconds."
+                        : "WebView2: " + startupDiagnostic;
+                    Finish("unavailable", T("LoadStartFailed") + " " + detail);
                 }
             };
             FormClosing += delegate { if (!completed) CancelTest(); };
@@ -345,20 +367,29 @@ send('ready');
                 webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
                 webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
                 webView.CoreWebView2.Settings.IsZoomControlEnabled = false;
+                webView.CoreWebView2.NavigationCompleted += delegate(object navigationSender, CoreWebView2NavigationCompletedEventArgs args)
+                {
+                    if (!args.IsSuccess)
+                        startupDiagnostic = "Navigation failed: " + args.WebErrorStatus.ToString();
+                };
                 webView.CoreWebView2.NavigationStarting += delegate(object navigationSender, CoreWebView2NavigationStartingEventArgs args)
                 {
                     Uri uri;
-                    if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) || uri.Scheme != "about") args.Cancel = true;
+                    if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) || uri.Scheme != "about")
+                    {
+                        args.Cancel = true;
+                        startupDiagnostic = "Blocked unexpected navigation: " + LimitDiagnostic(args.Uri);
+                    }
                 };
                 webView.CoreWebView2.NewWindowRequested += delegate(object windowSender, CoreWebView2NewWindowRequestedEventArgs args) { args.Handled = true; };
                 webView.CoreWebView2.WebMessageReceived += WebMessageReceived;
                 webView.NavigateToString(LoadLatencyTestPolicy.BuildModule(language));
             }
-            catch
+            catch (Exception ex)
             {
                 if (completed || IsDisposed) return;
                 Result = new LoadLatencyResult { Outcome = "unavailable", DurationSeconds = (DateTimeOffset.Now - startedAt).TotalSeconds };
-                statusLabel.Text = T("LoadRuntimeUnavailable");
+                statusLabel.Text = T("LoadRuntimeUnavailable") + " " + LimitDiagnostic(ex.Message);
                 cancelButton.Text = T("LoadClose");
                 completed = true;
                 startupTimer.Stop();
@@ -374,6 +405,13 @@ send('ready');
                 IDictionary<string, object> data = new JavaScriptSerializer().DeserializeObject(message) as IDictionary<string, object>;
                 if (data == null) return;
                 string type = data.ContainsKey("type") ? Convert.ToString(data["type"], CultureInfo.InvariantCulture) : String.Empty;
+                if (type == "boot-error")
+                {
+                    startupDiagnostic = LimitDiagnostic(data.ContainsKey("message") ? Convert.ToString(data["message"], CultureInfo.InvariantCulture) : "Embedded page script failed.");
+                    if (!started && !completed && startRequested)
+                        Finish("unavailable", T("LoadStartFailed") + " WebView2: " + startupDiagnostic);
+                    return;
+                }
                 if (type == "ready")
                 {
                     if (!startRequested || completed) return;
@@ -495,6 +533,11 @@ send('ready');
         }
 
         private string T(string key) { return Localization.Get(language, key); }
+
+        private static string LimitDiagnostic(string value)
+        {
+            string safe = (value ?? String.Empty).Replace("\r", " ").Replace("\n", " ").Trim();
+            return safe.Length <= 240 ? safe : safe.Substring(0, 240);
+        }
     }
 }
-
