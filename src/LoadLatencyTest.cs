@@ -316,7 +316,6 @@ send('ready');
                 startupTimer.Stop();
                 if (startRequested && !started && !completed)
                 {
-                    try { if (webView.CoreWebView2 != null) webView.CoreWebView2.Stop(); } catch { }
                     string detail = String.IsNullOrWhiteSpace(startupDiagnostic)
                         ? "WebView2 did not report that the embedded page was ready within 30 seconds."
                         : "WebView2: " + startupDiagnostic;
@@ -363,17 +362,23 @@ send('ready');
                 WebView2EmbeddedRuntime.PrepareNativeLoader();
                 await webView.EnsureCoreWebView2Async();
                 if (completed || IsDisposed) return;
+                bool allowInitialLocalDocument = true;
                 webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
                 webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
                 webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
                 webView.CoreWebView2.Settings.IsZoomControlEnabled = false;
                 webView.CoreWebView2.NavigationCompleted += delegate(object navigationSender, CoreWebView2NavigationCompletedEventArgs args)
                 {
-                    if (!args.IsSuccess)
+                    if (!args.IsSuccess && !completed)
                         startupDiagnostic = "Navigation failed: " + args.WebErrorStatus.ToString();
                 };
                 webView.CoreWebView2.NavigationStarting += delegate(object navigationSender, CoreWebView2NavigationStartingEventArgs args)
                 {
+                    if (allowInitialLocalDocument && args.Uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase))
+                    {
+                        allowInitialLocalDocument = false;
+                        return;
+                    }
                     Uri uri;
                     if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out uri) || uri.Scheme != "about")
                     {
@@ -383,6 +388,7 @@ send('ready');
                 };
                 webView.CoreWebView2.NewWindowRequested += delegate(object windowSender, CoreWebView2NewWindowRequestedEventArgs args) { args.Handled = true; };
                 webView.CoreWebView2.WebMessageReceived += WebMessageReceived;
+                allowInitialLocalDocument = true;
                 webView.NavigateToString(LoadLatencyTestPolicy.BuildModule(language));
             }
             catch (Exception ex)

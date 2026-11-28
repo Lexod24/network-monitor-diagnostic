@@ -53,6 +53,23 @@ internal static class LoadLatencyWebView2Smoke
             {
                 WebView2EmbeddedRuntime.PrepareNativeLoader();
                 await view.EnsureCoreWebView2Async();
+                bool allowInitialLocalDocument = true;
+                view.CoreWebView2.NavigationStarting += delegate(object navigationSender, CoreWebView2NavigationStartingEventArgs navigationArgs)
+                {
+                    if (allowInitialLocalDocument && navigationArgs.Uri.StartsWith("data:text/html", StringComparison.OrdinalIgnoreCase))
+                    {
+                        allowInitialLocalDocument = false;
+                        diagnostics.AppendLine("Allowed initial local document navigation.");
+                        return;
+                    }
+                    Uri uri;
+                    if (!Uri.TryCreate(navigationArgs.Uri, UriKind.Absolute, out uri) || uri.Scheme != "about")
+                    {
+                        navigationArgs.Cancel = true;
+                        diagnostics.AppendLine("Blocked navigation: " + navigationArgs.Uri);
+                    }
+                    else diagnostics.AppendLine("Allowed navigation: " + navigationArgs.Uri);
+                };
                 view.CoreWebView2.NavigationCompleted += delegate(object navigationSender, CoreWebView2NavigationCompletedEventArgs navigationArgs)
                 {
                     if (!navigationArgs.IsSuccess) diagnostics.AppendLine("Navigation error: " + navigationArgs.WebErrorStatus);
@@ -75,6 +92,7 @@ internal static class LoadLatencyWebView2Smoke
                     }
                     else diagnostics.AppendLine("Web message: " + message);
                 };
+                allowInitialLocalDocument = true;
                 view.NavigateToString(LoadLatencyTestPolicy.BuildModule(AppLanguage.English));
             }
             catch (Exception ex)
