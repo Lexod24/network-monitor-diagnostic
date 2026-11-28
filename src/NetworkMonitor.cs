@@ -1486,6 +1486,12 @@ namespace NetworkMonitorApp
                 try { SetWindowTheme(textBox.Handle, "DarkMode_Explorer", null); }
                 catch { /* Older Windows versions keep the native scrollbar if the theme is unavailable. */ }
             }
+            DataGridView grid = root as DataGridView;
+            if (grid != null && grid.ScrollBars != ScrollBars.None)
+            {
+                try { SetWindowTheme(grid.Handle, "DarkMode_Explorer", null); }
+                catch { /* Keep the native grid scrollbar if this Windows version ignores dark theming. */ }
+            }
             foreach (Control child in root.Controls) ApplyDarkScrollbars(child);
         }
     }
@@ -2152,8 +2158,39 @@ namespace NetworkMonitorApp
         {
             if (message.Msg != WmMouseWheel) return false;
             Point pointer = Control.MousePosition;
-            ScrollableControl scrollable = null;
             Form active = Form.ActiveForm;
+            DataGridView grid = active != null && active.Visible ? FindDataGridViewAt(active, pointer) : null;
+            if (grid == null)
+            {
+                for (int i = Application.OpenForms.Count - 1; i >= 0 && grid == null; i--)
+                {
+                    Form form = Application.OpenForms[i];
+                    if (form != active && form.Visible) grid = FindDataGridViewAt(form, pointer);
+                }
+            }
+
+            // DataGridView owns a separate native scrollbar. Route wheel input to it
+            // before the outer AutoScroll page gets a chance to consume the message.
+            if (grid != null && grid.Rows.Count > grid.DisplayedRowCount(false))
+            {
+                int gridDelta = unchecked((short)((message.WParam.ToInt64() >> 16) & 0xffff));
+                int wheelDelta = Math.Max(1, SystemInformation.MouseWheelScrollDelta);
+                int notches = gridDelta / wheelDelta;
+                if (notches == 0) return false;
+                int gridLines = SystemInformation.MouseWheelScrollLines;
+                if (gridLines <= 0) gridLines = 3;
+                int current = Math.Max(0, grid.FirstDisplayedScrollingRowIndex);
+                int visibleRows = Math.Max(1, grid.DisplayedRowCount(false));
+                int maximum = Math.Max(0, grid.Rows.Count - visibleRows);
+                int next = Math.Max(0, Math.Min(maximum, current - notches * gridLines));
+                if (next != current)
+                {
+                    try { grid.FirstDisplayedScrollingRowIndex = next; return true; }
+                    catch (InvalidOperationException) { return false; }
+                }
+            }
+
+            ScrollableControl scrollable = null;
             if (active != null && active.Visible) scrollable = FindScrollableAt(active, pointer);
             if (scrollable == null)
             {
@@ -2187,6 +2224,19 @@ namespace NetworkMonitorApp
             foreach (Control child in control.Controls)
             {
                 ScrollableControl nested = FindScrollableAt(child, pointer);
+                if (nested != null) candidate = nested;
+            }
+            return candidate;
+        }
+
+        private static DataGridView FindDataGridViewAt(Control control, Point pointer)
+        {
+            if (control == null || control.IsDisposed || !control.Visible ||
+                !control.RectangleToScreen(control.ClientRectangle).Contains(pointer)) return null;
+            DataGridView candidate = control as DataGridView;
+            foreach (Control child in control.Controls)
+            {
+                DataGridView nested = FindDataGridViewAt(child, pointer);
                 if (nested != null) candidate = nested;
             }
             return candidate;
@@ -2970,11 +3020,13 @@ namespace NetworkMonitorApp
         private readonly GlassButton reportViewButton;
         private readonly GlassButton speedTestViewButton;
         private readonly GlassButton memoryViewButton;
+        private readonly GlassButton cleanupViewButton;
         private readonly Panel monitorPage;
         private readonly AutoScrollWheelFilter scrollWheelFilter;
         private readonly Panel reportPage;
         private readonly SpeedTestPage speedTestPage;
         private readonly MemoryManagementPage memoryPage;
+        private readonly TemporaryCleanupPage cleanupPage;
         private readonly Panel viewHost;
         private readonly Panel monitorStack;
         private readonly TableLayoutPanel metricsLayout;
@@ -2998,6 +3050,10 @@ namespace NetworkMonitorApp
         private DateTimeOffset nextDnsCheck;
         private bool updateCheckStarted;
         private bool updateInstallStarted;
+        private System.Windows.Forms.Timer updateCheckTimer;
+        private UpdateManifest pendingUpdate;
+        private Version lastPromptedUpdateVersion;
+        private Version lastMonitoringNoticeVersion;
         private bool reportPreparing;
         private bool reportReady;
         private bool aiSignInInProgress;
@@ -3017,7 +3073,7 @@ namespace NetworkMonitorApp
         {
             try { this.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch { }
-            Text = Localization.Get(language, "AppTitle");
+            Text = Localization.Get(language, "AppTitle") + " · v" + AppVersion.Current;
             StartPosition = FormStartPosition.CenterScreen;
             Rectangle workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
             MinimumSize = new Size(Math.Min(980, Math.Max(640, workArea.Width - 40)), Math.Min(700, Math.Max(540, workArea.Height - 40)));
@@ -3089,8 +3145,12 @@ namespace NetworkMonitorApp
             memoryViewButton.Location = new Point(458, 6);
             memoryViewButton.Click += delegate { ShowMemoryView(); };
             navigation.Controls.Add(memoryViewButton);
+            cleanupViewButton = CreateNavigationButton(Localization.Get(language, "CleanupTab"));
+            cleanupViewButton.Location = new Point(568, 6);
+            cleanupViewButton.Click += delegate { ShowCleanupView(); };
+            navigation.Controls.Add(cleanupViewButton);
 
-            footerLabel = new Label { Text = Localization.Get(language, "Footer"), Dock = DockStyle.Bottom, Height = 28, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(26, 0, 0, 0), ForeColor = Color.FromArgb(112, 118, 128), BackColor = Color.White, Font = new Font("Segoe UI", 8F) };
+            footerLabel = new Label { Text = Localization.Get(language, "Footer") + " · v" + AppVersion.Current, Dock = DockStyle.Bottom, Height = 28, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(26, 0, 0, 0), ForeColor = Color.FromArgb(112, 118, 128), BackColor = Color.White, Font = new Font("Segoe UI", 8F) };
             Controls.Add(footerLabel);
 
             viewHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(246, 247, 249) };
@@ -3100,13 +3160,17 @@ namespace NetworkMonitorApp
             monitorPage = new LiquidBackdropPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = LiquidGlassTheme.Window };
             scrollWheelFilter = new AutoScrollWheelFilter();
             Application.AddMessageFilter(scrollWheelFilter);
+            updateCheckTimer = new System.Windows.Forms.Timer { Interval = 30 * 60 * 1000 };
+            updateCheckTimer.Tick += delegate { CheckForUpdatesOnStartup(); };
             reportPage = new LiquidBackdropPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = LiquidGlassTheme.Window, Visible = false };
             speedTestPage = new SpeedTestPage() { Visible = false };
             memoryPage = new MemoryManagementPage() { Visible = false };
+            cleanupPage = new TemporaryCleanupPage() { Visible = false };
             viewHost.Controls.Add(monitorPage);
             viewHost.Controls.Add(reportPage);
             viewHost.Controls.Add(speedTestPage);
             viewHost.Controls.Add(memoryPage);
+            viewHost.Controls.Add(cleanupPage);
 
             monitorStack = new Panel { Location = new Point(24, 18), Height = 830, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.Transparent };
             monitorPage.Controls.Add(monitorStack);
@@ -3204,16 +3268,16 @@ namespace NetworkMonitorApp
             diagnosisGroup.Controls.Add(diagnosisBox);
             reportPage.Resize += delegate { diagnosisGroup.Width = Math.Max(600, reportPage.ClientSize.Width - 48); };
 
-            footerLabel.Text = Localization.Get(language, "Footer");
+            footerLabel.Text = Localization.Get(language, "Footer") + " · v" + AppVersion.Current;
             aiStatusLabel.Text = Localization.Get(language, CurrentAiStatusKey());
             disconnectAiButton.Enabled = ChatGptPlanClient.IsConnected;
-            FormClosing += MainFormClosing;
             ApplyLanguage();
             GlassMessageDialog.SetLanguage(language);
             LiquidGlassTheme.ApplyTree(this, startStopButton);
             GlassWindowEffects.Attach(this, false);
-            Shown += delegate { GlassWindowEffects.ApplyDarkScrollbars(this); CheckForUpdatesOnStartup(); };
-            FormClosed += delegate { Application.RemoveMessageFilter(scrollWheelFilter); };
+            Shown += delegate { GlassWindowEffects.ApplyDarkScrollbars(this); CheckForUpdatesOnStartup(); updateCheckTimer.Start(); };
+            FormClosing += MainFormClosing;
+            FormClosed += delegate { Application.RemoveMessageFilter(scrollWheelFilter); updateCheckTimer.Stop(); updateCheckTimer.Dispose(); };
             ShowMonitorView();
         }
 
@@ -3223,12 +3287,36 @@ namespace NetworkMonitorApp
             updateCheckStarted = true;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                UpdateManifest update;
+                UpdateManifest update = null;
                 try { update = AutoUpdater.CheckForUpdate(); }
-                catch { return; }
-                if (update == null) return;
-                SafeBeginInvoke(delegate { OfferUpdate(update); });
+                catch { }
+                SafeBeginInvoke(delegate
+                {
+                    updateCheckStarted = false;
+                    if (IsDisposed || update == null || updateInstallStarted) return;
+                    pendingUpdate = update;
+                    if (monitoring)
+                    {
+                        if (lastMonitoringNoticeVersion == null || lastMonitoringNoticeVersion != update.Version)
+                        {
+                            lastMonitoringNoticeVersion = update.Version;
+                            GlassMessageDialog.Show(this, Localization.Get(language, "UpdateDuringMonitoring"), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }
+                        return;
+                    }
+                    OfferPendingUpdate();
+                });
             });
+        }
+
+        private void OfferPendingUpdate()
+        {
+            if (monitoring || updateInstallStarted || pendingUpdate == null) return;
+            UpdateManifest update = pendingUpdate;
+            pendingUpdate = null;
+            if (lastPromptedUpdateVersion != null && lastPromptedUpdateVersion == update.Version) return;
+            lastPromptedUpdateVersion = update.Version;
+            OfferUpdate(update);
         }
 
         private void OfferUpdate(UpdateManifest update)
@@ -3236,6 +3324,7 @@ namespace NetworkMonitorApp
             if (IsDisposed || update == null) return;
             if (monitoring)
             {
+                pendingUpdate = update;
                 GlassMessageDialog.Show(this, Localization.Get(language, "UpdateDuringMonitoring"), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -3264,6 +3353,8 @@ namespace NetworkMonitorApp
                         catch (Exception ex)
                         {
                             updateInstallStarted = false;
+                            pendingUpdate = update;
+                            lastPromptedUpdateVersion = null;
                             startStopButton.Enabled = true;
                             ApplyLanguage();
                             GlassMessageDialog.Show(this, Localization.Format(language, "UpdateFailed", ex.Message), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -3276,6 +3367,8 @@ namespace NetworkMonitorApp
                     {
                         if (IsDisposed) return;
                         updateInstallStarted = false;
+                        pendingUpdate = update;
+                        lastPromptedUpdateVersion = null;
                         startStopButton.Enabled = true;
                         ApplyLanguage();
                         GlassMessageDialog.Show(this, Localization.Format(language, "UpdateFailed", ex.Message), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -3297,7 +3390,7 @@ namespace NetworkMonitorApp
             lock (samplesGate) copy = new List<Sample>(samples);
             Sample latest = copy.Count == 0 ? null : copy[copy.Count - 1];
 
-            Text = Localization.Get(language, "AppTitle");
+            Text = Localization.Get(language, "AppTitle") + " · v" + AppVersion.Current;
             headingLabel.Text = Localization.Get(language, "Heading");
             headerSubtitle.Text = Localization.Get(language, "HeaderSubtitle");
             startStopButton.Text = Localization.Get(language, monitoring ? (awaitingInitialSample ? "StartingMonitoring" : "Stop") : (copy.Count > 0 ? "Restart" : "Start"));
@@ -3338,7 +3431,9 @@ namespace NetworkMonitorApp
             reportViewButton.Text = Localization.Get(language, "MonitorDiagnosis");
             speedTestViewButton.Text = Localization.Get(language, "SpeedTab");
             memoryViewButton.Text = Localization.Get(language, "MemoryTab");
+            cleanupViewButton.Text = Localization.Get(language, "CleanupTab");
             memoryPage.Language = language;
+            cleanupPage.Language = language;
             reportEyebrow.Text = language == AppLanguage.Romanian ? "RAPORTUL SESIUNII" : "SESSION REPORT";
             reportIntro.Text = language == AppLanguage.Romanian ? "Constatări și pași următori" : "Findings and next steps";
             overviewSummary.Text = reportPreparing
@@ -3353,7 +3448,7 @@ namespace NetworkMonitorApp
                                 ? Localization.Get(language, "SessionStoppedSummary")
                                 : Localization.Get(language, "InitialMonitoringSummary");
             diagnosisHeading.Text = language == AppLanguage.Romanian ? "DOVEZI ȘI PAȘI URMĂTORI" : "EVIDENCE & NEXT STEPS";
-            footerLabel.Text = Localization.Get(language, "Footer");
+            footerLabel.Text = Localization.Get(language, "Footer") + " · v" + AppVersion.Current;
             latencyChart.Language = language;
             speedTestPage.Language = language;
             grid.Columns[0].HeaderText = Localization.Get(language, "Time");
@@ -3514,11 +3609,13 @@ namespace NetworkMonitorApp
             reportPage.Visible = false;
             speedTestPage.Visible = false;
             memoryPage.Visible = false;
+            cleanupPage.Visible = false;
             monitorPage.BringToFront();
             StyleNavigationButton(monitorViewButton, true);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
+            StyleNavigationButton(cleanupViewButton, false);
         }
 
         private void ShowReportView()
@@ -3527,11 +3624,13 @@ namespace NetworkMonitorApp
             reportPage.Visible = true;
             speedTestPage.Visible = false;
             memoryPage.Visible = false;
+            cleanupPage.Visible = false;
             reportPage.BringToFront();
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, true);
             StyleNavigationButton(speedTestViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
+            StyleNavigationButton(cleanupViewButton, false);
         }
 
         private void ShowSpeedTestView()
@@ -3540,11 +3639,13 @@ namespace NetworkMonitorApp
             reportPage.Visible = false;
             speedTestPage.Visible = true;
             memoryPage.Visible = false;
+            cleanupPage.Visible = false;
             speedTestPage.BringToFront();
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, true);
             StyleNavigationButton(memoryViewButton, false);
+            StyleNavigationButton(cleanupViewButton, false);
         }
 
         private void ShowMemoryView()
@@ -3553,11 +3654,28 @@ namespace NetworkMonitorApp
             reportPage.Visible = false;
             speedTestPage.Visible = false;
             memoryPage.Visible = true;
+            cleanupPage.Visible = false;
             memoryPage.BringToFront();
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, false);
             StyleNavigationButton(memoryViewButton, true);
+            StyleNavigationButton(cleanupViewButton, false);
+        }
+
+        private void ShowCleanupView()
+        {
+            monitorPage.Visible = false;
+            reportPage.Visible = false;
+            speedTestPage.Visible = false;
+            memoryPage.Visible = false;
+            cleanupPage.Visible = true;
+            cleanupPage.BringToFront();
+            StyleNavigationButton(monitorViewButton, false);
+            StyleNavigationButton(reportViewButton, false);
+            StyleNavigationButton(speedTestViewButton, false);
+            StyleNavigationButton(memoryViewButton, false);
+            StyleNavigationButton(cleanupViewButton, true);
         }
 
         private static void StyleNavigationButton(GlassButton button, bool active)
@@ -3822,6 +3940,7 @@ namespace NetworkMonitorApp
                     copyReportButton.Enabled = true;
                     ShowReportView();
                     ApplyLanguage();
+                    OfferPendingUpdate();
                 });
             });
         }
@@ -4312,6 +4431,7 @@ namespace NetworkMonitorApp
         private void MainFormClosing(object sender, FormClosingEventArgs e)
         {
             monitoring = false;
+            if (updateCheckTimer != null) updateCheckTimer.Stop();
             if (timer != null)
             {
                 timer.Dispose();

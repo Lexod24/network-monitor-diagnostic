@@ -1,0 +1,408 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using System.Drawing;
+
+namespace NetworkMonitorApp
+{
+    internal sealed class CleanupFileCandidate
+    {
+        internal string Path;
+        internal string Root;
+        internal long Length;
+        internal DateTime CutoffUtc;
+        internal DateTime LastWriteUtc;
+    }
+
+    internal sealed class CleanupCategory
+    {
+        internal string Id;
+        internal string NameEnglish;
+        internal string NameRomanian;
+        internal string DescriptionEnglish;
+        internal string DescriptionRomanian;
+        internal string[] Roots;
+        internal TimeSpan MinimumAge;
+        internal readonly List<CleanupFileCandidate> Files = new List<CleanupFileCandidate>();
+        internal SoftSurfacePanel Card;
+        internal CheckBox Selected;
+        internal Label NameLabel;
+        internal Label DescriptionLabel;
+        internal Label SizeLabel;
+        internal GlassButton PreviewButton;
+    }
+
+    internal sealed class TemporaryCleanupPage : Panel
+    {
+        private const int MaximumFilesPerCategory = 50000;
+        private readonly List<CleanupCategory> categories = new List<CleanupCategory>();
+        private readonly Panel content;
+        private readonly Panel categoryList;
+        private readonly Label heading;
+        private readonly Label subtitle;
+        private readonly Label selectedValue;
+        private readonly Label selectedDetails;
+        private readonly Label status;
+        private readonly Label categoriesHeading;
+        private readonly Label previewHeading;
+        private readonly TextBox previewText;
+        private readonly GlassButton scanButton;
+        private readonly GlassButton cleanButton;
+        private AppLanguage language = AppLanguage.English;
+        private bool busy;
+        private bool hasScanned;
+
+        internal TemporaryCleanupPage()
+        {
+            Dock = DockStyle.Fill;
+            AutoScroll = true;
+            BackColor = LiquidGlassTheme.Window;
+
+            content = new Panel { Location = new Point(24, 18), Size = new Size(1160, 1120), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.Transparent };
+            Controls.Add(content);
+            heading = new Label { Location = new Point(4, 0), Size = new Size(800, 38), Font = new Font("Segoe UI Semibold", 21F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
+            content.Controls.Add(heading);
+            subtitle = new Label { Location = new Point(6, 39), Size = new Size(900, 32), Font = new Font("Segoe UI", 9.5F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent, AutoEllipsis = true };
+            content.Controls.Add(subtitle);
+
+            SoftSurfacePanel summary = new SoftSurfacePanel { Location = new Point(0, 88), Size = new Size(content.Width, 132), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 16, Padding = new Padding(18) };
+            content.Controls.Add(summary);
+            selectedDetails = new Label { Location = new Point(18, 14), Size = new Size(600, 20), Font = new Font("Segoe UI", 8F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent };
+            summary.Controls.Add(selectedDetails);
+            selectedValue = new Label { Location = new Point(18, 36), Size = new Size(620, 48), Font = new Font("Segoe UI Semibold", 25F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent, AutoEllipsis = true };
+            summary.Controls.Add(selectedValue);
+            scanButton = new GlassButton { Size = new Size(118, 38), Anchor = AnchorStyles.Top | AnchorStyles.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold), Cursor = Cursors.Hand };
+            scanButton.Click += delegate { Scan(); };
+            summary.Controls.Add(scanButton);
+            cleanButton = new GlassButton { Size = new Size(166, 38), Anchor = AnchorStyles.Top | AnchorStyles.Right, BackColor = LiquidGlassTheme.Sapphire, ForeColor = Color.FromArgb(9, 15, 24), Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold), Cursor = Cursors.Hand, Enabled = false };
+            cleanButton.Click += CleanSelected;
+            summary.Controls.Add(cleanButton);
+            summary.Resize += delegate
+            {
+                cleanButton.Location = new Point(Math.Max(12, summary.ClientSize.Width - cleanButton.Width - 16), 44);
+                scanButton.Location = new Point(cleanButton.Left - scanButton.Width - 10, 44);
+                selectedValue.Width = Math.Max(220, scanButton.Left - 34);
+            };
+            cleanButton.Location = new Point(summary.ClientSize.Width - cleanButton.Width - 16, 44);
+            scanButton.Location = new Point(cleanButton.Left - scanButton.Width - 10, 44);
+
+            status = new Label { Location = new Point(4, 236), Size = new Size(content.Width - 8, 46), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 8.5F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent, AutoEllipsis = true };
+            content.Controls.Add(status);
+            categoriesHeading = new Label { Location = new Point(4, 290), Size = new Size(content.Width - 8, 26), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
+            content.Controls.Add(categoriesHeading);
+
+            categoryList = new Panel { Location = new Point(0, 322), Size = new Size(content.Width, 510), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, AutoScroll = true, BackColor = Color.Transparent };
+            content.Controls.Add(categoryList);
+            CreateCategories();
+            CreateCategoryCards();
+
+            SoftSurfacePanel previewCard = new SoftSurfacePanel { Location = new Point(0, 848), Size = new Size(content.Width, 240), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 16, Padding = new Padding(14) };
+            content.Controls.Add(previewCard);
+            previewHeading = new Label { Location = new Point(14, 10), Size = new Size(previewCard.ClientSize.Width - 28, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent, AutoEllipsis = true };
+            previewCard.Controls.Add(previewHeading);
+            previewText = new TextBox { Location = new Point(12, 40), Size = new Size(previewCard.ClientSize.Width - 24, previewCard.ClientSize.Height - 52), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, WordWrap = false, BorderStyle = BorderStyle.None, BackColor = LiquidGlassTheme.Window, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Consolas", 8.5F) };
+            previewCard.Controls.Add(previewText);
+            previewCard.Resize += delegate { previewHeading.Width = Math.Max(200, previewCard.ClientSize.Width - 28); previewText.Width = Math.Max(220, previewCard.ClientSize.Width - 24); previewText.Height = Math.Max(100, previewCard.ClientSize.Height - 52); };
+            SizeChanged += delegate { content.Width = Math.Max(600, ClientSize.Width - 48); ResizeCategoryCards(); };
+            Disposed += delegate { foreach (CleanupCategory category in categories) if (category.Card != null) category.Card.Dispose(); };
+            RefreshLanguage();
+            UpdateSelectionSummary();
+            GlassWindowEffects.ApplyDarkScrollbars(this);
+        }
+
+        internal AppLanguage Language
+        {
+            get { return language; }
+            set { language = value; RefreshLanguage(); }
+        }
+
+        private void CreateCategories()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            categories.Add(new CleanupCategory { Id = "user-temp", NameEnglish = "User temporary files", NameRomanian = "Fișiere temporare ale utilizatorului", DescriptionEnglish = "%TEMP% · older than 24 hours", DescriptionRomanian = "%TEMP% · mai vechi de 24 de ore", Roots = new[] { Path.Combine(local, "Temp") }, MinimumAge = TimeSpan.FromHours(24) });
+            categories.Add(new CleanupCategory { Id = "directx", NameEnglish = "DirectX shader cache", NameRomanian = "Cache de shadere DirectX", DescriptionEnglish = "Windows Direct3D cache · older than 7 days", DescriptionRomanian = "Cache Direct3D Windows · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "D3DSCache") }, MinimumAge = TimeSpan.FromDays(7) });
+            categories.Add(new CleanupCategory { Id = "nvidia-dx", NameEnglish = "NVIDIA DirectX shader cache", NameRomanian = "Cache DirectX NVIDIA", DescriptionEnglish = "NVIDIA DXCache · older than 7 days", DescriptionRomanian = "NVIDIA DXCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "NVIDIA", "DXCache") }, MinimumAge = TimeSpan.FromDays(7) });
+            categories.Add(new CleanupCategory { Id = "nvidia-gl", NameEnglish = "NVIDIA OpenGL shader cache", NameRomanian = "Cache OpenGL NVIDIA", DescriptionEnglish = "NVIDIA GLCache · older than 7 days", DescriptionRomanian = "NVIDIA GLCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "NVIDIA", "GLCache") }, MinimumAge = TimeSpan.FromDays(7) });
+            categories.Add(new CleanupCategory { Id = "amd-dx", NameEnglish = "AMD DirectX shader cache", NameRomanian = "Cache DirectX AMD", DescriptionEnglish = "AMD DxCache · older than 7 days", DescriptionRomanian = "AMD DxCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "AMD", "DxCache") }, MinimumAge = TimeSpan.FromDays(7) });
+            categories.Add(new CleanupCategory { Id = "amd-compiler", NameEnglish = "AMD compiler shader cache", NameRomanian = "Cache compiler AMD", DescriptionEnglish = "AMD DxcCache · older than 7 days", DescriptionRomanian = "AMD DxcCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "AMD", "DxcCache") }, MinimumAge = TimeSpan.FromDays(7) });
+            categories.Add(new CleanupCategory { Id = "amd-gl", NameEnglish = "AMD OpenGL shader cache", NameRomanian = "Cache OpenGL AMD", DescriptionEnglish = "AMD GLCache · older than 7 days", DescriptionRomanian = "AMD GLCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "AMD", "GLCache") }, MinimumAge = TimeSpan.FromDays(7) });
+        }
+
+        private void CreateCategoryCards()
+        {
+            int y = 0;
+            foreach (CleanupCategory category in categories)
+            {
+                SoftSurfacePanel card = new SoftSurfacePanel { Location = new Point(0, y), Size = new Size(Math.Max(400, categoryList.ClientSize.Width - 18), 66), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 12, Padding = new Padding(10) };
+                category.Card = card;
+                category.Selected = new CheckBox { Location = new Point(12, 18), Size = new Size(22, 24), AutoSize = false, Checked = false, BackColor = Color.Transparent, ForeColor = LiquidGlassTheme.Text, Cursor = Cursors.Hand };
+                category.Selected.CheckedChanged += delegate { UpdateSelectionSummary(); };
+                card.Controls.Add(category.Selected);
+                category.NameLabel = new Label { Location = new Point(44, 10), Size = new Size(480, 22), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent, AutoEllipsis = true };
+                card.Controls.Add(category.NameLabel);
+                category.DescriptionLabel = new Label { Location = new Point(44, 33), Size = new Size(480, 20), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 8F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent, AutoEllipsis = true };
+                card.Controls.Add(category.DescriptionLabel);
+                category.SizeLabel = new Label { Location = new Point(550, 19), Size = new Size(170, 22), Anchor = AnchorStyles.Top | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent, TextAlign = ContentAlignment.MiddleRight, AutoEllipsis = true };
+                card.Controls.Add(category.SizeLabel);
+                category.PreviewButton = new GlassButton { Location = new Point(card.ClientSize.Width - 110, 17), Size = new Size(96, 30), Anchor = AnchorStyles.Top | AnchorStyles.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 8F), Cursor = Cursors.Hand };
+                CleanupCategory selectedCategory = category;
+                category.PreviewButton.Click += delegate { ShowPreview(selectedCategory); };
+                card.Controls.Add(category.PreviewButton);
+                card.Resize += delegate
+                {
+                    category.PreviewButton.Left = Math.Max(12, card.ClientSize.Width - category.PreviewButton.Width - 12);
+                    category.SizeLabel.Left = Math.Max(300, category.PreviewButton.Left - 184);
+                    category.NameLabel.Width = Math.Max(160, category.SizeLabel.Left - 54);
+                    category.DescriptionLabel.Width = category.NameLabel.Width;
+                };
+                categoryList.Controls.Add(card);
+                y += 74;
+            }
+            ResizeCategoryCards();
+        }
+
+        private void ResizeCategoryCards()
+        {
+            if (categoryList == null) return;
+            int width = Math.Max(400, categoryList.ClientSize.Width - 18 - (categoryList.VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0));
+            foreach (CleanupCategory category in categories) if (category.Card != null) category.Card.Width = width;
+        }
+
+        private void RefreshLanguage()
+        {
+            bool ro = language == AppLanguage.Romanian;
+            heading.Text = ro ? "Curățare fișiere temporare" : "Temporary file cleanup";
+            subtitle.Text = ro ? "Scanează și previzualizează fișierele. Se șterg numai categoriile bifate de tine." : "Scan and preview files first. Only categories you select are deleted.";
+            categoriesHeading.Text = ro ? "Categorii temporare" : "Temporary file categories";
+            scanButton.Text = ro ? "Scanează" : "Scan";
+            cleanButton.Text = ro ? "Șterge selecția" : "Clean selected";
+            status.Text = ro
+                ? "Nu s-a scanat încă. Scanarea este locală; nu include documente, Descărcări sau Coșul de reciclare."
+                : "Not scanned yet. Scanning stays local; documents, Downloads, and the Recycle Bin are not included.";
+            previewHeading.Text = ro ? "Previzualizare fișiere" : "File preview";
+            previewText.Text = ro ? "Alege Previzualizare după scanare pentru a vedea căile fișierelor găsite." : "Choose Preview after scanning to see the paths of found files.";
+            foreach (CleanupCategory category in categories)
+            {
+                category.NameLabel.Text = ro ? category.NameRomanian : category.NameEnglish;
+                category.DescriptionLabel.Text = ro ? category.DescriptionRomanian : category.DescriptionEnglish;
+                category.PreviewButton.Text = ro ? "Previzualizare" : "Preview";
+                category.PreviewButton.Enabled = !busy && category.Files.Count > 0;
+                category.SizeLabel.Text = GetCategoryCountText(category);
+            }
+            UpdateSelectionSummary();
+        }
+
+        private string GetCategoryCountText(CleanupCategory category)
+        {
+            if (category.Files.Count == 0) return language == AppLanguage.Romanian ? "—" : "—";
+            return category.Files.Count.ToString("N0", CultureInfo.CurrentCulture) + " · " + MemoryOptimizerPolicy.FormatBytes(category.Files.Sum(delegate(CleanupFileCandidate file) { return (double)file.Length; }), language);
+        }
+
+        private void UpdateSelectionSummary()
+        {
+            List<CleanupCategory> selected = categories.Where(delegate(CleanupCategory item) { return item.Selected != null && item.Selected.Checked; }).ToList();
+            int count = selected.Sum(delegate(CleanupCategory item) { return item.Files.Count; });
+            long bytes = selected.SelectMany(delegate(CleanupCategory item) { return item.Files; }).Sum(delegate(CleanupFileCandidate file) { return file.Length; });
+            selectedValue.Text = MemoryOptimizerPolicy.FormatBytes(bytes, language);
+            selectedDetails.Text = language == AppLanguage.Romanian
+                ? selected.Count.ToString(CultureInfo.CurrentCulture) + " din " + categories.Count.ToString(CultureInfo.CurrentCulture) + " categorii · " + count.ToString("N0", CultureInfo.CurrentCulture) + " fișiere · " + (hasScanned ? "selectate pentru ștergere" : "nescanate")
+                : selected.Count.ToString(CultureInfo.CurrentCulture) + " of " + categories.Count.ToString(CultureInfo.CurrentCulture) + " categories · " + count.ToString("N0", CultureInfo.CurrentCulture) + " files · " + (hasScanned ? "selected to clean" : "not scanned");
+            cleanButton.Enabled = !busy && hasScanned && count > 0;
+        }
+
+        private void Scan()
+        {
+            if (busy) return;
+            busy = true;
+            scanButton.Enabled = false;
+            cleanButton.Enabled = false;
+            foreach (CleanupCategory category in categories) category.PreviewButton.Enabled = false;
+            status.Text = language == AppLanguage.Romanian ? "Scanez locațiile temporare..." : "Scanning temporary locations...";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Dictionary<string, List<CleanupFileCandidate>> results = new Dictionary<string, List<CleanupFileCandidate>>(StringComparer.Ordinal);
+                foreach (CleanupCategory category in categories)
+                {
+                    List<CleanupFileCandidate> files = new List<CleanupFileCandidate>();
+                    DateTime cutoff = DateTime.UtcNow.Subtract(category.MinimumAge);
+                    foreach (string root in category.Roots)
+                    {
+                        if (files.Count >= MaximumFilesPerCategory) break;
+                        ScanDirectory(root, root, cutoff, files);
+                    }
+                    results[category.Id] = files;
+                }
+                PostToUi(delegate
+                {
+                    hasScanned = true;
+                    foreach (CleanupCategory category in categories)
+                    {
+                        category.Files.Clear();
+                        category.Files.AddRange(results[category.Id]);
+                        category.SizeLabel.Text = GetCategoryCountText(category);
+                        category.PreviewButton.Enabled = category.Files.Count > 0;
+                    }
+                    busy = false;
+                    scanButton.Enabled = true;
+                    int filesFound = categories.Sum(delegate(CleanupCategory item) { return item.Files.Count; });
+                    long bytesFound = categories.SelectMany(delegate(CleanupCategory item) { return item.Files; }).Sum(delegate(CleanupFileCandidate file) { return file.Length; });
+                    status.Text = language == AppLanguage.Romanian
+                        ? "Scanare terminată: " + filesFound.ToString("N0", CultureInfo.CurrentCulture) + " fișiere · " + MemoryOptimizerPolicy.FormatBytes(bytesFound, language) + ". Nimic nu a fost șters."
+                        : "Scan complete: " + filesFound.ToString("N0", CultureInfo.CurrentCulture) + " files · " + MemoryOptimizerPolicy.FormatBytes(bytesFound, language) + ". Nothing was deleted.";
+                    UpdateSelectionSummary();
+                });
+            });
+        }
+
+        private static void ScanDirectory(string root, string directory, DateTime cutoffUtc, List<CleanupFileCandidate> results)
+        {
+            if (results.Count >= MaximumFilesPerCategory) return;
+            try
+            {
+                FileAttributes directoryAttributes = File.GetAttributes(directory);
+                if ((directoryAttributes & FileAttributes.Directory) == 0 || (directoryAttributes & FileAttributes.ReparsePoint) != 0) return;
+            }
+            catch { return; }
+
+            try
+            {
+                foreach (string file in Directory.GetFiles(directory, "*", SearchOption.TopDirectoryOnly))
+                {
+                    if (results.Count >= MaximumFilesPerCategory) break;
+                    try
+                    {
+                        FileAttributes attributes = File.GetAttributes(file);
+                        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) continue;
+                        DateTime modified = File.GetLastWriteTimeUtc(file);
+                        if (modified >= cutoffUtc) continue;
+                        long length = new FileInfo(file).Length;
+                        results.Add(new CleanupFileCandidate { Path = file, Root = Path.GetFullPath(root), Length = length, LastWriteUtc = modified, CutoffUtc = cutoffUtc });
+                    }
+                    catch { }
+                }
+                foreach (string child in Directory.GetDirectories(directory, "*", SearchOption.TopDirectoryOnly))
+                {
+                    if (results.Count >= MaximumFilesPerCategory) break;
+                    ScanDirectory(root, child, cutoffUtc, results);
+                }
+            }
+            catch { }
+        }
+
+        private void ShowPreview(CleanupCategory category)
+        {
+            previewHeading.Text = (language == AppLanguage.Romanian ? "Fișiere găsite · " : "Found files · ") + (language == AppLanguage.Romanian ? category.NameRomanian : category.NameEnglish);
+            IEnumerable<CleanupFileCandidate> files = category.Files.OrderByDescending(delegate(CleanupFileCandidate file) { return file.Length; });
+            StringBuilder builder = new StringBuilder();
+            int shown = 0;
+            foreach (CleanupFileCandidate file in files)
+            {
+                if (shown++ >= 250) break;
+                builder.Append(MemoryOptimizerPolicy.FormatBytes(file.Length, language).PadRight(12));
+                builder.Append(file.LastWriteUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture).PadRight(22));
+                builder.AppendLine(file.Path);
+            }
+            if (category.Files.Count > shown) builder.AppendLine("… " + (category.Files.Count - shown).ToString(CultureInfo.CurrentCulture) + (language == AppLanguage.Romanian ? " fișiere suplimentare" : " more files"));
+            previewText.Text = builder.ToString();
+        }
+
+        private void CleanSelected(object sender, EventArgs e)
+        {
+            if (busy) return;
+            List<CleanupCategory> selected = categories.Where(delegate(CleanupCategory item) { return item.Selected.Checked && item.Files.Count > 0; }).ToList();
+            List<CleanupFileCandidate> files = selected.SelectMany(delegate(CleanupCategory item) { return item.Files; }).ToList();
+            if (files.Count == 0) return;
+            long bytes = files.Sum(delegate(CleanupFileCandidate file) { return file.Length; });
+            bool ro = language == AppLanguage.Romanian;
+            string prompt = ro
+                ? "Șterg " + files.Count.ToString("N0", CultureInfo.CurrentCulture) + " fișiere temporare din " + selected.Count.ToString(CultureInfo.CurrentCulture) + " categorii (aprox. " + MemoryOptimizerPolicy.FormatBytes(bytes, language) + ")? Fișierele blocate, recente sau aflate în afara locațiilor aprobate vor fi păstrate."
+                : "Delete " + files.Count.ToString("N0", CultureInfo.CurrentCulture) + " temporary files from " + selected.Count.ToString(CultureInfo.CurrentCulture) + " categories (about " + MemoryOptimizerPolicy.FormatBytes(bytes, language) + ")? Locked, recent, or out-of-scope files will be kept.";
+            if (GlassMessageDialog.Show(this, prompt, ro ? "Confirmă curățarea" : "Confirm cleanup", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+
+            busy = true;
+            scanButton.Enabled = false;
+            cleanButton.Enabled = false;
+            foreach (CleanupCategory category in categories) category.PreviewButton.Enabled = false;
+            status.Text = ro ? "Șterg fișierele temporare selectate..." : "Deleting the selected temporary files...";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int deleted = 0;
+                long freed = 0;
+                int skipped = 0;
+                HashSet<string> deletedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (CleanupFileCandidate file in files)
+                {
+                    try
+                    {
+                        if (!File.Exists(file.Path) || !IsWithinRoot(file.Path, file.Root) || !IsSafeNonReparsePath(file.Path, file.Root)) { skipped++; continue; }
+                        FileAttributes attributes = File.GetAttributes(file.Path);
+                        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || File.GetLastWriteTimeUtc(file.Path) >= file.CutoffUtc) { skipped++; continue; }
+                        long currentLength = new FileInfo(file.Path).Length;
+                        File.Delete(file.Path);
+                        deleted++;
+                        freed += currentLength;
+                        deletedPaths.Add(file.Path);
+                    }
+                    catch { skipped++; }
+                }
+                PostToUi(delegate
+                {
+                    busy = false;
+                    foreach (CleanupCategory category in categories)
+                    {
+                        category.Files.RemoveAll(delegate(CleanupFileCandidate file) { return deletedPaths.Contains(file.Path); });
+                        category.SizeLabel.Text = GetCategoryCountText(category);
+                        category.PreviewButton.Enabled = category.Files.Count > 0;
+                    }
+                    scanButton.Enabled = true;
+                    status.Text = language == AppLanguage.Romanian
+                        ? "Curățare terminată: " + deleted.ToString("N0", CultureInfo.CurrentCulture) + " șterse · " + MemoryOptimizerPolicy.FormatBytes(freed, language) + " eliberați · " + skipped.ToString("N0", CultureInfo.CurrentCulture) + " păstrate."
+                        : "Cleanup complete: " + deleted.ToString("N0", CultureInfo.CurrentCulture) + " deleted · " + MemoryOptimizerPolicy.FormatBytes(freed, language) + " freed · " + skipped.ToString("N0", CultureInfo.CurrentCulture) + " kept.";
+                    UpdateSelectionSummary();
+                });
+            });
+        }
+
+        private static bool IsWithinRoot(string path, string root)
+        {
+            try
+            {
+                string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string fullPath = Path.GetFullPath(path);
+                return fullPath.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    fullPath.StartsWith(fullRoot + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        private static bool IsSafeNonReparsePath(string path, string root)
+        {
+            try
+            {
+                string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                FileAttributes rootAttributes = File.GetAttributes(fullRoot);
+                if ((rootAttributes & FileAttributes.ReparsePoint) != 0) return false;
+                string directory = Path.GetDirectoryName(Path.GetFullPath(path));
+                while (!String.IsNullOrEmpty(directory) && directory.Length >= fullRoot.Length)
+                {
+                    if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return false;
+                    if (String.Equals(directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), fullRoot, StringComparison.OrdinalIgnoreCase)) return true;
+                    directory = Path.GetDirectoryName(directory);
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private void PostToUi(MethodInvoker action)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try { BeginInvoke(action); } catch (InvalidOperationException) { }
+        }
+    }
+}

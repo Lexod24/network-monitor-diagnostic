@@ -1,10 +1,10 @@
-NETWORK MONITOR DIAGNOSTIC
+NETWORK & SYSTEM MONITOR
 
-Version 1.1.15 adds a RAM page with live memory and process monitoring, plus automatic working-set trimming after sustained low available memory. An optional Admin helper can be approved with UAC once per app session to trim eligible background processes blocked to the normal app. It closes with NetworkMonitor. The foreground/full-screen app and protected Windows processes are skipped. Windows system caches are not forcibly purged.
+Version 1.1.16 adds a temporary-file cleanup page with scan, preview, category selection, and confirmation before deletion. It scans user temporary files older than 24 hours and graphics shader caches older than 7 days. Documents, Downloads, the Recycle Bin, and Windows system caches are excluded. The RAM page includes a polished process list and an explicit close-app action; it first requests normal closure and requires a separate confirmation before force stopping an app. The application checks for updates at startup and every 30 minutes while it remains open.
 
 Start: Double-click NetworkMonitor.exe. No installation or administrator rights are required.
 
-The app checks for a newer version at startup. It will notify you, ask before downloading, show the download and verification status, verify the package SHA-256, and restart to install. It will not update during an active monitoring session. Update checks send no diagnostics, CSV, Wi-Fi name, IP addresses, credentials, or usage data.
+The app checks for a newer version at startup and every 30 minutes while open. It will notify you, ask before downloading, show the download and verification status, verify the package SHA-256, and restart to install. During an active monitoring session, it waits until the session ends before offering installation. Update checks send no diagnostics, CSV, Wi-Fi name, IP addresses, credentials, or usage data.
 
 1. Click Start monitoring while the connection problem is happening.
 2. Leave the app running for the duration of the problem.

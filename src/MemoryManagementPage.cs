@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace NetworkMonitorApp
@@ -24,11 +25,13 @@ namespace NetworkMonitorApp
         internal long WorkingSetBytes;
         internal long PrivateBytes;
         internal long StartTimeUtcTicks;
+        internal bool HasUserWindow;
+        internal bool CanClose;
     }
 
     internal static class MemoryOptimizerPolicy
     {
-        internal const int DefaultThresholdPercent = 15;
+        internal const int DefaultThresholdPercent = 10;
         internal const int LowMemoryDurationSeconds = 30;
         internal const int DefaultCooldownMinutes = 5;
         internal const int MaximumProcessesPerPass = 6;
@@ -45,14 +48,31 @@ namespace NetworkMonitorApp
         internal static bool CanTrimProcess(int processId, int currentProcessId, int foregroundProcessId, string processName)
         {
             if (processId <= 4 || processId == currentProcessId || processId == foregroundProcessId) return false;
+            return !IsProtectedProcessName(processName);
+        }
+
+        internal static bool CanCloseApplication(int processId, int currentProcessId, string processName, bool hasUserWindow)
+        {
+            if (!hasUserWindow || processId <= 4 || processId == currentProcessId || IsProtectedProcessName(processName)) return false;
             string name = (processName ?? String.Empty).Trim();
-            if (String.IsNullOrWhiteSpace(name)) return false;
+            string[] protectedShellNames = new string[]
+            {
+                "explorer", "sihost", "ShellExperienceHost", "StartMenuExperienceHost", "SearchHost",
+                "SearchApp", "RuntimeBroker", "ApplicationFrameHost", "TextInputHost", "ctfmon"
+            };
+            return !protectedShellNames.Any(delegate(string protectedName) { return String.Equals(name, protectedName, StringComparison.OrdinalIgnoreCase); });
+        }
+
+        private static bool IsProtectedProcessName(string processName)
+        {
+            string name = (processName ?? String.Empty).Trim();
+            if (String.IsNullOrWhiteSpace(name)) return true;
             string[] protectedNames = new string[]
             {
                 "System", "Idle", "Registry", "Memory Compression", "Secure System", "smss", "csrss",
                 "wininit", "winlogon", "services", "lsass", "svchost", "dwm", "fontdrvhost", "audiodg"
             };
-            return !protectedNames.Any(delegate(string protectedName) { return String.Equals(name, protectedName, StringComparison.OrdinalIgnoreCase); });
+            return protectedNames.Any(delegate(string protectedName) { return String.Equals(name, protectedName, StringComparison.OrdinalIgnoreCase); });
         }
 
         internal static string FormatBytes(double value, AppLanguage language)
@@ -97,6 +117,8 @@ namespace NetworkMonitorApp
         private readonly MemoryUsageBar usageBar;
         private readonly MemoryHistoryChart historyChart;
         private readonly DataGridView processGrid;
+        private readonly GlassButton closeApplicationButton;
+        private readonly ToolTip closeApplicationTip;
         private readonly System.Windows.Forms.Timer refreshTimer;
         private readonly List<double> history = new List<double>();
         private readonly List<MemoryProcessSnapshot> processSnapshots = new List<MemoryProcessSnapshot>();
@@ -107,6 +129,7 @@ namespace NetworkMonitorApp
         private DateTime lastProcessRefresh = DateTime.MinValue;
         private MemorySnapshot latestSnapshot;
         private bool optimizing;
+        private bool closingApplication;
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx buffer);
@@ -202,21 +225,58 @@ namespace NetworkMonitorApp
             historyChart = new MemoryHistoryChart { Location = new Point(0, 578), Size = new Size(content.Width, 152), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Language = language };
             content.Controls.Add(historyChart);
 
-            Label processHeading = new Label { Location = new Point(4, 748), Size = new Size(content.Width - 8, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
-            content.Controls.Add(processHeading);
-            processGrid = new DataGridView { Location = new Point(0, 778), Size = new Size(content.Width, 210), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = LiquidGlassTheme.WindowRaised, BorderStyle = BorderStyle.None, CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal, GridColor = Color.FromArgb(55, 64, 78), EnableHeadersVisualStyles = false };
+            SoftSurfacePanel processCard = new SoftSurfacePanel { Location = new Point(0, 744), Size = new Size(content.Width, 254), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 16, Padding = new Padding(14) };
+            content.Controls.Add(processCard);
+            processHeading = new Label { Location = new Point(16, 12), Size = new Size(processCard.ClientSize.Width - 220, 26), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
+            processCard.Controls.Add(processHeading);
+            closeApplicationButton = new GlassButton { Location = new Point(processCard.ClientSize.Width - 184, 8), Size = new Size(172, 30), Anchor = AnchorStyles.Top | AnchorStyles.Right, Enabled = false, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), Cursor = Cursors.Hand };
+            closeApplicationButton.Click += CloseSelectedApplication;
+            processCard.Controls.Add(closeApplicationButton);
+            closeApplicationTip = new ToolTip { ShowAlways = true };
+            processGrid = new DataGridView
+            {
+                Location = new Point(12, 44), Size = new Size(processCard.ClientSize.Width - 24, processCard.ClientSize.Height - 58),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom,
+                ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false,
+                RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = LiquidGlassTheme.Window,
+                BorderStyle = BorderStyle.None, CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
+                ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None, ColumnHeadersHeight = 36,
+                ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
+                RowTemplate = { Height = 36, Resizable = DataGridViewTriState.False },
+                ScrollBars = ScrollBars.Vertical, GridColor = Color.FromArgb(55, 64, 78), EnableHeadersVisualStyles = false
+            };
             processGrid.ColumnHeadersDefaultCellStyle.BackColor = LiquidGlassTheme.WindowRaised;
             processGrid.ColumnHeadersDefaultCellStyle.ForeColor = LiquidGlassTheme.SecondaryText;
-            processGrid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold);
+            processGrid.ColumnHeadersDefaultCellStyle.SelectionBackColor = LiquidGlassTheme.WindowRaised;
+            processGrid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold);
+            processGrid.ColumnHeadersDefaultCellStyle.Padding = new Padding(12, 0, 8, 0);
+            processGrid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
             processGrid.DefaultCellStyle.BackColor = LiquidGlassTheme.Window;
             processGrid.DefaultCellStyle.ForeColor = LiquidGlassTheme.Text;
             processGrid.DefaultCellStyle.SelectionBackColor = LiquidGlassTheme.GlassInset;
             processGrid.DefaultCellStyle.SelectionForeColor = LiquidGlassTheme.Text;
+            processGrid.DefaultCellStyle.Font = new Font("Segoe UI", 9F);
+            processGrid.DefaultCellStyle.Padding = new Padding(12, 0, 8, 0);
+            processGrid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+            processGrid.AlternatingRowsDefaultCellStyle.BackColor = LiquidGlassTheme.WindowRaised;
+            processGrid.AlternatingRowsDefaultCellStyle.ForeColor = LiquidGlassTheme.Text;
+            processGrid.AlternatingRowsDefaultCellStyle.SelectionBackColor = LiquidGlassTheme.GlassInset;
+            processGrid.AlternatingRowsDefaultCellStyle.SelectionForeColor = LiquidGlassTheme.Text;
             processGrid.Columns.Add("process", "Process");
             processGrid.Columns.Add("memory", "Working set");
             processGrid.Columns.Add("private", "Private memory");
             processGrid.Columns.Add("pid", "PID");
-            content.Controls.Add(processGrid);
+            processGrid.Columns[0].FillWeight = 38F;
+            processGrid.Columns[1].FillWeight = 24F;
+            processGrid.Columns[2].FillWeight = 24F;
+            processGrid.Columns[3].FillWeight = 14F;
+            processGrid.Columns[3].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+            processGrid.Columns[3].HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight;
+            processCard.Controls.Add(processGrid);
+            processGrid.SelectionChanged += delegate { UpdateCloseApplicationButton(); };
+            processCard.Resize += delegate { processGrid.Width = Math.Max(220, processCard.ClientSize.Width - 24); processGrid.Height = Math.Max(100, processCard.ClientSize.Height - 58); processHeading.Width = Math.Max(180, processCard.ClientSize.Width - closeApplicationButton.Width - 40); closeApplicationButton.Left = Math.Max(12, processCard.ClientSize.Width - closeApplicationButton.Width - 12); };
+            GlassWindowEffects.ApplyDarkScrollbars(processGrid);
 
             workingSetsCheckbox = workingSets;
             workingSetsCheckbox.CheckedChanged += delegate { UpdateStatusText(); };
@@ -224,7 +284,6 @@ namespace NetworkMonitorApp
             this.cooldownCaption = cooldownCaption;
             this.areasHeading = areasHeading;
             this.autoHeading = autoHeading;
-            this.processHeading = processHeading;
             this.adminAreaHeading = adminAreaHeading;
             this.workingSetsHelp = workingSetsHelp;
 
@@ -233,7 +292,7 @@ namespace NetworkMonitorApp
             refreshTimer = new System.Windows.Forms.Timer { Interval = 2000 };
             refreshTimer.Tick += delegate { RefreshSnapshot(); };
             SizeChanged += delegate { content.Width = Math.Max(600, ClientSize.Width - 48); };
-            Disposed += delegate { refreshTimer.Stop(); refreshTimer.Dispose(); notificationIcon.Visible = false; notificationIcon.Dispose(); adminHelper.Dispose(); };
+            Disposed += delegate { refreshTimer.Stop(); refreshTimer.Dispose(); notificationIcon.Visible = false; notificationIcon.Dispose(); closeApplicationTip.Dispose(); adminHelper.Dispose(); };
             RefreshLanguage();
             RefreshSnapshot();
             refreshTimer.Start();
@@ -269,6 +328,10 @@ namespace NetworkMonitorApp
             adminAreaHeading.Text = ro ? "Helperul Admin poate optimiza aplicații de fundal la care accesul normal este refuzat. Cache-urile Windows sunt gestionate de sistem și nu sunt golite forțat." : "The Admin helper can trim background apps denied to normal access. Windows manages its own caches; they are not forcibly purged.";
             adminHelperButton.Text = adminHelper.IsConnected ? (ro ? "Helper Admin activ" : "Admin helper active") : (ro ? "Pornește helperul Admin" : "Start Admin helper");
             adminHelperButton.Enabled = !adminHelper.IsConnected;
+            closeApplicationButton.Text = ro ? "Închide aplicația selectată" : "Close selected app";
+            closeApplicationTip.SetToolTip(closeApplicationButton, ro
+                ? "Închide numai aplicațiile cu fereastră. Mai întâi încearcă salvarea normală; oprirea forțată cere o confirmare separată."
+                : "Only apps with a user window can be closed. A normal close is attempted first; force stop needs separate confirmation.");
             autoHeading.Text = ro ? "Optimizare automată" : "Auto optimize";
             autoOptimize.Text = ro ? "Când RAM-ul disponibil scade sub prag" : "When available RAM stays below threshold";
             thresholdCaption.Text = ro ? "Prag RAM disponibil (%)" : "Available RAM threshold (%)";
@@ -327,18 +390,26 @@ namespace NetworkMonitorApp
 
         private void RefreshProcessList()
         {
+            int selectedProcessId = GetSelectedProcessId();
             List<MemoryProcessSnapshot> current = new List<MemoryProcessSnapshot>();
+            int currentProcessId = Process.GetCurrentProcess().Id;
             foreach (Process process in Process.GetProcesses())
             {
                 try
                 {
+                    bool hasUserWindow = false;
+                    try { hasUserWindow = process.MainWindowHandle != IntPtr.Zero && !String.IsNullOrWhiteSpace(process.MainWindowTitle); } catch { }
+                    string name = process.ProcessName;
+                    int processId = process.Id;
                     current.Add(new MemoryProcessSnapshot
                     {
-                        ProcessId = process.Id,
-                        Name = process.ProcessName,
+                        ProcessId = processId,
+                        Name = name,
                         WorkingSetBytes = process.WorkingSet64,
                         PrivateBytes = process.PrivateMemorySize64,
-                        StartTimeUtcTicks = process.StartTime.ToUniversalTime().Ticks
+                        StartTimeUtcTicks = process.StartTime.ToUniversalTime().Ticks,
+                        HasUserWindow = hasUserWindow,
+                        CanClose = MemoryOptimizerPolicy.CanCloseApplication(processId, currentProcessId, name, hasUserWindow)
                     });
                 }
                 catch { }
@@ -346,9 +417,158 @@ namespace NetworkMonitorApp
             }
             processSnapshots.Clear();
             processSnapshots.AddRange(current.OrderByDescending(delegate(MemoryProcessSnapshot item) { return item.WorkingSetBytes; }).Take(10));
+            int firstVisibleRow = processGrid.Rows.Count == 0 ? 0 : Math.Max(0, processGrid.FirstDisplayedScrollingRowIndex);
             processGrid.Rows.Clear();
             foreach (MemoryProcessSnapshot item in processSnapshots)
-                processGrid.Rows.Add(item.Name, MemoryOptimizerPolicy.FormatBytes(item.WorkingSetBytes, language), MemoryOptimizerPolicy.FormatBytes(item.PrivateBytes, language), item.ProcessId.ToString(CultureInfo.InvariantCulture));
+            {
+                int rowIndex = processGrid.Rows.Add(item.Name, MemoryOptimizerPolicy.FormatBytes(item.WorkingSetBytes, language), MemoryOptimizerPolicy.FormatBytes(item.PrivateBytes, language), item.ProcessId.ToString(CultureInfo.InvariantCulture));
+                processGrid.Rows[rowIndex].Tag = item;
+                if (!item.CanClose) processGrid.Rows[rowIndex].Cells[0].ToolTipText = language == AppLanguage.Romanian
+                    ? "Acest proces nu are o fereastră de aplicație închisă în siguranță sau este protejat de Windows."
+                    : "This process has no safely closable app window or is protected by Windows.";
+            }
+            processGrid.ClearSelection();
+            if (processGrid.Rows.Count > 0)
+            {
+                processGrid.CurrentCell = null;
+                int lastFirstVisible = Math.Max(0, processGrid.Rows.Count - Math.Max(1, processGrid.DisplayedRowCount(false)));
+                int restoredRow = Math.Min(firstVisibleRow, lastFirstVisible);
+                try { processGrid.FirstDisplayedScrollingRowIndex = restoredRow; } catch (InvalidOperationException) { }
+                if (selectedProcessId > 0)
+                {
+                    foreach (DataGridViewRow row in processGrid.Rows)
+                    {
+                        MemoryProcessSnapshot item = row.Tag as MemoryProcessSnapshot;
+                        if (item != null && item.ProcessId == selectedProcessId)
+                        {
+                            row.Selected = true;
+                            processGrid.CurrentCell = row.Cells[0];
+                            break;
+                        }
+                    }
+                }
+            }
+            UpdateCloseApplicationButton();
+        }
+
+        private int GetSelectedProcessId()
+        {
+            if (processGrid.SelectedRows.Count == 0) return 0;
+            MemoryProcessSnapshot item = processGrid.SelectedRows[0].Tag as MemoryProcessSnapshot;
+            return item == null ? 0 : item.ProcessId;
+        }
+
+        private void UpdateCloseApplicationButton()
+        {
+            if (closeApplicationButton == null || closeApplicationButton.IsDisposed) return;
+            MemoryProcessSnapshot selected = processGrid.SelectedRows.Count == 0 ? null : processGrid.SelectedRows[0].Tag as MemoryProcessSnapshot;
+            closeApplicationButton.Enabled = !closingApplication && selected != null && selected.CanClose;
+            closeApplicationButton.ForeColor = closeApplicationButton.Enabled ? LiquidGlassTheme.Text : LiquidGlassTheme.MutedText;
+        }
+
+        private void CloseSelectedApplication(object sender, EventArgs e)
+        {
+            MemoryProcessSnapshot selected = processGrid.SelectedRows.Count == 0 ? null : processGrid.SelectedRows[0].Tag as MemoryProcessSnapshot;
+            if (selected == null || !selected.CanClose || closingApplication) return;
+            bool ro = language == AppLanguage.Romanian;
+            string prompt = ro
+                ? "Se va cere aplicației „" + selected.Name + "” să se închidă normal. Dacă are date nesalvate, poate afișa propria întrebare de salvare. Continui?"
+                : "“" + selected.Name + "” will receive a normal close request. If it has unsaved work, it may show its own save prompt. Continue?";
+            if (GlassMessageDialog.Show(this, prompt, ro ? "Închide aplicația" : "Close application", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+
+            closingApplication = true;
+            UpdateCloseApplicationButton();
+            stateLabel.Text = ro ? "Se solicită închiderea normală a aplicației..." : "Requesting a normal application close...";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool exited = false;
+                bool askForce = false;
+                string failure = null;
+                try
+                {
+                    using (Process process = Process.GetProcessById(selected.ProcessId))
+                    {
+                        if (!MatchesSnapshot(process, selected)) failure = ro ? "Aplicația s-a închis deja sau procesul s-a schimbat." : "The app has already exited or the process changed.";
+                        else if (!process.CloseMainWindow()) failure = ro ? "Windows nu a putut trimite cererea de închidere normală." : "Windows could not send the normal close request.";
+                        else
+                        {
+                            exited = process.WaitForExit(5000);
+                            if (!exited)
+                            {
+                                bool stillHasWindow = false;
+                                try { stillHasWindow = process.MainWindowHandle != IntPtr.Zero && !String.IsNullOrWhiteSpace(process.MainWindowTitle); } catch { }
+                                askForce = stillHasWindow;
+                                if (!stillHasWindow) failure = ro
+                                    ? "Fereastra s-a închis, dar aplicația a rămas în fundal; nu am oprit-o forțat."
+                                    : "The window closed, but the app stayed in the background; it was not force-stopped.";
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex) { failure = ro ? "Închiderea normală a eșuat: " + ex.Message : "The normal close failed: " + ex.Message; }
+                PostToUi(delegate
+                {
+                    if (askForce) ConfirmForceTermination(selected, ro);
+                    else FinishApplicationClose(selected, exited, failure, ro);
+                });
+            });
+        }
+
+        private void ConfirmForceTermination(MemoryProcessSnapshot selected, bool ro)
+        {
+            string prompt = ro
+                ? "Aplicația „" + selected.Name + "” încă rulează. Oprirea forțată poate pierde date nesalvate. Vrei să forțezi oprirea?"
+                : "“" + selected.Name + "” is still running. Force stopping it may lose unsaved work. Do you want to force stop it?";
+            if (GlassMessageDialog.Show(this, prompt, ro ? "Confirmă oprirea forțată" : "Confirm force stop", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                FinishApplicationClose(selected, false, ro ? "Aplicația a rămas deschisă la cererea ta." : "The app was left running as requested.", ro);
+                return;
+            }
+
+            stateLabel.Text = ro ? "Se încearcă oprirea forțată..." : "Attempting force stop...";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool exited = false;
+                string failure = null;
+                try
+                {
+                    using (Process process = Process.GetProcessById(selected.ProcessId))
+                    {
+                        if (!MatchesSnapshot(process, selected)) failure = ro ? "Aplicația s-a închis deja sau procesul s-a schimbat." : "The app has already exited or the process changed.";
+                        else { process.Kill(); exited = process.WaitForExit(5000); }
+                    }
+                }
+                catch (Exception ex) { failure = ro ? "Oprirea forțată a eșuat: " + ex.Message : "Force stop failed: " + ex.Message; }
+                PostToUi(delegate { FinishApplicationClose(selected, exited, failure, ro); });
+            });
+        }
+
+        private static bool MatchesSnapshot(Process process, MemoryProcessSnapshot snapshot)
+        {
+            try
+            {
+                return !process.HasExited && process.Id == snapshot.ProcessId &&
+                    process.StartTime.ToUniversalTime().Ticks == snapshot.StartTimeUtcTicks &&
+                    process.MainWindowHandle != IntPtr.Zero && !String.IsNullOrWhiteSpace(process.MainWindowTitle);
+            }
+            catch { return false; }
+        }
+
+        private void FinishApplicationClose(MemoryProcessSnapshot selected, bool exited, string failure, bool ro)
+        {
+            closingApplication = false;
+            RefreshProcessList();
+            stateLabel.Text = failure ?? (exited
+                ? (ro ? "Aplicația „" + selected.Name + "” s-a închis." : "“" + selected.Name + "” closed.")
+                : (ro ? "Procesul încă rulează; nu a fost oprit." : "The process is still running; it was not stopped."));
+            UpdateCloseApplicationButton();
+        }
+
+        private void PostToUi(MethodInvoker callback)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try { BeginInvoke(callback); }
+            catch (InvalidOperationException) { }
         }
 
         private void EvaluateAutomaticOptimization(MemorySnapshot snapshot, double availablePercent)

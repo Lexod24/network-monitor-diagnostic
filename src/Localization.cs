@@ -12,7 +12,7 @@ namespace NetworkMonitorApp
             bool ro = language == AppLanguage.Romanian;
             switch (key)
             {
-                case "AppTitle": return ro ? "Monitor retea - Diagnostic" : "Network Monitor - Diagnosis";
+                case "AppTitle": return "Network & System Monitor";
                 case "Heading": return ro ? "Monitorizare conexiune Wi-Fi si Internet" : "Wi-Fi and Internet connection monitor";
                 case "Language": return ro ? "Limba:" : "Language:";
                 case "English": return "English";
@@ -167,6 +167,7 @@ namespace NetworkMonitorApp
                 case "ViewTitle": return ro ? "MONITORIZARE" : "MONITORING";
                 case "SpeedTab": return ro ? "Test de viteză" : "Speed test";
                 case "MemoryTab": return ro ? "Memorie RAM" : "Memory";
+                case "CleanupTab": return ro ? "Curățare" : "Cleanup";
                 case "SpeedHeading": return ro ? "Test de viteză" : "Speed test";
                 case "SpeedSubtitle": return ro ? "Deschide și rulează testul furnizorului în aplicație." : "Open and run the provider's test inside the app.";
                 case "SpeedProvider": return ro ? "Alege furnizorul" : "Choose a provider";
@@ -212,7 +213,7 @@ namespace NetworkMonitorApp
                 case "UpdateReady": return ro ? "Actualizarea a fost verificată. Aplicația se repornește acum." : "The update was verified. The app is restarting now.";
                 case "UpdateFailed": return ro ? "Actualizarea nu a putut fi instalată. Versiunea curentă a rămas disponibilă. Detalii: {0}" : "The update could not be installed. The current version is still available. Details: {0}";
                 case "UpdateUnavailable": return ro ? "Verificarea actualizărilor nu este disponibilă acum. Poți folosi în continuare versiunea instalată." : "Update checking is unavailable right now. You can continue using the installed version.";
-                case "UpdateDuringMonitoring": return ro ? "A fost găsită o actualizare, dar monitorizarea rulează. Oprește sesiunea și repornește aplicația pentru a o instala." : "An update was found, but monitoring is active. Stop the session and restart the app to install it.";
+                case "UpdateDuringMonitoring": return ro ? "Este disponibilă o actualizare. Monitorizarea nu va fi întreruptă; după ce oprești sesiunea, îți voi oferi instalarea." : "An update is available. Monitoring will not be interrupted; when you stop the session, you will be offered the install.";
                 case "AIConsentPrompt": return ro ? "Pentru explicatia AI, aplicatia trimite la ChatGPT, dupa autentificarea si acordul tau, un sumar agregat ce poate include canalul/banda/radio/ratele linkului Wi-Fi si numarul pe categorii de evenimente Windows. CSV-ul brut, mesajele Windows, SSID/BSSID si IP-urile nu sunt trimise. Cererea foloseste limitele planului contului tau. Continui?" : "After sign-in and your consent, the app sends ChatGPT an aggregated summary that may include Wi-Fi channel/band/radio/link rates and counts by Windows event category. It does not send raw CSV, Windows event text, SSID/BSSID, or IP addresses. The request uses your ChatGPT account's plan limits. Continue?";
                 case "AIConnectedStatus": return ro ? "ChatGPT conectat" : "ChatGPT connected";
                 case "AINotConnectedStatus": return ro ? "ChatGPT neconectat - raport local disponibil" : "ChatGPT not connected - local report available";

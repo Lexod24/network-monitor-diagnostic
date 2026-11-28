@@ -1,6 +1,6 @@
-# Network Monitor Diagnostic
+# Network & System Monitor
 
-A portable Windows desktop app that monitors connection quality and produces a transparent, evidence-based diagnosis. English is selected by default; Romanian is available in the app.
+A portable Windows desktop app for connection diagnostics, RAM monitoring, and reviewed cleanup of temporary files. English is selected by default; Romanian is available in the app.
 
 If this app helps you, please star this repository. Questions, bugs or suggestions? [Open an issue](https://github.com/Lexod24/network-monitor-diagnostic/issues).
 
@@ -10,7 +10,7 @@ If this app helps you, please star this repository. Questions, bugs or suggestio
 
 [Download the portable Windows app (.zip)](https://raw.githubusercontent.com/Lexod24/network-monitor-diagnostic/main/NetworkMonitor-Portable.zip). Extract the ZIP and double-click `NetworkMonitor.exe`. No administrator rights or installation are required. The app does not change Windows or router settings.
 
-The app checks the public GitHub update manifest at startup. If a newer version is available, it tells you, asks before downloading, shows a visible download/verification status, verifies the package SHA-256, and restarts to install it. It does not update during an active monitoring session. Update checks send no diagnostics, CSV, Wi-Fi name, IP addresses, credentials, or usage data.
+The app checks the public GitHub update manifest at startup and every 30 minutes while open. If a newer version is available, it tells you, asks before downloading, shows a visible download/verification status, verifies the package SHA-256, and restarts to install it. During an active monitoring session, it waits until the session ends before offering installation. Update checks send no diagnostics, CSV, Wi-Fi name, IP addresses, credentials, or usage data.
 
 ## Use the app
 
