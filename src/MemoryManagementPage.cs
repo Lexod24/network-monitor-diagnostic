@@ -287,7 +287,7 @@ namespace NetworkMonitorApp
             this.adminAreaHeading = adminAreaHeading;
             this.workingSetsHelp = workingSetsHelp;
 
-            notificationIcon = new NotifyIcon { Icon = SystemIcons.Information, Visible = showNotifications.Checked, Text = "Network Monitor" };
+            notificationIcon = new NotifyIcon { Icon = SystemIcons.Information, Visible = showNotifications.Checked, Text = "Network & System Monitor" };
             showNotifications.CheckedChanged += delegate { notificationIcon.Visible = showNotifications.Checked; };
             refreshTimer = new System.Windows.Forms.Timer { Interval = 2000 };
             refreshTimer.Tick += delegate { RefreshSnapshot(); };

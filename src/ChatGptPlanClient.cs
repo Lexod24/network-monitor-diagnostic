@@ -85,7 +85,7 @@ namespace NetworkMonitorApp
             query["code_challenge"] = challenge;
             query["ext_agent_host_id"] = hostId;
             if (previous == null && String.IsNullOrEmpty(registeredClientId))
-                query["agent_name_hint"] = "Network Monitor Diagnostic";
+                query["agent_name_hint"] = "Network & System Monitor";
             else if (previous != null)
             {
                 query["id_token_hint"] = previous.IdToken;
@@ -338,7 +338,7 @@ namespace NetworkMonitorApp
                     bool ownsMutex = false;
                     try { ownsMutex = refreshMutex.WaitOne(30000); }
                     catch (AbandonedMutexException) { ownsMutex = true; }
-                    if (!ownsMutex) throw new InvalidOperationException("Another Network Monitor window is renewing ChatGPT access. Please retry shortly.");
+                    if (!ownsMutex) throw new InvalidOperationException("Another Network & System Monitor window is renewing ChatGPT access. Please retry shortly.");
                     try
                     {
                         cached = null;
@@ -568,7 +568,7 @@ namespace NetworkMonitorApp
                     int headers = 0;
                     do { line = ReadHttpLine(stream, 8192); headers += line.Length; if (headers > 32768) throw new InvalidOperationException("The sign-in callback was too large."); }
                     while (line.Length > 0);
-                    string html = "<!doctype html><meta charset=utf-8><title>Network Monitor</title><p>You can return to Network Monitor now.</p>";
+                    string html = "<!doctype html><meta charset=utf-8><title>Network &amp; System Monitor</title><p>You can return to Network &amp; System Monitor now.</p>";
                     byte[] body = Encoding.UTF8.GetBytes(html);
                     byte[] head = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " + body.Length.ToString(CultureInfo.InvariantCulture) + "\r\n\r\n");
                     stream.Write(head, 0, head.Length); stream.Write(body, 0, body.Length); stream.Flush();

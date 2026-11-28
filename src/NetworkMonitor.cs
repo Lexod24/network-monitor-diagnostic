@@ -5231,7 +5231,7 @@ namespace NetworkMonitorApp
             }
             catch (Exception ex)
             {
-                GlassMessageDialog.Show("Network Monitor could not start:\r\n\r\n" + ex, "Network Monitor - Startup error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                GlassMessageDialog.Show("Network & System Monitor could not start:\r\n\r\n" + ex, "Network & System Monitor - Startup error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
             }
         }

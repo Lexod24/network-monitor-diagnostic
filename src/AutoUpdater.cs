@@ -150,7 +150,7 @@ namespace NetworkMonitorApp
                 string staged = Path.GetFullPath(args[3]);
                 string targetName = Path.GetFileName(target);
                 if (!String.Equals(targetName, "NetworkMonitor.exe", StringComparison.OrdinalIgnoreCase) && !String.Equals(targetName, "NetworkMonitor-2026.exe", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("The update target is not a recognized Network Monitor executable.");
+                    throw new InvalidOperationException("The update target is not a recognized Network & System Monitor executable.");
                 if (!File.Exists(staged) || !File.Exists(target)) throw new FileNotFoundException("The application or staged update is missing.");
                 if (Path.GetFullPath(Application.ExecutablePath).Equals(target, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("The staged updater must run from its temporary update folder.");
 
@@ -182,7 +182,7 @@ namespace NetworkMonitorApp
             }
             catch (Exception ex)
             {
-                try { GlassMessageDialog.Show("Network Monitor could not finish the update. Your existing version was kept when possible.\r\n\r\n" + ex.Message, "Network Monitor update", MessageBoxButtons.OK, MessageBoxIcon.Warning); } catch { }
+                try { GlassMessageDialog.Show("Network & System Monitor could not finish the update. Your existing version was kept when possible.\r\n\r\n" + ex.Message, "Network & System Monitor update", MessageBoxButtons.OK, MessageBoxIcon.Warning); } catch { }
                 return 1;
             }
         }

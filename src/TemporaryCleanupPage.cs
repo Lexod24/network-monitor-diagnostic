@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -28,6 +29,10 @@ namespace NetworkMonitorApp
         internal string DescriptionRomanian;
         internal string[] Roots;
         internal TimeSpan MinimumAge;
+        internal bool IsBrowserCategory;
+        internal bool ConfirmCookies;
+        internal bool ConfirmHistory;
+        internal readonly List<string> ExactFiles = new List<string>();
         internal readonly List<CleanupFileCandidate> Files = new List<CleanupFileCandidate>();
         internal SoftSurfacePanel Card;
         internal CheckBox Selected;
@@ -56,6 +61,7 @@ namespace NetworkMonitorApp
         private AppLanguage language = AppLanguage.English;
         private bool busy;
         private bool hasScanned;
+        private static readonly string[] SupportedBrowserProcesses = { "chrome", "msedge", "brave", "vivaldi", "opera", "opera_gx", "chromium", "firefox", "browser" };
 
         internal TemporaryCleanupPage()
         {
@@ -131,6 +137,93 @@ namespace NetworkMonitorApp
             categories.Add(new CleanupCategory { Id = "amd-dx", NameEnglish = "AMD DirectX shader cache", NameRomanian = "Cache DirectX AMD", DescriptionEnglish = "AMD DxCache · older than 7 days", DescriptionRomanian = "AMD DxCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "AMD", "DxCache") }, MinimumAge = TimeSpan.FromDays(7) });
             categories.Add(new CleanupCategory { Id = "amd-compiler", NameEnglish = "AMD compiler shader cache", NameRomanian = "Cache compiler AMD", DescriptionEnglish = "AMD DxcCache · older than 7 days", DescriptionRomanian = "AMD DxcCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "AMD", "DxcCache") }, MinimumAge = TimeSpan.FromDays(7) });
             categories.Add(new CleanupCategory { Id = "amd-gl", NameEnglish = "AMD OpenGL shader cache", NameRomanian = "Cache OpenGL AMD", DescriptionEnglish = "AMD GLCache · older than 7 days", DescriptionRomanian = "AMD GLCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "AMD", "GLCache") }, MinimumAge = TimeSpan.FromDays(7) });
+
+            categories.Add(new CleanupCategory { Id = "browser-cache", NameEnglish = "Browser temporary cache", NameRomanian = "Cache temporar browser", DescriptionEnglish = "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex and Firefox · older than 7 days · close browsers first", DescriptionRomanian = "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex și Firefox · mai vechi de 7 zile · închide browserele", Roots = new string[0], MinimumAge = TimeSpan.FromDays(7), IsBrowserCategory = true });
+            categories.Add(new CleanupCategory { Id = "browser-cookies", NameEnglish = "Browser cookies", NameRomanian = "Cookie-uri browser", DescriptionEnglish = "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex and Firefox · signs you out · close browsers first", DescriptionRomanian = "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex și Firefox · te deconectează din conturi · închide browserele", Roots = new string[0], MinimumAge = TimeSpan.Zero, IsBrowserCategory = true, ConfirmCookies = true });
+            categories.Add(new CleanupCategory { Id = "browser-history", NameEnglish = "Chromium browser history", NameRomanian = "Istoric browsere Chromium", DescriptionEnglish = "Chrome, Edge, Brave, Vivaldi, Opera, Yandex and Chromium · history and download list · close browsers first", DescriptionRomanian = "Chrome, Edge, Brave, Vivaldi, Opera, Yandex și Chromium · istoric și lista de descărcări · închide browserele", Roots = new string[0], MinimumAge = TimeSpan.Zero, IsBrowserCategory = true, ConfirmHistory = true });
+            RefreshBrowserLocations();
+        }
+
+        private void RefreshBrowserLocations()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            List<string> browserProfiles = FindChromiumProfiles(local);
+            List<string> cacheRoots = new List<string>();
+            foreach (string profile in browserProfiles)
+                foreach (string cacheName in new[] { "Cache", "Network\\Cache", "Code Cache", "GPUCache", "DawnCache", "GrShaderCache", "GraphiteDawnCache", "ShaderCache", "Media Cache" })
+                    cacheRoots.Add(Path.Combine(profile, cacheName));
+            foreach (string profile in EnumerateChildDirectories(Path.Combine(local, "Mozilla", "Firefox", "Profiles"))) cacheRoots.Add(Path.Combine(profile, "cache2"));
+
+            CleanupCategory cache = categories.First(delegate(CleanupCategory item) { return item.Id == "browser-cache"; });
+            cache.Roots = cacheRoots.ToArray();
+            CleanupCategory cookies = categories.First(delegate(CleanupCategory item) { return item.Id == "browser-cookies"; });
+            cookies.ExactFiles.Clear();
+            foreach (string profile in browserProfiles)
+            {
+                AddExistingCandidate(cookies, Path.Combine(profile, "Network", "Cookies"));
+                AddExistingCandidate(cookies, Path.Combine(profile, "Cookies"));
+            }
+            foreach (string profile in EnumerateChildDirectories(Path.Combine(roaming, "Mozilla", "Firefox", "Profiles"))) AddExistingCandidate(cookies, Path.Combine(profile, "cookies.sqlite"));
+            CleanupCategory history = categories.First(delegate(CleanupCategory item) { return item.Id == "browser-history"; });
+            history.ExactFiles.Clear();
+            foreach (string profile in browserProfiles) AddExistingCandidate(history, Path.Combine(profile, "History"));
+        }
+
+        private static List<string> FindChromiumProfiles(string local)
+        {
+            List<string> profiles = new List<string>();
+            string[] userDataRoots = {
+                Path.Combine(local, "Google", "Chrome", "User Data"),
+                Path.Combine(local, "Microsoft", "Edge", "User Data"),
+                Path.Combine(local, "BraveSoftware", "Brave-Browser", "User Data"),
+                Path.Combine(local, "Vivaldi", "User Data"),
+                Path.Combine(local, "Chromium", "User Data"),
+                Path.Combine(local, "Yandex", "YandexBrowser", "User Data"),
+                Path.Combine(local, "Opera Software", "Opera Stable"),
+                Path.Combine(local, "Opera Software", "Opera GX Stable")
+            };
+            foreach (string root in userDataRoots)
+            {
+                if (!Directory.Exists(root)) continue;
+                foreach (string profile in EnumerateChildDirectories(root))
+                {
+                    string name = Path.GetFileName(profile);
+                    if (String.Equals(name, "Default", StringComparison.OrdinalIgnoreCase) || name.StartsWith("Profile ", StringComparison.OrdinalIgnoreCase) || String.Equals(name, "Guest Profile", StringComparison.OrdinalIgnoreCase)) profiles.Add(profile);
+                }
+                if (root.EndsWith("Opera Stable", StringComparison.OrdinalIgnoreCase) || root.EndsWith("Opera GX Stable", StringComparison.OrdinalIgnoreCase)) profiles.Add(root);
+            }
+            return profiles.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        private static IEnumerable<string> EnumerateChildDirectories(string path)
+        {
+            try { return Directory.Exists(path) ? Directory.GetDirectories(path, "*", SearchOption.TopDirectoryOnly) : new string[0]; }
+            catch { return new string[0]; }
+        }
+
+        private static void AddExistingCandidate(CleanupCategory category, string databasePath)
+        {
+            category.ExactFiles.Add(databasePath);
+            category.ExactFiles.Add(databasePath + "-wal");
+            category.ExactFiles.Add(databasePath + "-shm");
+            category.ExactFiles.Add(databasePath + "-journal");
+        }
+
+        private static string[] GetRunningSupportedBrowsers()
+        {
+            List<string> running = new List<string>();
+            foreach (string processName in SupportedBrowserProcesses)
+            {
+                try
+                {
+                    Process[] processes = Process.GetProcessesByName(processName);
+                    if (processes.Length > 0) running.Add(processName);
+                    foreach (Process process in processes) process.Dispose();
+                }
+                catch { }
+            }
+            return running.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         }
 
         private void CreateCategoryCards()
@@ -218,6 +311,7 @@ namespace NetworkMonitorApp
         private void Scan()
         {
             if (busy) return;
+            RefreshBrowserLocations();
             busy = true;
             scanButton.Enabled = false;
             cleanButton.Enabled = false;
@@ -226,10 +320,31 @@ namespace NetworkMonitorApp
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Dictionary<string, List<CleanupFileCandidate>> results = new Dictionary<string, List<CleanupFileCandidate>>(StringComparer.Ordinal);
+                string[] runningBrowsers = GetRunningSupportedBrowsers();
                 foreach (CleanupCategory category in categories)
                 {
                     List<CleanupFileCandidate> files = new List<CleanupFileCandidate>();
                     DateTime cutoff = DateTime.UtcNow.Subtract(category.MinimumAge);
+                    if (category.IsBrowserCategory && runningBrowsers.Length > 0)
+                    {
+                        results[category.Id] = files;
+                        continue;
+                    }
+                    foreach (string exactFile in category.ExactFiles)
+                    {
+                        if (files.Count >= MaximumFilesPerCategory) break;
+                        try
+                        {
+                            if (!File.Exists(exactFile)) continue;
+                            FileAttributes attributes = File.GetAttributes(exactFile);
+                            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) continue;
+                            DateTime modified = File.GetLastWriteTimeUtc(exactFile);
+                            if (modified >= cutoff) continue;
+                            string parent = Path.GetDirectoryName(Path.GetFullPath(exactFile));
+                            files.Add(new CleanupFileCandidate { Path = exactFile, Root = parent, Length = new FileInfo(exactFile).Length, LastWriteUtc = modified, CutoffUtc = cutoff });
+                        }
+                        catch { }
+                    }
                     foreach (string root in category.Roots)
                     {
                         if (files.Count >= MaximumFilesPerCategory) break;
@@ -254,6 +369,8 @@ namespace NetworkMonitorApp
                     status.Text = language == AppLanguage.Romanian
                         ? "Scanare terminată: " + filesFound.ToString("N0", CultureInfo.CurrentCulture) + " fișiere · " + MemoryOptimizerPolicy.FormatBytes(bytesFound, language) + ". Nimic nu a fost șters."
                         : "Scan complete: " + filesFound.ToString("N0", CultureInfo.CurrentCulture) + " files · " + MemoryOptimizerPolicy.FormatBytes(bytesFound, language) + ". Nothing was deleted.";
+                    if (runningBrowsers.Length > 0)
+                        status.Text += language == AppLanguage.Romanian ? " Închide browserele deschise și rescanează pentru datele browserului." : " Close open browsers and rescan to include browser data.";
                     UpdateSelectionSummary();
                 });
             });
@@ -317,8 +434,27 @@ namespace NetworkMonitorApp
             List<CleanupCategory> selected = categories.Where(delegate(CleanupCategory item) { return item.Selected.Checked && item.Files.Count > 0; }).ToList();
             List<CleanupFileCandidate> files = selected.SelectMany(delegate(CleanupCategory item) { return item.Files; }).ToList();
             if (files.Count == 0) return;
+            if (selected.Any(delegate(CleanupCategory item) { return item.IsBrowserCategory; }))
+            {
+                string[] runningBrowsers = GetRunningSupportedBrowsers();
+                if (runningBrowsers.Length > 0)
+                {
+                    GlassMessageDialog.Show(this, language == AppLanguage.Romanian ? "Închide toate browserele deschise și rescanează înainte de curățare. Nu am șters nimic." : "Close all open browsers and rescan before cleanup. Nothing was deleted.", language == AppLanguage.Romanian ? "Browser încă deschis" : "Browser still open", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+            }
             long bytes = files.Sum(delegate(CleanupFileCandidate file) { return file.Length; });
             bool ro = language == AppLanguage.Romanian;
+            if (selected.Any(delegate(CleanupCategory item) { return item.ConfirmCookies; }))
+            {
+                string cookiePrompt = ro ? "Ștergerea cookie-urilor te poate deconecta de pe site-uri și poate șterge preferințele de autentificare. Vrei să continui?" : "Deleting cookies can sign you out of websites and remove sign-in preferences. Continue?";
+                if (GlassMessageDialog.Show(this, cookiePrompt, ro ? "Confirmă ștergerea cookie-urilor" : "Confirm cookie deletion", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            }
+            if (selected.Any(delegate(CleanupCategory item) { return item.ConfirmHistory; }))
+            {
+                string historyPrompt = ro ? "Ștergerea istoricului Chromium șterge și lista de descărcări. Marcajele și parolele salvate nu sunt incluse. Firefox nu este inclus aici, deoarece baza lui de date combină istoricul cu marcajele. Continui?" : "Deleting Chromium history also removes its download list. Bookmarks and saved passwords are not included. Firefox is excluded because it stores history and bookmarks together. Continue?";
+                if (GlassMessageDialog.Show(this, historyPrompt, ro ? "Confirmă ștergerea istoricului" : "Confirm history deletion", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            }
             string prompt = ro
                 ? "Șterg " + files.Count.ToString("N0", CultureInfo.CurrentCulture) + " fișiere temporare din " + selected.Count.ToString(CultureInfo.CurrentCulture) + " categorii (aprox. " + MemoryOptimizerPolicy.FormatBytes(bytes, language) + ")? Fișierele blocate, recente sau aflate în afara locațiilor aprobate vor fi păstrate."
                 : "Delete " + files.Count.ToString("N0", CultureInfo.CurrentCulture) + " temporary files from " + selected.Count.ToString(CultureInfo.CurrentCulture) + " categories (about " + MemoryOptimizerPolicy.FormatBytes(bytes, language) + ")? Locked, recent, or out-of-scope files will be kept.";
@@ -335,10 +471,22 @@ namespace NetworkMonitorApp
                 long freed = 0;
                 int skipped = 0;
                 HashSet<string> deletedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> browserPaths = new HashSet<string>(selected.Where(delegate(CleanupCategory item) { return item.IsBrowserCategory; }).SelectMany(delegate(CleanupCategory item) { return item.Files; }).Select(delegate(CleanupFileCandidate file) { return file.Path; }), StringComparer.OrdinalIgnoreCase);
+                Stopwatch browserProcessCheck = Stopwatch.StartNew();
+                bool browserProcessRunning = browserPaths.Count > 0 && GetRunningSupportedBrowsers().Length > 0;
                 foreach (CleanupFileCandidate file in files)
                 {
                     try
                     {
+                        if (browserPaths.Contains(file.Path))
+                        {
+                            if (browserProcessCheck.ElapsedMilliseconds >= 250)
+                            {
+                                browserProcessRunning = GetRunningSupportedBrowsers().Length > 0;
+                                browserProcessCheck.Restart();
+                            }
+                            if (browserProcessRunning) { skipped++; continue; }
+                        }
                         if (!File.Exists(file.Path) || !IsWithinRoot(file.Path, file.Root) || !IsSafeNonReparsePath(file.Path, file.Root)) { skipped++; continue; }
                         FileAttributes attributes = File.GetAttributes(file.Path);
                         if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || File.GetLastWriteTimeUtc(file.Path) >= file.CutoffUtc) { skipped++; continue; }
