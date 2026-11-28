@@ -123,6 +123,7 @@ namespace NetworkMonitorApp
         private readonly List<double> history = new List<double>();
         private readonly List<MemoryProcessSnapshot> processSnapshots = new List<MemoryProcessSnapshot>();
         private readonly NotifyIcon notificationIcon;
+        private readonly Icon notificationApplicationIcon;
         private AppLanguage language = AppLanguage.English;
         private DateTime? lowMemorySince;
         private DateTime? lastOptimization;
@@ -287,15 +288,27 @@ namespace NetworkMonitorApp
             this.adminAreaHeading = adminAreaHeading;
             this.workingSetsHelp = workingSetsHelp;
 
-            notificationIcon = new NotifyIcon { Icon = SystemIcons.Information, Visible = showNotifications.Checked, Text = "Network & System Monitor" };
+            notificationApplicationIcon = CreateNotificationIcon();
+            notificationIcon = new NotifyIcon { Icon = notificationApplicationIcon, Visible = showNotifications.Checked, Text = "Network & System Monitor" };
             showNotifications.CheckedChanged += delegate { notificationIcon.Visible = showNotifications.Checked; };
             refreshTimer = new System.Windows.Forms.Timer { Interval = 2000 };
             refreshTimer.Tick += delegate { RefreshSnapshot(); };
             SizeChanged += delegate { content.Width = Math.Max(600, ClientSize.Width - 48); };
-            Disposed += delegate { refreshTimer.Stop(); refreshTimer.Dispose(); notificationIcon.Visible = false; notificationIcon.Dispose(); closeApplicationTip.Dispose(); adminHelper.Dispose(); };
+            Disposed += delegate { refreshTimer.Stop(); refreshTimer.Dispose(); notificationIcon.Visible = false; notificationIcon.Dispose(); notificationApplicationIcon.Dispose(); closeApplicationTip.Dispose(); adminHelper.Dispose(); };
             RefreshLanguage();
             RefreshSnapshot();
             refreshTimer.Start();
+        }
+
+        private static Icon CreateNotificationIcon()
+        {
+            try
+            {
+                Icon applicationIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (applicationIcon != null) return applicationIcon;
+            }
+            catch { }
+            return (Icon)SystemIcons.Application.Clone();
         }
 
         private readonly CheckBox workingSetsCheckbox;
@@ -644,7 +657,7 @@ namespace NetworkMonitorApp
                 stateLabel.Text = (automatic ? (language == AppLanguage.Romanian ? "Optimizare automată · " : "Automatic optimization · ") : String.Empty) + message;
                 if (showNotifications.Checked && success > 0 && estimatedBytes >= 64L * 1024L * 1024L)
                 {
-                    notificationIcon.BalloonTipTitle = language == AppLanguage.Romanian ? "NetworkMonitor · Memorie" : "NetworkMonitor · Memory";
+                    notificationIcon.BalloonTipTitle = language == AppLanguage.Romanian ? "Network & System Monitor · Memorie" : "Network & System Monitor · Memory";
                     notificationIcon.BalloonTipText = message.Length > 240 ? message.Substring(0, 237) + "..." : message;
                     notificationIcon.ShowBalloonTip(4000);
                 }

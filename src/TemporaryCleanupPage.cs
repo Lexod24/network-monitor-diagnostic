@@ -56,6 +56,7 @@ namespace NetworkMonitorApp
         private readonly Label categoriesHeading;
         private readonly Label previewHeading;
         private readonly TextBox previewText;
+        private readonly GlassButton selectAllButton;
         private readonly GlassButton scanButton;
         private readonly GlassButton cleanButton;
         private AppLanguage language = AppLanguage.English;
@@ -82,6 +83,9 @@ namespace NetworkMonitorApp
             summary.Controls.Add(selectedDetails);
             selectedValue = new Label { Location = new Point(18, 36), Size = new Size(620, 48), Font = new Font("Segoe UI Semibold", 25F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent, AutoEllipsis = true };
             summary.Controls.Add(selectedValue);
+            selectAllButton = new GlassButton { Size = new Size(124, 38), Anchor = AnchorStyles.Top | AnchorStyles.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold), Cursor = Cursors.Hand };
+            selectAllButton.Click += ToggleSelectAll;
+            summary.Controls.Add(selectAllButton);
             scanButton = new GlassButton { Size = new Size(118, 38), Anchor = AnchorStyles.Top | AnchorStyles.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold), Cursor = Cursors.Hand };
             scanButton.Click += delegate { Scan(); };
             summary.Controls.Add(scanButton);
@@ -92,10 +96,12 @@ namespace NetworkMonitorApp
             {
                 cleanButton.Location = new Point(Math.Max(12, summary.ClientSize.Width - cleanButton.Width - 16), 44);
                 scanButton.Location = new Point(cleanButton.Left - scanButton.Width - 10, 44);
-                selectedValue.Width = Math.Max(220, scanButton.Left - 34);
+                selectAllButton.Location = new Point(scanButton.Left - selectAllButton.Width - 10, 44);
+                selectedValue.Width = Math.Max(220, selectAllButton.Left - 34);
             };
             cleanButton.Location = new Point(summary.ClientSize.Width - cleanButton.Width - 16, 44);
             scanButton.Location = new Point(cleanButton.Left - scanButton.Width - 10, 44);
+            selectAllButton.Location = new Point(scanButton.Left - selectAllButton.Width - 10, 44);
 
             status = new Label { Location = new Point(4, 236), Size = new Size(content.Width - 8, 46), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 8.5F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent, AutoEllipsis = true };
             content.Controls.Add(status);
@@ -272,6 +278,7 @@ namespace NetworkMonitorApp
             heading.Text = ro ? "Curățare fișiere temporare" : "Temporary file cleanup";
             subtitle.Text = ro ? "Scanează și previzualizează fișierele. Se șterg numai categoriile bifate de tine." : "Scan and preview files first. Only categories you select are deleted.";
             categoriesHeading.Text = ro ? "Categorii temporare" : "Temporary file categories";
+            selectAllButton.Text = ro ? "Selectează tot" : "Select all";
             scanButton.Text = ro ? "Scanează" : "Scan";
             cleanButton.Text = ro ? "Șterge selecția" : "Clean selected";
             status.Text = ro
@@ -305,7 +312,20 @@ namespace NetworkMonitorApp
             selectedDetails.Text = language == AppLanguage.Romanian
                 ? selected.Count.ToString(CultureInfo.CurrentCulture) + " din " + categories.Count.ToString(CultureInfo.CurrentCulture) + " categorii · " + count.ToString("N0", CultureInfo.CurrentCulture) + " fișiere · " + (hasScanned ? "selectate pentru ștergere" : "nescanate")
                 : selected.Count.ToString(CultureInfo.CurrentCulture) + " of " + categories.Count.ToString(CultureInfo.CurrentCulture) + " categories · " + count.ToString("N0", CultureInfo.CurrentCulture) + " files · " + (hasScanned ? "selected to clean" : "not scanned");
+            bool allSelected = categories.Count > 0 && selected.Count == categories.Count;
+            selectAllButton.Text = allSelected
+                ? (language == AppLanguage.Romanian ? "Deselectează tot" : "Deselect all")
+                : (language == AppLanguage.Romanian ? "Selectează tot" : "Select all");
+            selectAllButton.Enabled = !busy;
             cleanButton.Enabled = !busy && hasScanned && count > 0;
+        }
+
+        private void ToggleSelectAll(object sender, EventArgs e)
+        {
+            if (busy) return;
+            bool select = categories.Any(delegate(CleanupCategory item) { return item.Selected != null && !item.Selected.Checked; });
+            foreach (CleanupCategory category in categories) if (category.Selected != null) category.Selected.Checked = select;
+            UpdateSelectionSummary();
         }
 
         private void Scan()
@@ -313,6 +333,7 @@ namespace NetworkMonitorApp
             if (busy) return;
             RefreshBrowserLocations();
             busy = true;
+            selectAllButton.Enabled = false;
             scanButton.Enabled = false;
             cleanButton.Enabled = false;
             foreach (CleanupCategory category in categories) category.PreviewButton.Enabled = false;
@@ -461,6 +482,7 @@ namespace NetworkMonitorApp
             if (GlassMessageDialog.Show(this, prompt, ro ? "Confirmă curățarea" : "Confirm cleanup", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
 
             busy = true;
+            selectAllButton.Enabled = false;
             scanButton.Enabled = false;
             cleanButton.Enabled = false;
             foreach (CleanupCategory category in categories) category.PreviewButton.Enabled = false;
