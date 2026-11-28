@@ -1,5 +1,7 @@
 NETWORK MONITOR DIAGNOSTIC
 
+Version 1.1.15 adds a RAM page with live memory and process monitoring, plus automatic working-set trimming after sustained low available memory. An optional Admin helper can be approved with UAC once per app session to trim eligible background processes blocked to the normal app. It closes with NetworkMonitor. The foreground/full-screen app and protected Windows processes are skipped. Windows system caches are not forcibly purged.
+
 Start: Double-click NetworkMonitor.exe. No installation or administrator rights are required.
 
 The app checks for a newer version at startup. It will notify you, ask before downloading, show the download and verification status, verify the package SHA-256, and restart to install. It will not update during an active monitoring session. Update checks send no diagnostics, CSV, Wi-Fi name, IP addresses, credentials, or usage data.

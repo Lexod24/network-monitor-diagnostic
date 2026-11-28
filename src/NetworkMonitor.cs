@@ -2969,10 +2969,12 @@ namespace NetworkMonitorApp
         private readonly GlassButton monitorViewButton;
         private readonly GlassButton reportViewButton;
         private readonly GlassButton speedTestViewButton;
+        private readonly GlassButton memoryViewButton;
         private readonly Panel monitorPage;
         private readonly AutoScrollWheelFilter scrollWheelFilter;
         private readonly Panel reportPage;
         private readonly SpeedTestPage speedTestPage;
+        private readonly MemoryManagementPage memoryPage;
         private readonly Panel viewHost;
         private readonly Panel monitorStack;
         private readonly TableLayoutPanel metricsLayout;
@@ -3083,6 +3085,10 @@ namespace NetworkMonitorApp
             speedTestViewButton.Location = new Point(348, 6);
             speedTestViewButton.Click += delegate { ShowSpeedTestView(); };
             navigation.Controls.Add(speedTestViewButton);
+            memoryViewButton = CreateNavigationButton(Localization.Get(language, "MemoryTab"));
+            memoryViewButton.Location = new Point(458, 6);
+            memoryViewButton.Click += delegate { ShowMemoryView(); };
+            navigation.Controls.Add(memoryViewButton);
 
             footerLabel = new Label { Text = Localization.Get(language, "Footer"), Dock = DockStyle.Bottom, Height = 28, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(26, 0, 0, 0), ForeColor = Color.FromArgb(112, 118, 128), BackColor = Color.White, Font = new Font("Segoe UI", 8F) };
             Controls.Add(footerLabel);
@@ -3096,9 +3102,11 @@ namespace NetworkMonitorApp
             Application.AddMessageFilter(scrollWheelFilter);
             reportPage = new LiquidBackdropPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = LiquidGlassTheme.Window, Visible = false };
             speedTestPage = new SpeedTestPage() { Visible = false };
+            memoryPage = new MemoryManagementPage() { Visible = false };
             viewHost.Controls.Add(monitorPage);
             viewHost.Controls.Add(reportPage);
             viewHost.Controls.Add(speedTestPage);
+            viewHost.Controls.Add(memoryPage);
 
             monitorStack = new Panel { Location = new Point(24, 18), Height = 830, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.Transparent };
             monitorPage.Controls.Add(monitorStack);
@@ -3329,6 +3337,8 @@ namespace NetworkMonitorApp
             monitorViewButton.Text = Localization.Get(language, "MonitorOverview");
             reportViewButton.Text = Localization.Get(language, "MonitorDiagnosis");
             speedTestViewButton.Text = Localization.Get(language, "SpeedTab");
+            memoryViewButton.Text = Localization.Get(language, "MemoryTab");
+            memoryPage.Language = language;
             reportEyebrow.Text = language == AppLanguage.Romanian ? "RAPORTUL SESIUNII" : "SESSION REPORT";
             reportIntro.Text = language == AppLanguage.Romanian ? "Constatări și pași următori" : "Findings and next steps";
             overviewSummary.Text = reportPreparing
@@ -3503,10 +3513,12 @@ namespace NetworkMonitorApp
             monitorPage.Visible = true;
             reportPage.Visible = false;
             speedTestPage.Visible = false;
+            memoryPage.Visible = false;
             monitorPage.BringToFront();
             StyleNavigationButton(monitorViewButton, true);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, false);
+            StyleNavigationButton(memoryViewButton, false);
         }
 
         private void ShowReportView()
@@ -3514,10 +3526,12 @@ namespace NetworkMonitorApp
             monitorPage.Visible = false;
             reportPage.Visible = true;
             speedTestPage.Visible = false;
+            memoryPage.Visible = false;
             reportPage.BringToFront();
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, true);
             StyleNavigationButton(speedTestViewButton, false);
+            StyleNavigationButton(memoryViewButton, false);
         }
 
         private void ShowSpeedTestView()
@@ -3525,10 +3539,25 @@ namespace NetworkMonitorApp
             monitorPage.Visible = false;
             reportPage.Visible = false;
             speedTestPage.Visible = true;
+            memoryPage.Visible = false;
             speedTestPage.BringToFront();
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, true);
+            StyleNavigationButton(memoryViewButton, false);
+        }
+
+        private void ShowMemoryView()
+        {
+            monitorPage.Visible = false;
+            reportPage.Visible = false;
+            speedTestPage.Visible = false;
+            memoryPage.Visible = true;
+            memoryPage.BringToFront();
+            StyleNavigationButton(monitorViewButton, false);
+            StyleNavigationButton(reportViewButton, false);
+            StyleNavigationButton(speedTestViewButton, false);
+            StyleNavigationButton(memoryViewButton, true);
         }
 
         private static void StyleNavigationButton(GlassButton button, bool active)
@@ -4320,6 +4349,18 @@ namespace NetworkMonitorApp
         public static int Run(string outputPath)
         {
             List<string> results = new List<string>();
+            DateTime memoryNow = new DateTime(2026, 1, 1, 0, 1, 0, DateTimeKind.Local);
+            bool memoryPolicy = !MemoryOptimizerPolicy.ShouldOptimize(false, 5, 15, memoryNow.AddSeconds(-40), memoryNow, null, 5, false) &&
+                !MemoryOptimizerPolicy.ShouldOptimize(true, 15, 15, memoryNow.AddSeconds(-40), memoryNow, null, 5, false) &&
+                !MemoryOptimizerPolicy.ShouldOptimize(true, 5, 15, memoryNow.AddSeconds(-29), memoryNow, null, 5, false) &&
+                MemoryOptimizerPolicy.ShouldOptimize(true, 5, 15, memoryNow.AddSeconds(-30), memoryNow, null, 5, false) &&
+                !MemoryOptimizerPolicy.ShouldOptimize(true, 5, 15, memoryNow.AddSeconds(-40), memoryNow, memoryNow.AddMinutes(-4), 5, false) &&
+                !MemoryOptimizerPolicy.ShouldOptimize(true, 5, 15, memoryNow.AddSeconds(-40), memoryNow, null, 5, true) &&
+                MemoryOptimizerPolicy.CanTrimProcess(123, 999, 456, "ordinaryapp") &&
+                !MemoryOptimizerPolicy.CanTrimProcess(123, 999, 456, "svchost") &&
+                !MemoryOptimizerPolicy.CanTrimProcess(456, 999, 456, "ordinaryapp") &&
+                !MemoryOptimizerPolicy.CanTrimProcess(999, 999, 456, "ordinaryapp");
+            results.Add((memoryPolicy ? "PASS" : "FAIL") + " | memory optimizer policy | " + (memoryPolicy ? "sustained threshold, cooldown, fullscreen pause, and protected-process exclusions enforced" : "memory optimizer policy mismatch"));
             WifiTelemetry parsedWifi = WifiTelemetryReader.Parse("Signal : 87%\r\nRadio type : 802.11ax\r\nChannel : 44\r\nBand : 5 GHz\r\nReceive rate (Mbps) : 1201\r\nTransmit rate (Mbps) : 960\r\nBSSID : AA-BB-CC-DD-EE-FF\r\nSSID : PrivateNetwork");
             bool wifiTelemetryParsing = parsedWifi.SignalPercent == 87 && parsedWifi.Channel == 44 && parsedWifi.Band == "5 GHz" &&
                 parsedWifi.RadioType == "802.11ax" && parsedWifi.ReceiveRateMbps == 1201 && parsedWifi.TransmitRateMbps == 960;
@@ -4891,20 +4932,24 @@ namespace NetworkMonitorApp
                     FieldInfo webViewField = typeof(SpeedTestPage).GetField("webView", BindingFlags.Instance | BindingFlags.NonPublic);
                     ComboBox providerSelector = (ComboBox)typeof(SpeedTestPage).GetField("providerSelector", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(page);
                     GlassButton fallbackButton = (GlassButton)typeof(SpeedTestPage).GetField("browserButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(page);
+                    MemoryManagementPage memoryPage = (MemoryManagementPage)typeof(MainForm).GetField("memoryPage", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                    GlassButton adminHelperButton = (GlassButton)typeof(MemoryManagementPage).GetField("adminHelperButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(memoryPage);
                     GlassComboBox languageSelector = (GlassComboBox)typeof(MainForm).GetField("languageSelector", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                     bool noStartupWebView = webViewField.GetValue(page) == null;
                     languageSelector.SelectedIndex = 1;
                     bool romanian = page.Controls.OfType<Label>().Any(delegate(Label label) { return label.Text == "Test de viteză"; });
+                    bool memoryHelperRomanian = adminHelperButton.Text == "Pornește helperul Admin";
                     languageSelector.SelectedIndex = 0;
                     bool english = page.Controls.OfType<Label>().Any(delegate(Label label) { return label.Text == "Speed test"; });
+                    bool memoryHelperEnglish = adminHelperButton.Text == "Start Admin helper";
                     providerSelector.SelectedIndex = 2;
                     page.ApplyNavigationResult(false, 0);
                     bool errorShowsFallback = fallbackButton.Enabled;
                     page.ApplyNavigationResult(true, 200);
                     bool fallbackAvailableAfterLoad = fallbackButton.Enabled;
                     bool historyRemoved = typeof(MainForm).GetField("historyPage", BindingFlags.Instance | BindingFlags.NonPublic) == null && typeof(SpeedTestPage).GetField("historyButton", BindingFlags.Instance | BindingFlags.NonPublic) == null;
-                    speedPageStartup = noStartupWebView && romanian && english && errorShowsFallback && fallbackAvailableAfterLoad && historyRemoved;
-                    speedPageStartupDetails = "webview=" + noStartupWebView + ", ro=" + romanian + ", en=" + english + ", errorFallback=" + errorShowsFallback + ", fallbackAfterLoad=" + fallbackAvailableAfterLoad + ", historyRemoved=" + historyRemoved;
+                    speedPageStartup = noStartupWebView && romanian && english && memoryHelperRomanian && memoryHelperEnglish && errorShowsFallback && fallbackAvailableAfterLoad && historyRemoved;
+                    speedPageStartupDetails = "webview=" + noStartupWebView + ", ro=" + romanian + ", en=" + english + ", memoryHelperRo=" + memoryHelperRomanian + ", memoryHelperEn=" + memoryHelperEnglish + ", errorFallback=" + errorShowsFallback + ", fallbackAfterLoad=" + fallbackAvailableAfterLoad + ", historyRemoved=" + historyRemoved;
                 }
             }
             catch (Exception ex) { speedPageStartup = false; speedPageStartupDetails = ex.GetType().Name + ": " + ex.Message; }
