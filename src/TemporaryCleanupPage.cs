@@ -555,6 +555,42 @@ namespace NetworkMonitorApp
             });
         }
 
+        internal int CleanAutomaticOnExit(out int skippedBrowserFiles)
+        {
+            skippedBrowserFiles = 0;
+            RefreshBrowserLocations();
+            string[] runningBrowsers = GetRunningSupportedBrowsers();
+            int deleted = 0;
+            foreach (CleanupCategory category in categories.Where(delegate(CleanupCategory item) { return item.Id == "user-temp" || item.Id == "browser-cache"; }))
+            {
+                if (category.Id == "browser-cache" && runningBrowsers.Length > 0)
+                {
+                    skippedBrowserFiles++;
+                    continue;
+                }
+                List<CleanupFileCandidate> files = new List<CleanupFileCandidate>();
+                DateTime cutoff = DateTime.UtcNow.Subtract(category.MinimumAge);
+                foreach (string root in category.Roots)
+                {
+                    if (files.Count >= MaximumFilesPerCategory) break;
+                    ScanDirectory(root, root, cutoff, files);
+                }
+                foreach (CleanupFileCandidate file in files)
+                {
+                    try
+                    {
+                        if (!File.Exists(file.Path) || !IsWithinRoot(file.Path, file.Root) || !IsSafeNonReparsePath(file.Path, file.Root)) continue;
+                        FileAttributes attributes = File.GetAttributes(file.Path);
+                        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || File.GetLastWriteTimeUtc(file.Path) >= file.CutoffUtc) continue;
+                        File.Delete(file.Path);
+                        deleted++;
+                    }
+                    catch { }
+                }
+            }
+            return deleted;
+        }
+
         private static bool IsWithinRoot(string path, string root)
         {
             try
@@ -593,3 +629,4 @@ namespace NetworkMonitorApp
         }
     }
 }
+

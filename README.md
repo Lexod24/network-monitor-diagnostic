@@ -2,6 +2,8 @@
 
 A portable Windows desktop app for network diagnostics, latency testing, RAM monitoring, and reviewed temporary-file cleanup. It includes an optional memory optimizer and a process list with a guarded close action. Cleanup scans supported temporary and graphics shader-cache categories, visually groups browser data apart from system temporary categories, and provides Select all/Deselect all for the category list. Deletion requires confirmation; cookies and Chromium history also have separate warnings. English is selected by default; Romanian is available in the app.
 
+Version 1.1.22 adds optional Windows startup (enabled by default, configurable in App settings) and automatic cleanup on exit of user temporary files older than 24 hours and browser cache older than 7 days. Browser cache cleanup is skipped while a supported browser is running. Cookies and history are never included in the automatic cleanup.
+
 Browser cleanup covers standard profiles for Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Chromium, Yandex Browser, and Firefox. Browsers must be closed before their cache, cookies, or history can be scanned and cleaned. Cookies and Chromium history each require a separate confirmation. Chromium history deletion also removes the browser's download list, but not downloaded files, bookmarks, or saved passwords. Firefox history is excluded because Firefox stores it with bookmarks. Portable browser profiles and nonstandard profile locations are not scanned.
 
 If this app helps you, please star this repository. Questions, bugs or suggestions? [Open an issue](https://github.com/Lexod24/network-monitor-diagnostic/issues).
@@ -67,4 +69,5 @@ Run `build.ps1` on Windows to create `dist\NetworkMonitor.exe`, the portable ZIP
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
 

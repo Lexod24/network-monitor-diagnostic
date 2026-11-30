@@ -19,7 +19,7 @@ $helperOut = Join-Path $outDir 'MemoryAdminHelper.exe'
 if ($LASTEXITCODE -ne 0) { throw "Memory helper build failed with compiler exit code $LASTEXITCODE." }
 & $csc /nologo /target:winexe /out:"$outDir\NetworkMonitor.exe" /win32icon:"$root\assets\NetworkMonitor.ico" /win32manifest:"$root\src\NetworkMonitor.exe.manifest" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:"$webview\Microsoft.Web.WebView2.Core.dll" /reference:"$webview\Microsoft.Web.WebView2.WinForms.dll" /resource:"$webview\Microsoft.Web.WebView2.Core.dll,NetworkMonitorApp.WebView2.Microsoft.Web.WebView2.Core.dll" /resource:"$webview\Microsoft.Web.WebView2.WinForms.dll,NetworkMonitorApp.WebView2.Microsoft.Web.WebView2.WinForms.dll" /resource:"$webview\WebView2Loader.x86.dll,NetworkMonitorApp.WebView2.x86.WebView2Loader.dll" /resource:"$webview\WebView2Loader.x64.dll,NetworkMonitorApp.WebView2.x64.WebView2Loader.dll" /resource:"$root\vendor\CloudflareSpeedtest-1.14.1.js,NetworkMonitorApp.CloudflareSpeedTest.js" /resource:"$helperOut,NetworkMonitorApp.MemoryAdminHelper.exe" "$root\src\AppVersion.cs" "$root\src\NativeWifiReader.cs" "$root\src\LoadLatencyTest.cs" "$root\src\AutoUpdater.cs" "$root\src\NetworkMonitor.cs" "$root\src\SpeedTestPage.cs" "$root\src\MemoryManagementPage.cs" "$root\src\TemporaryCleanupPage.cs" "$root\src\MemoryAdminHelperClient.cs" "$root\src\Localization.cs" "$root\src\ChatGptPlanClient.cs" "$root\src\AiProviderClient.cs"
 if ($LASTEXITCODE -ne 0) { throw "Build failed with compiler exit code $LASTEXITCODE." }
-$embeddedResources = [Reflection.Assembly]::LoadFile((Join-Path $outDir 'NetworkMonitor.exe')).GetManifestResourceNames()
+$embeddedResources = [Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes((Join-Path $outDir 'NetworkMonitor.exe'))).GetManifestResourceNames()
 if ($embeddedResources -notcontains 'NetworkMonitorApp.MemoryAdminHelper.exe') { throw 'The elevated memory helper was not embedded in NetworkMonitor.exe.' }
 $distZip = Join-Path $outDir 'NetworkMonitor-Portable.zip'
 $repoZip = Join-Path $root 'NetworkMonitor-Portable.zip'
@@ -33,3 +33,4 @@ Write-Host "Built $outDir\NetworkMonitor.exe"
 Write-Host "Built $helperOut (embedded in the main application)"
 Write-Host "Packaged $repoZip"
 Write-Host "Generated update manifest for version $version (SHA-256 $hash)"
+

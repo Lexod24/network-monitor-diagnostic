@@ -19,6 +19,7 @@ using System.Web.Script.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace NetworkMonitorApp
 {
@@ -2992,6 +2993,7 @@ namespace NetworkMonitorApp
         private readonly GlassButton aiButton;
         private readonly GlassButton disconnectAiButton;
         private readonly GlassButton aiSettingsButton;
+        private readonly GlassButton appSettingsButton;
         private readonly Label statusLabel;
         private readonly Label wifiLabel;
         private readonly Label signalLabel;
@@ -3071,6 +3073,7 @@ namespace NetworkMonitorApp
 
         public MainForm()
         {
+            EnsureDefaultStartupSetting();
             try { this.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch { }
             Text = Localization.Get(language, "AppTitle") + " · v" + AppVersion.Current;
@@ -3116,6 +3119,9 @@ namespace NetworkMonitorApp
             aiSettingsButton = CreateToolbarButton(Localization.Get(language, "AISettings"), 130);
             aiSettingsButton.Click += AiSettingsClicked;
             tools.Controls.Add(aiSettingsButton);
+            appSettingsButton = CreateToolbarButton(language == AppLanguage.Romanian ? "Setări aplicație" : "App settings", 132);
+            appSettingsButton.Click += AppSettingsClicked;
+            tools.Controls.Add(appSettingsButton);
             aiButton = CreateToolbarButton(Localization.Get(language, "ContinueChatGPT"), 184);
             aiButton.Click += AiButtonClicked;
             tools.Controls.Add(aiButton);
@@ -3404,6 +3410,7 @@ namespace NetworkMonitorApp
             loadLatencyButton.Enabled = !loadLatencyInProgress && !reportPreparing && !updateInstallStarted;
             aiButton.Text = Localization.Get(language, "ContinueChatGPT");
             aiSettingsButton.Text = Localization.Get(language, "AISettings");
+            appSettingsButton.Text = language == AppLanguage.Romanian ? "Setări aplicație" : "App settings";
             disconnectAiButton.Text = Localization.Get(language, "DisconnectChatGPT");
             aiStatusLabel.Text = Localization.Get(language, aiSignInInProgress ? "AISigningIn" : aiDisconnectInProgress ? "AIDisconnecting" : aiAnalysisInProgress ? "AIAnalyzingStatus" : CurrentAiStatusKey());
             aiButton.Enabled = !aiSignInInProgress && !aiDisconnectInProgress;
@@ -4437,6 +4444,109 @@ namespace NetworkMonitorApp
                 timer.Dispose();
                 timer = null;
             }
+            try
+            {
+                int skippedBrowsers;
+                cleanupPage.CleanAutomaticOnExit(out skippedBrowsers);
+            }
+            catch { }
+        }
+
+        private static void EnsureDefaultStartupSetting()
+        {
+            try
+            {
+                using (RegistryKey settings = Registry.CurrentUser.CreateSubKey(@"Software\NetworkSystemMonitor"))
+                {
+                    if (settings == null || Convert.ToInt32(settings.GetValue("StartupConfigured", 0), CultureInfo.InvariantCulture) != 0) return;
+                    SetRunAtWindowsStartup(true);
+                    settings.SetValue("StartupConfigured", 1, RegistryValueKind.DWord);
+                }
+            }
+            catch { }
+        }
+
+        private static bool IsRunAtWindowsStartupEnabled()
+        {
+            try
+            {
+                using (RegistryKey run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
+                {
+                    string command = run == null ? null : run.GetValue("NetworkSystemMonitor") as string;
+                    return !String.IsNullOrWhiteSpace(command) && command.IndexOf(Application.ExecutablePath, StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+            }
+            catch { return false; }
+        }
+
+        private static void SetRunAtWindowsStartup(bool enabled)
+        {
+            using (RegistryKey run = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+            {
+                if (run == null) throw new InvalidOperationException("Could not open the current user's startup settings.");
+                if (enabled) run.SetValue("NetworkSystemMonitor", "\"" + Application.ExecutablePath + "\"", RegistryValueKind.String);
+                else run.DeleteValue("NetworkSystemMonitor", false);
+            }
+        }
+
+        private void AppSettingsClicked(object sender, EventArgs e)
+        {
+            bool ro = language == AppLanguage.Romanian;
+            using (Form dialog = new Form())
+            {
+                dialog.Text = ro ? "Setări aplicație" : "Application settings";
+                dialog.StartPosition = FormStartPosition.CenterParent;
+                dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dialog.MaximizeBox = false;
+                dialog.MinimizeBox = false;
+                dialog.ShowInTaskbar = false;
+                dialog.ClientSize = new Size(470, 196);
+                dialog.Font = new Font("Segoe UI", 9F);
+                dialog.BackColor = LiquidGlassTheme.Window;
+                CheckBox startup = new CheckBox
+                {
+                    Text = ro ? "Pornește Network & System Monitor odată cu Windows" : "Start Network & System Monitor with Windows",
+                    Checked = IsRunAtWindowsStartupEnabled(),
+                    AutoSize = false,
+                    Location = new Point(20, 24),
+                    Size = new Size(430, 34),
+                    ForeColor = LiquidGlassTheme.Text,
+                    BackColor = Color.Transparent
+                };
+                dialog.Controls.Add(startup);
+                Label cleanupInfo = new Label
+                {
+                    Text = ro
+                        ? "La închidere se curăță automat fișierele temporare ale utilizatorului mai vechi de 24 de ore și cache-ul browserelor mai vechi de 7 zile. Cache-ul browserelor este omis dacă un browser este deschis."
+                        : "On exit, user temporary files older than 24 hours and browser cache older than 7 days are cleaned automatically. Browser cache is skipped while a browser is open.",
+                    Location = new Point(22, 66),
+                    Size = new Size(426, 68),
+                    ForeColor = LiquidGlassTheme.SecondaryText,
+                    BackColor = Color.Transparent
+                };
+                dialog.Controls.Add(cleanupInfo);
+                GlassButton save = new GlassButton { Text = ro ? "Salvează" : "Save", Size = new Size(112, 36), Location = new Point(216, 148), BackColor = LiquidGlassTheme.Sapphire, ForeColor = Color.FromArgb(9, 15, 24), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), DialogResult = DialogResult.OK };
+                GlassButton cancel = new GlassButton { Text = ro ? "Anulează" : "Cancel", Size = new Size(112, 36), Location = new Point(336, 148), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 9F), DialogResult = DialogResult.Cancel };
+                dialog.Controls.Add(save);
+                dialog.Controls.Add(cancel);
+                dialog.AcceptButton = save;
+                dialog.CancelButton = cancel;
+                GlassWindowEffects.Attach(dialog, true);
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    try
+                    {
+                        SetRunAtWindowsStartup(startup.Checked);
+                        using (RegistryKey settings = Registry.CurrentUser.CreateSubKey(@"Software\NetworkSystemMonitor"))
+                            if (settings != null) settings.SetValue("StartupConfigured", 1, RegistryValueKind.DWord);
+                    }
+                    catch (Exception ex)
+                    {
+                        GlassMessageDialog.Show(this, (ro ? "Nu am putut salva setarea de pornire: " : "Could not save startup setting: ") + ex.Message,
+                            ro ? "Setări aplicație" : "Application settings", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                }
+            }
         }
 
         private void SafeBeginInvoke(MethodInvoker action)
@@ -5259,5 +5369,6 @@ namespace NetworkMonitorApp
         }
     }
 }
+
 
 
