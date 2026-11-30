@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Globalization;
 using System.Reflection;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -88,6 +89,31 @@ namespace NetworkMonitorApp
             }
         }
 
+        internal HardwareTemperatureResult ReadTemperatures()
+        {
+            lock (gate)
+            {
+                if (!IsConnected) return null;
+                pipe.ReadTimeout = 5000;
+                try
+                {
+                    writer.WriteLine("SENSORS");
+                    string response = reader.ReadLine();
+                    string[] fields = (response ?? String.Empty).Split('|');
+                    double cpu, gpu;
+                    if (fields.Length != 3 || fields[0] != "TEMP") throw new InvalidDataException("The elevated helper returned an invalid sensor response.");
+                    return new HardwareTemperatureResult
+                    {
+                        CpuCelsius = Double.TryParse(fields[1], NumberStyles.Float, CultureInfo.InvariantCulture, out cpu) ? (double?)cpu : null,
+                        GpuCelsius = Double.TryParse(fields[2], NumberStyles.Float, CultureInfo.InvariantCulture, out gpu) ? (double?)gpu : null
+                    };
+                }
+                finally { pipe.ReadTimeout = 1500; }
+            }
+        }
+
+        internal static bool IsValidHelperImageLength(long length) { return length >= 4096 && length <= 2L * 1024L * 1024L; }
+
         private static string EnsureHelper()
         {
             string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NetworkMonitor", "MemoryHelper", AppVersion.Current);
@@ -111,7 +137,7 @@ namespace NetworkMonitorApp
                     helperBytes = buffer.ToArray();
                 }
             }
-            if (helperBytes.Length < 4096)
+            if (!IsValidHelperImageLength(helperBytes.Length))
                 throw new InvalidDataException("The embedded memory helper failed validation.");
             string expectedHash;
             using (SHA256 sha = SHA256.Create()) expectedHash = BitConverter.ToString(sha.ComputeHash(helperBytes)).Replace("-", String.Empty);
@@ -138,7 +164,7 @@ namespace NetworkMonitorApp
                 string stagedHash;
                 using (FileStream staged = File.OpenRead(temporaryPath))
                 using (SHA256 sha = SHA256.Create()) stagedHash = BitConverter.ToString(sha.ComputeHash(staged)).Replace("-", String.Empty);
-                if (info.Length < 20000 || info.Length > 2 * 1024 * 1024 || AssemblyName.GetAssemblyName(temporaryPath).Version != expected ||
+                if (!IsValidHelperImageLength(info.Length) || AssemblyName.GetAssemblyName(temporaryPath).Version != expected ||
                     !String.Equals(stagedHash, expectedHash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("The embedded memory helper failed validation.");
                 File.Move(temporaryPath, helperPath);
@@ -166,5 +192,11 @@ namespace NetworkMonitorApp
     {
         internal int ProcessCount;
         internal long EstimatedBytes;
+    }
+
+    internal sealed class HardwareTemperatureResult
+    {
+        internal double? CpuCelsius;
+        internal double? GpuCelsius;
     }
 }

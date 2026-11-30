@@ -44,6 +44,13 @@ namespace NetworkMonitorApp
                         {
                             string line = ReadBoundedLine(reader, 4096);
                             if (line == null || line == "EXIT") break;
+                            if (line == "SENSORS")
+                            {
+                                double? cpu, gpu;
+                                ReadThermalSensors(out cpu, out gpu);
+                                writer.WriteLine("TEMP|" + FormatTemperature(cpu) + "|" + FormatTemperature(gpu));
+                                continue;
+                            }
                             int count; long bytes;
                             if (TryTrim(line, out count, out bytes)) writer.WriteLine("OK|" + count.ToString(CultureInfo.InvariantCulture) + "|" + bytes.ToString(CultureInfo.InvariantCulture));
                             else writer.WriteLine("ERR|0|0");
@@ -53,6 +60,31 @@ namespace NetworkMonitorApp
                 return 0;
             }
             catch { return 1; }
+        }
+
+        private static void ReadThermalSensors(out double? cpu, out double? gpu)
+        {
+            cpu = null; gpu = null;
+            try
+            {
+                using (System.Management.ManagementObjectSearcher searcher = new System.Management.ManagementObjectSearcher("root\\wmi", "SELECT CurrentTemperature, InstanceName FROM MSAcpi_ThermalZoneTemperature"))
+                    foreach (System.Management.ManagementObject item in searcher.Get())
+                    {
+                        string name = Convert.ToString(item["InstanceName"], CultureInfo.InvariantCulture) ?? String.Empty;
+                        string component = name.IndexOf("CPU", StringComparison.OrdinalIgnoreCase) >= 0 ? "CPU" : name.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0 ? "GPU" : null;
+                        if (component == null) continue;
+                        double celsius = (Convert.ToDouble(item["CurrentTemperature"], CultureInfo.InvariantCulture) / 10.0) - 273.15;
+                        if (celsius < -20 || celsius > 150) continue;
+                        if (component == "CPU" && !cpu.HasValue) cpu = celsius;
+                        if (component == "GPU" && !gpu.HasValue) gpu = celsius;
+                    }
+            }
+            catch { cpu = null; gpu = null; }
+        }
+
+        private static string FormatTemperature(double? value)
+        {
+            return value.HasValue ? value.Value.ToString("0.0", CultureInfo.InvariantCulture) : "NA";
         }
 
         private static string ReadBoundedLine(StreamReader reader, int maximumCharacters)

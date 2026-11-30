@@ -1,6 +1,6 @@
 NETWORK & SYSTEM MONITOR
 
-Network diagnostics, latency testing, RAM monitoring, and reviewed temporary-file cleanup in one portable Windows application. The memory page includes optional optimization and a process list with a guarded close action. Cleanup scans supported temporary and graphics shader-cache categories, previews findings, and deletes only selected categories after confirmation. English is selected by default; Romanian is also available.
+Network diagnostics, latency testing, RAM monitoring, hardware health, and reviewed temporary-file cleanup in one Windows application. Install it per-user with the setup program, or use the portable ZIP. The installer does not require administrator rights. The memory page includes optional optimization and a process list with a guarded close action. Cleanup scans supported temporary and graphics shader-cache categories, previews findings, and deletes only selected categories after confirmation. English is selected by default; Romanian is also available.
 
 Version 1.1.22 adds optional Windows startup (enabled by default, configurable in App settings) and automatic cleanup on exit of user temporary files older than 24 hours and browser cache older than 7 days. Browser cache cleanup is skipped while a supported browser is running. Cookies and history are never included in the automatic cleanup.
 
@@ -8,11 +8,13 @@ Browser cleanup covers standard profiles for Chrome, Edge, Brave, Vivaldi, Opera
 
 Version 1.1.21 visually separates browser cleanup categories from system temporary-file categories. Version 1.1.20 replaces the cleanup bulk selector with a native master checkbox and verifies select/deselect behavior. Version 1.1.19 added bulk selection to the cleanup categories. Version 1.1.18 uses the premium application icon in the Windows notification area and RAM notifications. Version 1.1.17 added browser cache and cookie cleanup, separately confirmed Chromium history cleanup, and a premium multi-size application icon. Browser data is scanned only from standard profiles while supported browsers are closed. Cookies may sign you out; Chromium history cleanup also removes its download list. Firefox history is excluded to preserve bookmarks. Portable and nonstandard browser profiles are not scanned. The temporary-file cleaner also scans user temporary files older than 24 hours and graphics shader caches older than 7 days. Documents, Downloads, the Recycle Bin, and Windows system caches are excluded. The RAM page includes optional optimization and a process list with a guarded close action. The application checks for updates at startup and every 30 minutes while it remains open.
 
-Start: Double-click NetworkMonitor.exe. No installation or administrator rights are required.
+Install: Run NetworkSystemMonitor-Setup-2.1.0.exe. It installs for the current Windows user and creates Start menu and desktop shortcuts. Updates are offered by the app and installed after confirmation. No administrator rights are required for installation.
+
+Portable: Extract NetworkMonitor-Portable.zip and run NetworkMonitor.exe. No installation is required.
 
 The app checks for a newer version at startup and every 30 minutes while open. It will notify you, ask before downloading, show the download and verification status, verify the package SHA-256, and restart to install. During an active monitoring session, it waits until the session ends before offering installation. Update checks send no diagnostics, CSV, Wi-Fi name, IP addresses, credentials, or usage data.
 
-Version 2.0.0 refreshes the app shell and visual system with a premium rounded glass treatment, focused glow, and a persistent navigation rail. The Windows icon represents system monitoring across network, hardware, and cleanup. All existing monitoring, diagnosis, speed and latency tests, memory, cleanup, AI, logging, and update actions remain available. The application remains portable.
+Version 2.1.0 adds a System page with CPU/GPU usage, storage capacity, computer configuration, and proactive temperature and low-space alerts. Temperature readings are shown only when Windows and the firmware expose identifiable CPU/GPU sensors; the optional sensor helper requests UAC approval only when started. Version 2.0.0 refreshed the app shell and visual system with a premium rounded glass treatment, focused glow, and a persistent navigation rail. The Windows icon represents system monitoring across network, hardware, and cleanup. All existing monitoring, diagnosis, speed and latency tests, memory, cleanup, AI, logging, and update actions remain available.
 
 1. Click Start monitoring while the connection problem is happening.
 2. Leave the app running for the duration of the problem.

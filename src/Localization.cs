@@ -166,6 +166,7 @@ namespace NetworkMonitorApp
                 case "HeaderSubtitle": return ro ? "Monitorizare clară. Pași practici." : "Clear monitoring. Practical next steps.";
                 case "ViewTitle": return ro ? "MONITORIZARE" : "MONITORING";
                 case "SpeedTab": return ro ? "Test de viteză" : "Speed test";
+                case "SystemTab": return ro ? "Sistem" : "System";
                 case "MemoryTab": return ro ? "Memorie RAM" : "Memory";
                 case "CleanupTab": return ro ? "Curățare" : "Cleanup";
                 case "SpeedHeading": return ro ? "Test de viteză" : "Speed test";

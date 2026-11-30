@@ -18,9 +18,9 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $version = [regex]::Match((Get-Content -Raw (Join-Path $root 'src\AppVersion.cs')), 'AssemblyInformationalVersion\("(?<version>\d+\.\d+\.\d+)"\)').Groups['version'].Value
 if ([string]::IsNullOrWhiteSpace($version)) { throw 'Could not read the application version from src\AppVersion.cs.' }
 $helperOut = Join-Path $outDir 'MemoryAdminHelper.exe'
-& $csc /nologo /target:winexe /main:NetworkMonitorApp.MemoryAdminHelperProgram /out:"$helperOut" /win32manifest:"$root\src\MemoryAdminHelper.exe.manifest" /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll "$root\src\AppVersion.cs" "$root\src\MemoryAdminHelperProgram.cs"
+& $csc /nologo /target:winexe /main:NetworkMonitorApp.MemoryAdminHelperProgram /out:"$helperOut" /win32manifest:"$root\src\MemoryAdminHelper.exe.manifest" /reference:System.dll /reference:System.Core.dll /reference:System.Management.dll /reference:System.Windows.Forms.dll "$root\src\AppVersion.cs" "$root\src\MemoryAdminHelperProgram.cs"
 if ($LASTEXITCODE -ne 0) { throw "Memory helper build failed with compiler exit code $LASTEXITCODE." }
-& $csc /nologo /target:winexe /out:"$outDir\NetworkMonitor.exe" /win32icon:"$root\assets\NetworkMonitor.ico" /win32manifest:"$root\src\NetworkMonitor.exe.manifest" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:"$webview\Microsoft.Web.WebView2.Core.dll" /reference:"$webview\Microsoft.Web.WebView2.WinForms.dll" /resource:"$webview\Microsoft.Web.WebView2.Core.dll,NetworkMonitorApp.WebView2.Microsoft.Web.WebView2.Core.dll" /resource:"$webview\Microsoft.Web.WebView2.WinForms.dll,NetworkMonitorApp.WebView2.Microsoft.Web.WebView2.WinForms.dll" /resource:"$webview\WebView2Loader.x86.dll,NetworkMonitorApp.WebView2.x86.WebView2Loader.dll" /resource:"$webview\WebView2Loader.x64.dll,NetworkMonitorApp.WebView2.x64.WebView2Loader.dll" /resource:"$root\vendor\CloudflareSpeedtest-1.14.1.js,NetworkMonitorApp.CloudflareSpeedTest.js" /resource:"$helperOut,NetworkMonitorApp.MemoryAdminHelper.exe" "$root\src\AppVersion.cs" "$root\src\NativeWifiReader.cs" "$root\src\LoadLatencyTest.cs" "$root\src\AutoUpdater.cs" "$root\src\NetworkMonitor.cs" "$root\src\SpeedTestPage.cs" "$root\src\MemoryManagementPage.cs" "$root\src\TemporaryCleanupPage.cs" "$root\src\MemoryAdminHelperClient.cs" "$root\src\Localization.cs" "$root\src\ChatGptPlanClient.cs" "$root\src\AiProviderClient.cs"
+& $csc /nologo /target:winexe /out:"$outDir\NetworkMonitor.exe" /win32icon:"$root\assets\NetworkMonitor.ico" /win32manifest:"$root\src\NetworkMonitor.exe.manifest" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Management.dll /reference:System.Web.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:"$webview\Microsoft.Web.WebView2.Core.dll" /reference:"$webview\Microsoft.Web.WebView2.WinForms.dll" /resource:"$webview\Microsoft.Web.WebView2.Core.dll,NetworkMonitorApp.WebView2.Microsoft.Web.WebView2.Core.dll" /resource:"$webview\Microsoft.Web.WebView2.WinForms.dll,NetworkMonitorApp.WebView2.Microsoft.Web.WebView2.WinForms.dll" /resource:"$webview\WebView2Loader.x86.dll,NetworkMonitorApp.WebView2.x86.WebView2Loader.dll" /resource:"$webview\WebView2Loader.x64.dll,NetworkMonitorApp.WebView2.x64.WebView2Loader.dll" /resource:"$root\vendor\CloudflareSpeedtest-1.14.1.js,NetworkMonitorApp.CloudflareSpeedTest.js" /resource:"$helperOut,NetworkMonitorApp.MemoryAdminHelper.exe" "$root\src\AppVersion.cs" "$root\src\NativeWifiReader.cs" "$root\src\LoadLatencyTest.cs" "$root\src\AutoUpdater.cs" "$root\src\NetworkMonitor.cs" "$root\src\SpeedTestPage.cs" "$root\src\SystemHealthPage.cs" "$root\src\MemoryManagementPage.cs" "$root\src\TemporaryCleanupPage.cs" "$root\src\MemoryAdminHelperClient.cs" "$root\src\Localization.cs" "$root\src\ChatGptPlanClient.cs" "$root\src\AiProviderClient.cs"
 if ($LASTEXITCODE -ne 0) { throw "Build failed with compiler exit code $LASTEXITCODE." }
 $embeddedResources = [Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes((Join-Path $outDir 'NetworkMonitor.exe'))).GetManifestResourceNames()
 if ($embeddedResources -notcontains 'NetworkMonitorApp.MemoryAdminHelper.exe') { throw 'The elevated memory helper was not embedded in NetworkMonitor.exe.' }
@@ -32,8 +32,21 @@ if (-not (Test-Path -LiteralPath $distZip) -or (Get-Item -LiteralPath $distZip).
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $repoZip).Hash.ToLowerInvariant()
 $manifest = [ordered]@{ version = $version; sha256 = $hash } | ConvertTo-Json -Compress
 Set-Content -LiteralPath (Join-Path $root 'update.json') -Value $manifest -Encoding UTF8
+$iscc = (Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue).Source
+if ([string]::IsNullOrWhiteSpace($iscc)) {
+    foreach ($candidate in @(
+        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 7\ISCC.exe'),
+        (Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 7\ISCC.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+    )) { if (Test-Path -LiteralPath $candidate) { $iscc = $candidate; break } }
+}
+if ([string]::IsNullOrWhiteSpace($iscc)) { throw 'Inno Setup 6 or 7 compiler (ISCC.exe) is required to build the installer.' }
+& $iscc "/DAppVersion=$version" "/DSourceDir=$root" (Join-Path $root 'installer.iss')
+if ($LASTEXITCODE -ne 0) { throw "Installer build failed with compiler exit code $LASTEXITCODE." }
 Write-Host "Built $outDir\NetworkMonitor.exe"
 Write-Host "Built $helperOut (embedded in the main application)"
 Write-Host "Packaged $repoZip"
+Write-Host "Built $outDir\NetworkSystemMonitor-Setup-$version.exe"
 Write-Host "Generated update manifest for version $version (SHA-256 $hash)"
-

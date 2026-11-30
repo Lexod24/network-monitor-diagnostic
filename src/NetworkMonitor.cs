@@ -3118,12 +3118,14 @@ namespace NetworkMonitorApp
         private readonly GlassButton monitorViewButton;
         private readonly GlassButton reportViewButton;
         private readonly GlassButton speedTestViewButton;
+        private readonly GlassButton systemViewButton;
         private readonly GlassButton memoryViewButton;
         private readonly GlassButton cleanupViewButton;
         private readonly Panel monitorPage;
         private readonly AutoScrollWheelFilter scrollWheelFilter;
         private readonly Panel reportPage;
         private readonly SpeedTestPage speedTestPage;
+        private readonly SystemHealthPage systemPage;
         private readonly MemoryManagementPage memoryPage;
         private readonly TemporaryCleanupPage cleanupPage;
         private readonly Panel viewHost;
@@ -3258,18 +3260,23 @@ namespace NetworkMonitorApp
             reportViewButton.Size = new Size(204, 42);
             reportViewButton.Click += delegate { ShowReportView(); };
             navigation.Controls.Add(reportViewButton);
+            systemViewButton = CreateNavigationButton(Localization.Get(language, "SystemTab"));
+            systemViewButton.Location = new Point(10, 222);
+            systemViewButton.Size = new Size(204, 42);
+            systemViewButton.Click += delegate { ShowSystemView(); };
+            navigation.Controls.Add(systemViewButton);
             speedTestViewButton = CreateNavigationButton(Localization.Get(language, "SpeedTab"));
-            speedTestViewButton.Location = new Point(10, 222);
+            speedTestViewButton.Location = new Point(10, 270);
             speedTestViewButton.Size = new Size(204, 42);
             speedTestViewButton.Click += delegate { ShowSpeedTestView(); };
             navigation.Controls.Add(speedTestViewButton);
             memoryViewButton = CreateNavigationButton(Localization.Get(language, "MemoryTab"));
-            memoryViewButton.Location = new Point(10, 270);
+            memoryViewButton.Location = new Point(10, 318);
             memoryViewButton.Size = new Size(204, 42);
             memoryViewButton.Click += delegate { ShowMemoryView(); };
             navigation.Controls.Add(memoryViewButton);
             cleanupViewButton = CreateNavigationButton(Localization.Get(language, "CleanupTab"));
-            cleanupViewButton.Location = new Point(10, 318);
+            cleanupViewButton.Location = new Point(10, 366);
             cleanupViewButton.Size = new Size(204, 42);
             cleanupViewButton.Click += delegate { ShowCleanupView(); };
             navigation.Controls.Add(cleanupViewButton);
@@ -3288,15 +3295,17 @@ namespace NetworkMonitorApp
             updateCheckTimer.Tick += delegate { CheckForUpdatesOnStartup(); };
             reportPage = new LiquidBackdropPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = LiquidGlassTheme.Window, Visible = false };
             speedTestPage = new SpeedTestPage() { Visible = false };
+            systemPage = new SystemHealthPage() { Visible = false };
             memoryPage = new MemoryManagementPage() { Visible = false };
             cleanupPage = new TemporaryCleanupPage() { Visible = false };
             viewHost.Controls.Add(monitorPage);
             viewHost.Controls.Add(reportPage);
             viewHost.Controls.Add(speedTestPage);
+            viewHost.Controls.Add(systemPage);
             viewHost.Controls.Add(memoryPage);
             viewHost.Controls.Add(cleanupPage);
 
-            monitorStack = new Panel { Location = new Point(24, 18), Height = 850, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.Transparent };
+            monitorStack = new Panel { Location = new Point(24, 18), Height = 910, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.Transparent };
             monitorPage.Controls.Add(monitorStack);
             monitorPage.Resize += delegate { monitorStack.Width = Math.Max(500, monitorPage.ClientSize.Width - 48 - (monitorPage.VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0)); };
             monitorStack.Width = ClientSize.Width - 60;
@@ -3316,11 +3325,11 @@ namespace NetworkMonitorApp
             hero.Resize += delegate { startStopButton.Location = new Point(Math.Max(24, hero.ClientSize.Width - startStopButton.Width - 24), 43); overviewSummary.Width = Math.Max(300, hero.ClientSize.Width - startStopButton.Width - 78); };
             startStopButton.Location = new Point(Math.Max(24, hero.ClientSize.Width - startStopButton.Width - 24), 43);
 
-            SoftSurfacePanel metricSurface = new SoftSurfacePanel { Location = new Point(0, 140), Size = new Size(monitorStack.Width, 140), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(18) };
+            SoftSurfacePanel metricSurface = new SoftSurfacePanel { Location = new Point(0, 140), Size = new Size(monitorStack.Width, 190), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(18) };
             monitorStack.Controls.Add(metricSurface);
             metricHeading = new Label { Text = Localization.Get(language, "MetricHeading"), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = Color.FromArgb(104, 112, 124), Location = new Point(20, 13) };
             metricSurface.Controls.Add(metricHeading);
-            metricsLayout = new TableLayoutPanel { Location = new Point(14, 36), Size = new Size(metricSurface.Width - 28, 86), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, ColumnCount = 4, RowCount = 2, BackColor = Color.Transparent, Padding = new Padding(0) };
+            metricsLayout = new TableLayoutPanel { Location = new Point(14, 36), Size = new Size(metricSurface.Width - 28, 108), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, ColumnCount = 4, RowCount = 2, BackColor = Color.Transparent, Padding = new Padding(0) };
             metricsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
             metricsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
             metricsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
@@ -3328,7 +3337,7 @@ namespace NetworkMonitorApp
             metricsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
             metricsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
             metricSurface.Controls.Add(metricsLayout);
-            metricSurface.Resize += delegate { metricsLayout.Width = Math.Max(400, metricSurface.ClientSize.Width - 28); metricsLayout.Height = Math.Max(76, metricSurface.ClientSize.Height - 52); };
+            metricSurface.Resize += delegate { metricsLayout.Width = Math.Max(400, metricSurface.ClientSize.Width - 28); metricsLayout.Height = Math.Max(108, metricSurface.ClientSize.Height - 46); };
 
             wifiTitle = AddMetricCell(metricsLayout, 0, 0, language == AppLanguage.Romanian ? "Wi-Fi" : "Wi-Fi", out wifiLabel);
             signalTitle = AddMetricCell(metricsLayout, 1, 0, Localization.Get(language, "MetricSignal"), out signalLabel);
@@ -3340,18 +3349,18 @@ namespace NetworkMonitorApp
             metricNote = new Label { Text = Localization.Get(language, "MetricProbeNote"), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(111, 118, 128), Font = new Font("Segoe UI", 8F), Padding = new Padding(12, 0, 2, 0) };
             metricsLayout.Controls.Add(metricNote, 3, 1);
 
-            SoftSurfacePanel routeSurface = new SoftSurfacePanel { Location = new Point(0, 292), Size = new Size(monitorStack.Width, 88), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12, 8, 12, 8), CornerRadius = 18 };
+            SoftSurfacePanel routeSurface = new SoftSurfacePanel { Location = new Point(0, 342), Size = new Size(monitorStack.Width, 88), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12, 8, 12, 8), CornerRadius = 18 };
             monitorStack.Controls.Add(routeSurface);
             routePanel = new ConnectionRoutePanel { Dock = DockStyle.Fill };
             routeSurface.Controls.Add(routePanel);
 
-            SoftSurfacePanel chartSurface = new SoftSurfacePanel { Location = new Point(0, 392), Size = new Size(monitorStack.Width, 240), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12) };
+            SoftSurfacePanel chartSurface = new SoftSurfacePanel { Location = new Point(0, 442), Size = new Size(monitorStack.Width, 240), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12) };
             monitorStack.Controls.Add(chartSurface);
             latencyChart = new LatencyChartPanel { Location = new Point(10, 10), Size = new Size(chartSurface.Width - 20, 220), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Language = language, BackColor = LiquidGlassTheme.WindowRaised };
             chartSurface.Controls.Add(latencyChart);
             chartSurface.Resize += delegate { latencyChart.Width = Math.Max(300, chartSurface.ClientSize.Width - 20); latencyChart.Height = Math.Max(160, chartSurface.ClientSize.Height - 20); };
 
-            SoftSurfacePanel activitySurface = new SoftSurfacePanel { Location = new Point(0, 644), Size = new Size(monitorStack.Width, 196), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(16) };
+            SoftSurfacePanel activitySurface = new SoftSurfacePanel { Location = new Point(0, 694), Size = new Size(monitorStack.Width, 196), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(16) };
             monitorStack.Controls.Add(activitySurface);
             activityTitle = new Label { Text = Localization.Get(language, "ActivityTitle"), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = Color.FromArgb(104, 112, 124), Location = new Point(18, 12) };
             activitySurface.Controls.Add(activityTitle);
@@ -3561,6 +3570,7 @@ namespace NetworkMonitorApp
             monitorViewButton.Text = Localization.Get(language, "MonitorOverview");
             reportViewButton.Text = Localization.Get(language, "MonitorDiagnosis");
             speedTestViewButton.Text = Localization.Get(language, "SpeedTab");
+            systemViewButton.Text = Localization.Get(language, "SystemTab");
             memoryViewButton.Text = Localization.Get(language, "MemoryTab");
             cleanupViewButton.Text = Localization.Get(language, "CleanupTab");
             memoryPage.Language = language;
@@ -3582,6 +3592,7 @@ namespace NetworkMonitorApp
             footerLabel.Text = Localization.Get(language, "Footer") + " · v" + AppVersion.Current;
             latencyChart.Language = language;
             speedTestPage.Language = language;
+            systemPage.Language = language;
             grid.Columns[0].HeaderText = Localization.Get(language, "Time");
             grid.Columns[1].HeaderText = Localization.Get(language, "GridWiFi");
             grid.Columns[2].HeaderText = Localization.Get(language, "GridSignal");
@@ -3692,7 +3703,7 @@ namespace NetworkMonitorApp
             return new GlassButton { Text = text, Size = new Size(102, 34), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 8.5F), Cursor = Cursors.Hand };
         }
 
-        private static Label AddMetricCell(TableLayoutPanel layout, int column, int row, string title, out Label value)
+        internal static Label AddMetricCell(TableLayoutPanel layout, int column, int row, string title, out Label value)
         {
             SoftSurfacePanel card = new SoftSurfacePanel { Dock = DockStyle.Fill, Margin = new Padding(5), CornerRadius = 16, BorderColor = LiquidGlassTheme.Stroke, Padding = new Padding(11, 5, 8, 4) };
             Label caption = new Label { Text = title, Dock = DockStyle.Top, Height = 20, Font = new Font("Segoe UI", 8F), ForeColor = LiquidGlassTheme.MutedText, AutoEllipsis = true };
@@ -3741,12 +3752,14 @@ namespace NetworkMonitorApp
             monitorPage.Visible = true;
             reportPage.Visible = false;
             speedTestPage.Visible = false;
+            systemPage.Visible = false;
             memoryPage.Visible = false;
             cleanupPage.Visible = false;
             monitorPage.BringToFront();
             StyleNavigationButton(monitorViewButton, true);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, false);
+            StyleNavigationButton(systemViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
             StyleNavigationButton(cleanupViewButton, false);
         }
@@ -3756,12 +3769,14 @@ namespace NetworkMonitorApp
             monitorPage.Visible = false;
             reportPage.Visible = true;
             speedTestPage.Visible = false;
+            systemPage.Visible = false;
             memoryPage.Visible = false;
             cleanupPage.Visible = false;
             reportPage.BringToFront();
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, true);
             StyleNavigationButton(speedTestViewButton, false);
+            StyleNavigationButton(systemViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
             StyleNavigationButton(cleanupViewButton, false);
         }
@@ -3771,12 +3786,14 @@ namespace NetworkMonitorApp
             monitorPage.Visible = false;
             reportPage.Visible = false;
             speedTestPage.Visible = true;
+            systemPage.Visible = false;
             memoryPage.Visible = false;
             cleanupPage.Visible = false;
             speedTestPage.BringToFront();
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, true);
+            StyleNavigationButton(systemViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
             StyleNavigationButton(cleanupViewButton, false);
         }
@@ -3786,12 +3803,14 @@ namespace NetworkMonitorApp
             monitorPage.Visible = false;
             reportPage.Visible = false;
             speedTestPage.Visible = false;
+            systemPage.Visible = false;
             memoryPage.Visible = true;
             cleanupPage.Visible = false;
             memoryPage.BringToFront();
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, false);
+            StyleNavigationButton(systemViewButton, false);
             StyleNavigationButton(memoryViewButton, true);
             StyleNavigationButton(cleanupViewButton, false);
         }
@@ -3801,14 +3820,33 @@ namespace NetworkMonitorApp
             monitorPage.Visible = false;
             reportPage.Visible = false;
             speedTestPage.Visible = false;
+            systemPage.Visible = false;
             memoryPage.Visible = false;
             cleanupPage.Visible = true;
             cleanupPage.BringToFront();
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, false);
+            StyleNavigationButton(systemViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
             StyleNavigationButton(cleanupViewButton, true);
+        }
+
+        private void ShowSystemView()
+        {
+            monitorPage.Visible = false;
+            reportPage.Visible = false;
+            speedTestPage.Visible = false;
+            systemPage.Visible = true;
+            memoryPage.Visible = false;
+            cleanupPage.Visible = false;
+            systemPage.BringToFront();
+            StyleNavigationButton(monitorViewButton, false);
+            StyleNavigationButton(reportViewButton, false);
+            StyleNavigationButton(speedTestViewButton, false);
+            StyleNavigationButton(systemViewButton, true);
+            StyleNavigationButton(memoryViewButton, false);
+            StyleNavigationButton(cleanupViewButton, false);
         }
 
         private static void StyleNavigationButton(GlassButton button, bool active)
@@ -4727,11 +4765,58 @@ namespace NetworkMonitorApp
             }
             catch { }
             results.Add((cleanupBulkSelection ? "PASS" : "FAIL") + " | cleanup select/deselect all | " + (cleanupBulkSelection ? "master control updates every cleanup category in both directions" : "bulk category selection did not complete"));
-            bool versionAndBranding = AppVersion.Current == "2.0.0" &&
+            bool versionAndBranding = AppVersion.Current == "2.1.0" &&
                 typeof(MainForm).Assembly.GetName().Version.Major == 2 &&
                 Localization.Get(AppLanguage.English, "AppTitle") == "Network & System Monitor" &&
                 Localization.Get(AppLanguage.Romanian, "AppTitle") == "Network & System Monitor";
-            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2 product identity | " + (versionAndBranding ? "application version and localized product title match the 2.0 release" : "version or product title mismatch"));
+            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.1 product identity | " + (versionAndBranding ? "application version and localized product title match the hardware module release" : "version or product title mismatch"));
+            bool hardwareAlertRules =
+                HardwareAlertPolicy.TemperatureSeverity(null, 90, 100) == 0 &&
+                HardwareAlertPolicy.TemperatureSeverity(Double.NaN, 90, 100) == 0 &&
+                HardwareAlertPolicy.TemperatureSeverity(89.9, 90, 100) == 0 &&
+                HardwareAlertPolicy.TemperatureSeverity(90, 90, 100) == 1 &&
+                HardwareAlertPolicy.TemperatureSeverity(100, 90, 100) == 2 &&
+                HardwareAlertPolicy.TemperatureSeverity(151, 90, 100) == 0 &&
+                HardwareAlertPolicy.DiskSeverity(null, 100L * 1024 * 1024 * 1024, true) == 0 &&
+                HardwareAlertPolicy.DiskSeverity(4L * 1024 * 1024 * 1024, 100L * 1024 * 1024 * 1024, true) == 2 &&
+                HardwareAlertPolicy.DiskSeverity(10L * 1024 * 1024 * 1024, 100L * 1024 * 1024 * 1024, true) == 1 &&
+                HardwareAlertPolicy.DiskSeverity(20L * 1024 * 1024 * 1024, 100L * 1024 * 1024 * 1024, true) == 0 &&
+                HardwareAlertPolicy.DiskSeverity(1L * 1024 * 1024 * 1024, 100L * 1024 * 1024 * 1024, false) == 2 &&
+                HardwareAlertPolicy.ShouldNotify(0, 1, DateTime.MinValue, DateTime.UtcNow, TimeSpan.FromMinutes(30)) &&
+                !HardwareAlertPolicy.ShouldNotify(1, 1, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(2), TimeSpan.FromMinutes(30)) &&
+                HardwareAlertPolicy.ShouldNotify(1, 2, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(2), TimeSpan.FromMinutes(30)) &&
+                !HardwareAlertPolicy.ShouldNotify(2, 1, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(40), TimeSpan.FromMinutes(30));
+            results.Add((hardwareAlertRules ? "PASS" : "FAIL") + " | hardware telemetry alert policy | " + (hardwareAlertRules ? "unknown temperatures never alert, CPU/disk severity boundaries and notification cooldown behave as specified" : "hardware alert policy boundary mismatch"));
+            bool systemPageLocalization = Localization.Get(AppLanguage.English, "SystemTab") == "System" && Localization.Get(AppLanguage.Romanian, "SystemTab") == "Sistem";
+            results.Add((systemPageLocalization ? "PASS" : "FAIL") + " | system module navigation localization | " + (systemPageLocalization ? "system page has English and Romanian navigation labels" : "system page navigation translation missing"));
+            bool overviewMetricValuesVisible = false;
+            try
+            {
+                using (TableLayoutPanel layout = new TableLayoutPanel { Size = new Size(800, 108), ColumnCount = 4, RowCount = 2, Padding = Padding.Empty })
+                {
+                    for (int i = 0; i < 4; i++) layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
+                    layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 54F));
+                    layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 54F));
+                    List<Label> values = new List<Label>();
+                    for (int row = 0; row < 2; row++)
+                        for (int column = 0; column < 4; column++)
+                        {
+                            Label value;
+                            MainForm.AddMetricCell(layout, column, row, "Metric", out value);
+                            values.Add(value);
+                        }
+                    layout.CreateControl();
+                    layout.PerformLayout();
+                    foreach (Control cell in layout.Controls) cell.PerformLayout();
+                    overviewMetricValuesVisible = values.All(delegate(Label value) { return value.Text == "—" && value.Height >= 14; });
+                }
+            }
+            catch { }
+            results.Add((overviewMetricValuesVisible ? "PASS" : "FAIL") + " | overview metric card value layout | " + (overviewMetricValuesVisible ? "both dashboard rows reserve enough height for the displayed values" : "metric values are clipped by their card rows"));
+            bool helperImageSizePolicy = MemoryAdminHelperClient.IsValidHelperImageLength(11776) &&
+                MemoryAdminHelperClient.IsValidHelperImageLength(4096) && !MemoryAdminHelperClient.IsValidHelperImageLength(4095) &&
+                MemoryAdminHelperClient.IsValidHelperImageLength(2L * 1024 * 1024) && !MemoryAdminHelperClient.IsValidHelperImageLength(2L * 1024 * 1024 + 1);
+            results.Add((helperImageSizePolicy ? "PASS" : "FAIL") + " | elevated helper image validation | " + (helperImageSizePolicy ? "accepts the compiled helper size and rejects out-of-range images" : "helper image size policy mismatch"));
             bool productIconValid = false;
             string productIconDetails = "icon not checked";
             try
@@ -5224,6 +5309,13 @@ namespace NetworkMonitorApp
             catch { }
             bool updateMetadataValidation = updateManifestValid && updateManifestRejectsBadHash;
             results.Add((updateMetadataValidation ? "PASS" : "FAIL") + " | updater manifest validation | " + (updateMetadataValidation ? "semantic version and SHA-256 checked; malformed hash rejected" : "manifest validation mismatch"));
+            Uri trustedReleaseUri, trustedRawUri, untrustedUpdateUri;
+            bool updaterReleaseRouting = AutoUpdater.IsTrustedUpdateUrl(AutoUpdater.GetPackageUrl(new Version(2, 1, 0)), out trustedReleaseUri) &&
+                trustedReleaseUri.AbsolutePath == "/Lexod24/network-monitor-diagnostic/releases/download/v2.1.0/NetworkMonitor-Portable.zip" &&
+                AutoUpdater.IsTrustedUpdateUrl("https://raw.githubusercontent.com/Lexod24/network-monitor-diagnostic/main/update.json", out trustedRawUri) &&
+                !AutoUpdater.IsTrustedUpdateUrl("https://github.com/attacker/example/releases/download/v2.1.0/NetworkMonitor-Portable.zip", out untrustedUpdateUri) &&
+                !AutoUpdater.IsTrustedUpdateUrl("http://github.com/Lexod24/network-monitor-diagnostic/releases/download/v2.1.0/NetworkMonitor-Portable.zip", out untrustedUpdateUri);
+            results.Add((updaterReleaseRouting ? "PASS" : "FAIL") + " | updater release asset routing | " + (updaterReleaseRouting ? "portable updates use this repository's HTTPS release asset; only the update manifest uses its trusted raw source" : "release asset URL or HTTPS host validation mismatch"));
             byte[] hashInput = Encoding.ASCII.GetBytes("abc");
             string knownHash;
             using (MemoryStream hashStream = new MemoryStream(hashInput)) knownHash = AutoUpdater.ComputeSha256(hashStream);

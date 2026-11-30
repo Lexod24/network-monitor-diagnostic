@@ -1,25 +1,72 @@
-name: Windows build and diagnostics tests
+name: Windows build, tests, and release
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   build-and-test:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build portable application
+        with:
+          fetch-depth: 0
+      - name: Install Inno Setup compiler
         shell: pwsh
-        run: .\build.ps1
+        run: winget install --id JRSoftware.InnoSetup.7 -e --silent --accept-package-agreements --accept-source-agreements
       - name: Run diagnostic self-tests
         shell: pwsh
         run: .\tests\run-self-tests.ps1
-      - name: Upload portable executable
+      - name: Build portable app and per-user installer
+        shell: pwsh
+        run: .\build.ps1
+      - name: Publish versioned GitHub release and update legacy updater
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = [regex]::Match((Get-Content -Raw 'src\AppVersion.cs'), 'AssemblyInformationalVersion\("(?<version>\d+\.\d+\.\d+)"\)').Groups['version'].Value
+          if ([string]::IsNullOrWhiteSpace($version)) { throw 'Could not read the app version.' }
+          $parent = '${{ github.event.before }}'
+          $previous = ''
+          if ($parent -match '^[0-9a-f]{40}$') {
+              $previousSource = git show "${parent}:src/AppVersion.cs" 2>$null
+              if ($LASTEXITCODE -eq 0) { $previous = [regex]::Match(($previousSource -join "`n"), 'AssemblyInformationalVersion\("(?<version>\d+\.\d+\.\d+)"\)').Groups['version'].Value }
+          }
+          if ($previous -eq $version) { Write-Host "Version $version unchanged; tests and packaging passed, release publication skipped."; exit 0 }
+          $tag = "v$version"
+          gh release view $tag --repo Lexod24/network-monitor-diagnostic *> $null
+          if ($LASTEXITCODE -eq 0) { throw "GitHub release $tag already exists; choose a new app version." }
+          $installer = "dist\NetworkSystemMonitor-Setup-$version.exe"
+          foreach ($artifact in @($installer, 'dist\NetworkMonitor-Portable.zip', 'update.json', 'NetworkMonitor-Portable.zip')) {
+              if (-not (Test-Path -LiteralPath $artifact)) { throw "Release artifact is missing: $artifact" }
+          }
+          $notes = "Network & System Monitor $version`n`nIncludes the System hardware page, temperature and disk-space alerts, a per-user Windows installer, and the portable ZIP. The installer does not require administrator rights. CPU/GPU temperatures depend on sensors exposed by the PC firmware; the optional sensor helper asks for UAC approval only when started.`n`nThe setup executable is not Authenticode-signed because no publisher certificate is configured."
+          gh release create $tag $installer 'dist\NetworkMonitor-Portable.zip' update.json --repo Lexod24/network-monitor-diagnostic --target $env:GITHUB_SHA --title "Network & System Monitor $version" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub release creation or asset upload failed.' }
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- update.json NetworkMonitor-Portable.zip
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 1) {
+              git commit -m "Publish Network & System Monitor $version update package"
+              if ($LASTEXITCODE -ne 0) { throw 'Could not commit the update manifest and portable ZIP.' }
+              git push origin HEAD:main
+              if ($LASTEXITCODE -ne 0) { throw 'Could not publish the update manifest and portable ZIP to main.' }
+          }
+      - name: Upload build artifacts
+        if: always() && success()
         uses: actions/upload-artifact@v4
         with:
-          name: NetworkMonitor-windows
+          name: NetworkSystemMonitor-windows
           path: |
             dist/NetworkMonitor.exe
             dist/NetworkMonitor-Portable.zip
+            dist/NetworkSystemMonitor-Setup-*.exe
             update.json
-

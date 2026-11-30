@@ -22,7 +22,6 @@ namespace NetworkMonitorApp
     internal static class AutoUpdater
     {
         private const string ManifestUrl = "https://raw.githubusercontent.com/Lexod24/network-monitor-diagnostic/main/update.json";
-        private const string PackageUrl = "https://raw.githubusercontent.com/Lexod24/network-monitor-diagnostic/main/NetworkMonitor-Portable.zip";
         private const int MaximumManifestBytes = 16384;
         private const int MaximumPackageBytes = 32 * 1024 * 1024;
         private const int MaximumExecutableBytes = 24 * 1024 * 1024;
@@ -76,7 +75,8 @@ namespace NetworkMonitorApp
             string archivePath = Path.Combine(updateDirectory, "NetworkMonitor-Portable.zip");
             string executablePath = Path.Combine(updateDirectory, "NetworkMonitor.exe");
 
-            DownloadFile(PackageUrl + "?version=" + Uri.EscapeDataString(manifest.Version.ToString()), archivePath, MaximumPackageBytes);
+            string packageUrl = GetPackageUrl(manifest.Version);
+            DownloadFile(packageUrl, archivePath, MaximumPackageBytes);
             string actualHash;
             using (FileStream stream = File.OpenRead(archivePath)) actualHash = ComputeSha256(stream);
             if (!String.Equals(actualHash, manifest.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -228,7 +228,7 @@ namespace NetworkMonitorApp
         private static HttpWebRequest CreateRequest(string url, int timeoutMilliseconds)
         {
             Uri uri;
-            if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || uri.Scheme != Uri.UriSchemeHttps || !String.Equals(uri.Host, "raw.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
+            if (!IsTrustedUpdateUrl(url, out uri))
                 throw new InvalidDataException("The update URL is not trusted.");
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(uri);
             request.Method = "GET";
@@ -239,6 +239,22 @@ namespace NetworkMonitorApp
             request.ReadWriteTimeout = timeoutMilliseconds;
             request.AllowAutoRedirect = true;
             return request;
+        }
+
+        internal static bool IsTrustedUpdateUrl(string url, out Uri uri)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || uri.Scheme != Uri.UriSchemeHttps) return false;
+            if (String.Equals(uri.Host, "raw.githubusercontent.com", StringComparison.OrdinalIgnoreCase))
+                return uri.AbsolutePath.StartsWith("/Lexod24/network-monitor-diagnostic/main/", StringComparison.OrdinalIgnoreCase);
+            return String.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase) &&
+                uri.AbsolutePath.StartsWith("/Lexod24/network-monitor-diagnostic/releases/download/v", StringComparison.OrdinalIgnoreCase) &&
+                uri.AbsolutePath.EndsWith("/NetworkMonitor-Portable.zip", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string GetPackageUrl(Version version)
+        {
+            if (version == null || version.Major < 1 || version.Minor < 0 || version.Build < 0) throw new ArgumentException("A complete release version is required.", "version");
+            return "https://github.com/Lexod24/network-monitor-diagnostic/releases/download/v" + Uri.EscapeDataString(version.ToString(3)) + "/NetworkMonitor-Portable.zip";
         }
 
         private static void CopyBounded(Stream input, Stream output, int maximumBytes)
