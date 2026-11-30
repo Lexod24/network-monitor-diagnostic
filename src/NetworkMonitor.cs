@@ -1263,21 +1263,23 @@ namespace NetworkMonitorApp
 
     internal static class LiquidGlassTheme
     {
-        internal static readonly Color Window = Color.FromArgb(8, 10, 14);
-        internal static readonly Color WindowRaised = Color.FromArgb(15, 19, 27);
-        internal static readonly Color GlassTop = Color.FromArgb(238, 29, 37, 50);
-        internal static readonly Color GlassBottom = Color.FromArgb(230, 16, 21, 30);
-        internal static readonly Color GlassInset = Color.FromArgb(226, 22, 29, 40);
-        internal static readonly Color Stroke = Color.FromArgb(68, 221, 233, 249);
-        internal static readonly Color Highlight = Color.FromArgb(42, 255, 255, 255);
-        internal static readonly Color Text = Color.FromArgb(244, 246, 250);
-        internal static readonly Color SecondaryText = Color.FromArgb(191, 201, 216);
-        internal static readonly Color MutedText = Color.FromArgb(143, 156, 176);
-        internal static readonly Color Sapphire = Color.FromArgb(131, 181, 255);
-        internal static readonly Color SapphireHover = Color.FromArgb(161, 198, 255);
-        internal static readonly Color Good = Color.FromArgb(112, 217, 163);
-        internal static readonly Color Warning = Color.FromArgb(242, 190, 98);
-        internal static readonly Color Danger = Color.FromArgb(255, 114, 122);
+        internal static readonly Color Window = Color.FromArgb(11, 16, 28);
+        internal static readonly Color WindowRaised = Color.FromArgb(18, 27, 44);
+        internal static readonly Color GlassTop = Color.FromArgb(244, 42, 57, 82);
+        internal static readonly Color GlassBottom = Color.FromArgb(238, 23, 34, 53);
+        internal static readonly Color GlassInset = Color.FromArgb(240, 31, 44, 66);
+        internal static readonly Color Stroke = Color.FromArgb(104, 135, 163, 214);
+        internal static readonly Color Highlight = Color.FromArgb(62, 233, 240, 255);
+        internal static readonly Color Text = Color.FromArgb(246, 247, 252);
+        internal static readonly Color SecondaryText = Color.FromArgb(197, 207, 226);
+        internal static readonly Color MutedText = Color.FromArgb(148, 163, 190);
+        internal static readonly Color Sapphire = Color.FromArgb(131, 158, 255);
+        internal static readonly Color SapphireHover = Color.FromArgb(168, 186, 255);
+        internal static readonly Color Good = Color.FromArgb(113, 220, 190);
+        internal static readonly Color Warning = Color.FromArgb(255, 195, 112);
+        internal static readonly Color Danger = Color.FromArgb(255, 139, 158);
+        internal static readonly Color NavigationActive = Color.FromArgb(255, 45, 61, 96);
+        internal static readonly Color ChartViolet = Color.FromArgb(195, 164, 255);
 
         internal static void ApplyTree(Control root, GlassButton primaryButton)
         {
@@ -1311,14 +1313,14 @@ namespace NetworkMonitorApp
                 {
                     DataGridView data = (DataGridView)control;
                     data.BackgroundColor = WindowRaised;
-                    data.GridColor = Color.FromArgb(37, 48, 63);
-                    data.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(255, 24, 31, 43);
+                    data.GridColor = Color.FromArgb(48, 62, 88);
+                    data.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(255, 28, 40, 60);
                     data.ColumnHeadersDefaultCellStyle.ForeColor = SecondaryText;
-                    data.DefaultCellStyle.BackColor = Color.FromArgb(255, 15, 20, 28);
+                    data.DefaultCellStyle.BackColor = Color.FromArgb(255, 17, 25, 39);
                     data.DefaultCellStyle.ForeColor = Text;
-                    data.DefaultCellStyle.SelectionBackColor = Color.FromArgb(255, 35, 54, 78);
+                    data.DefaultCellStyle.SelectionBackColor = Color.FromArgb(255, 46, 65, 101);
                     data.DefaultCellStyle.SelectionForeColor = Text;
-                    data.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(255, 19, 25, 35);
+                    data.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(255, 21, 30, 46);
                     data.RowHeadersDefaultCellStyle.BackColor = WindowRaised;
                     data.RowHeadersDefaultCellStyle.ForeColor = MutedText;
                 }
@@ -1326,7 +1328,9 @@ namespace NetworkMonitorApp
                 {
                     control.BackColor = Color.Transparent;
                 }
-                else if ((control is Panel && control.Dock == DockStyle.Top) || control is FlowLayoutPanel)
+                else if (String.Equals(control.Name, "AppSidebarDivider", StringComparison.Ordinal))
+                    control.BackColor = Stroke;
+                else if (String.Equals(control.Name, "AppNavigationSidebar", StringComparison.Ordinal) || (control is Panel && control.Dock == DockStyle.Top) || control is FlowLayoutPanel)
                 {
                     control.BackColor = WindowRaised;
                 }
@@ -1586,7 +1590,7 @@ namespace NetworkMonitorApp
             using (LinearGradientBrush fill = new LinearGradientBrush(bounds,
                 Enabled ? (pressed ? Darken(BackColor, 12) : (hovering ? Lighten(BackColor, 12) : BackColor)) : Color.FromArgb(255, 33, 37, 45),
                 Enabled ? (hovering && !pressed ? BackColor : Darken(BackColor, 8)) : Color.FromArgb(255, 25, 29, 36), 90F))
-            using (Pen edge = new Pen(Enabled ? (BackColor == LiquidGlassTheme.Sapphire || BackColor == LiquidGlassTheme.SapphireHover ? Color.FromArgb(145, 197, 255) : LiquidGlassTheme.Stroke) : Color.FromArgb(50, 160, 170, 185), isDefault ? 1.5F : 1F))
+            using (Pen edge = new Pen(Enabled ? (BackColor == LiquidGlassTheme.Sapphire || BackColor == LiquidGlassTheme.SapphireHover ? Color.FromArgb(190, 198, 216, 255) : (BackColor == LiquidGlassTheme.NavigationActive ? Color.FromArgb(175, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B) : LiquidGlassTheme.Stroke)) : Color.FromArgb(50, 160, 170, 185), isDefault ? 1.5F : 1F))
             using (Pen sheen = new Pen(Color.FromArgb(34, 255, 255, 255)))
             {
                 e.Graphics.FillPath(fill, path);
@@ -1600,7 +1604,7 @@ namespace NetworkMonitorApp
             {
                 Rectangle focusBounds = Rectangle.Inflate(bounds, -2, -2);
                 using (GraphicsPath focusPath = RoundedPath(focusBounds, Math.Max(7, focusBounds.Height / 2)))
-                using (Pen focusRing = new Pen(Color.FromArgb(185, 143, 190, 255), 1.25F))
+                using (Pen focusRing = new Pen(Color.FromArgb(210, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B), 1.4F))
                     e.Graphics.DrawPath(focusRing, focusPath);
             }
         }
@@ -1662,7 +1666,7 @@ namespace NetworkMonitorApp
             maximum = Math.Max(25, Math.Ceiling(maximum / 25.0) * 25.0);
             using (Pen gridPen = new Pen(Color.FromArgb(46, 57, 73)))
             using (Pen gatewayPen = new Pen(LiquidGlassTheme.Sapphire, 2F))
-            using (Pen internetPen = new Pen(LiquidGlassTheme.Warning, 2F))
+            using (Pen internetPen = new Pen(LiquidGlassTheme.ChartViolet, 2F))
             using (Pen ipv6Pen = new Pen(LiquidGlassTheme.Good, 2F))
             using (Brush pointGateway = new SolidBrush(gatewayPen.Color))
             using (Brush pointInternet = new SolidBrush(internetPen.Color))
@@ -1698,6 +1702,88 @@ namespace NetworkMonitorApp
                 if (previous.HasValue) graphics.DrawLine(pen, previous.Value, current);
                 graphics.FillEllipse(brush, x - 2.5F, y - 2.5F, 5F, 5F);
                 previous = current;
+            }
+        }
+    }
+
+    internal sealed class ConnectionRoutePanel : Control
+    {
+        private Sample sample;
+        private AppLanguage language;
+
+        internal ConnectionRoutePanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Font = new Font("Segoe UI", 8F);
+        }
+
+        internal void SetSample(Sample value, AppLanguage selectedLanguage)
+        {
+            sample = value;
+            language = selectedLanguage;
+            Invalidate();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            SoftSurfacePanel parent = Parent as SoftSurfacePanel;
+            if (parent != null) parent.PaintBackgroundForChild(e.Graphics, this);
+            else base.OnPaintBackground(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            bool ro = language == AppLanguage.Romanian;
+            TextRenderer.DrawText(e.Graphics, ro ? "TRASEUL CONEXIUNII" : "CONNECTION PATH", Font, new Rectangle(14, 5, ClientSize.Width - 28, 16), LiquidGlassTheme.MutedText,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            string[] names = ro ? new[] { "Acest PC", "Gateway", "Internet", "DNS" } : new[] { "This PC", "Gateway", "Internet", "DNS" };
+            string[] values =
+            {
+                sample == null ? "—" : Localization.Status(language, sample.WifiState),
+                sample == null || !sample.GatewayLatencyMs.HasValue ? "—" : sample.GatewayLatencyMs.Value.ToString("0.0", CultureInfo.CurrentCulture) + " ms",
+                sample == null || !sample.InternetLatencyMs.HasValue ? "—" : sample.InternetLatencyMs.Value.ToString("0.0", CultureInfo.CurrentCulture) + " ms",
+                sample == null || !sample.DnsLatencyMs.HasValue ? "—" : sample.DnsLatencyMs.Value.ToString("0.0", CultureInfo.CurrentCulture) + " ms"
+            };
+            Color[] nodeColors =
+            {
+                sample == null ? LiquidGlassTheme.MutedText : LiquidGlassTheme.Sapphire,
+                sample != null && sample.GatewayLatencyMs.HasValue ? LiquidGlassTheme.Good : LiquidGlassTheme.MutedText,
+                sample != null && sample.InternetLatencyMs.HasValue ? LiquidGlassTheme.Good : LiquidGlassTheme.MutedText,
+                sample != null && String.Equals(sample.DnsStatus, "Success", StringComparison.OrdinalIgnoreCase) ? LiquidGlassTheme.Good : LiquidGlassTheme.MutedText
+            };
+            int left = 72;
+            int right = Math.Max(left + 1, ClientSize.Width - 72);
+            int step = (right - left) / 3;
+            int nodeY = 45;
+            using (Pen route = new Pen(Color.FromArgb(115, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B), 2F))
+            using (Pen halo = new Pen(Color.FromArgb(34, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B), 8F))
+            using (Font nodeFont = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold))
+            {
+                e.Graphics.DrawLine(halo, left, nodeY, right, nodeY);
+                e.Graphics.DrawLine(route, left, nodeY, right, nodeY);
+                for (int i = 0; i < names.Length; i++)
+                {
+                    int x = left + step * i;
+                    Rectangle nameBounds = new Rectangle(x - 72, 20, 144, 18);
+                    Rectangle valueBounds = new Rectangle(x - 84, 55, 168, 18);
+                    using (Brush outer = new SolidBrush(Color.FromArgb(30, nodeColors[i].R, nodeColors[i].G, nodeColors[i].B)))
+                    using (Brush inner = new SolidBrush(nodeColors[i]))
+                    using (Pen rim = new Pen(LiquidGlassTheme.WindowRaised, 2F))
+                    {
+                        e.Graphics.FillEllipse(outer, x - 12, nodeY - 12, 24, 24);
+                        e.Graphics.FillEllipse(inner, x - 6, nodeY - 6, 12, 12);
+                        e.Graphics.DrawEllipse(rim, x - 7, nodeY - 7, 14, 14);
+                    }
+                    TextRenderer.DrawText(e.Graphics, names[i], nodeFont, nameBounds, LiquidGlassTheme.Text,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                    TextRenderer.DrawText(e.Graphics, values[i], Font, valueBounds, LiquidGlassTheme.SecondaryText,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                }
             }
         }
     }
@@ -1910,8 +1996,8 @@ namespace NetworkMonitorApp
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle bounds = new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
             using (GraphicsPath path = RoundedPath(bounds, CornerRadius))
-            using (LinearGradientBrush fill = new LinearGradientBrush(bounds, Color.FromArgb(255, 24, 31, 43), BackColor, 90F))
-            using (Pen edge = new Pen(input.Focused ? Color.FromArgb(190, 131, 181, 255) : LiquidGlassTheme.Stroke, input.Focused ? 1.5F : 1F))
+            using (LinearGradientBrush fill = new LinearGradientBrush(bounds, LiquidGlassTheme.GlassTop, BackColor, 90F))
+            using (Pen edge = new Pen(input.Focused ? Color.FromArgb(220, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B) : LiquidGlassTheme.Stroke, input.Focused ? 1.5F : 1F))
             using (Pen sheen = new Pen(Color.FromArgb(30, 255, 255, 255)))
             {
                 e.Graphics.FillPath(fill, path);
@@ -2258,10 +2344,10 @@ namespace NetworkMonitorApp
             if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
             e.Graphics.SmoothingMode = SmoothingMode.HighQuality;
             Rectangle bounds = ClientRectangle;
-            using (LinearGradientBrush baseLayer = new LinearGradientBrush(bounds, Color.FromArgb(8, 10, 14), Color.FromArgb(12, 17, 25), 25F))
+            using (LinearGradientBrush baseLayer = new LinearGradientBrush(bounds, Color.FromArgb(11, 16, 28), Color.FromArgb(14, 21, 36), 25F))
                 e.Graphics.FillRectangle(baseLayer, bounds);
-            PaintGlow(e.Graphics, new Rectangle((int)(bounds.Width * .48), -(int)(bounds.Height * .18), (int)(bounds.Width * .62), (int)(bounds.Height * .70)), Color.FromArgb(29, 34, 57, 91));
-            PaintGlow(e.Graphics, new Rectangle(-(int)(bounds.Width * .28), (int)(bounds.Height * .52), (int)(bounds.Width * .62), (int)(bounds.Height * .62)), Color.FromArgb(15, 30, 55, 76));
+            PaintGlow(e.Graphics, new Rectangle((int)(bounds.Width * .48), -(int)(bounds.Height * .18), (int)(bounds.Width * .62), (int)(bounds.Height * .70)), Color.FromArgb(42, 67, 91, 159));
+            PaintGlow(e.Graphics, new Rectangle(-(int)(bounds.Width * .28), (int)(bounds.Height * .52), (int)(bounds.Width * .62), (int)(bounds.Height * .62)), Color.FromArgb(28, 69, 93, 153));
         }
 
         private static void PaintGlow(Graphics graphics, Rectangle rect, Color center)
@@ -2315,22 +2401,32 @@ namespace NetworkMonitorApp
         {
             if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle bounds = new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
-            using (System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath())
+            Rectangle bounds = new Rectangle(2, 2, ClientSize.Width - 5, ClientSize.Height - 6);
+            Rectangle shadowBounds = new Rectangle(bounds.Left, bounds.Top + 3, bounds.Width, bounds.Height);
+            using (System.Drawing.Drawing2D.GraphicsPath shadowPath = CreateSurfacePath(shadowBounds, CornerRadius))
+            using (SolidBrush shadow = new SolidBrush(Color.FromArgb(46, 1, 5, 16)))
+            using (System.Drawing.Drawing2D.GraphicsPath path = CreateSurfacePath(bounds, CornerRadius))
             using (LinearGradientBrush fill = new LinearGradientBrush(bounds, LiquidGlassTheme.GlassTop, LiquidGlassTheme.GlassBottom, 90F))
             using (Pen pen = new Pen(BorderColor, 1F))
             using (Pen highlight = new Pen(LiquidGlassTheme.Highlight, 1F))
             {
-                int diameter = Math.Min(Math.Max(2, CornerRadius * 2), Math.Min(bounds.Width, bounds.Height));
-                path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
-                path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
-                path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
-                path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
-                path.CloseFigure();
+                graphics.FillPath(shadow, shadowPath);
                 graphics.FillPath(fill, path);
                 graphics.DrawPath(pen, path);
                 graphics.DrawLine(highlight, bounds.Left + CornerRadius, bounds.Top + 1, bounds.Right - CornerRadius, bounds.Top + 1);
             }
+        }
+
+        private static System.Drawing.Drawing2D.GraphicsPath CreateSurfacePath(Rectangle bounds, int radius)
+        {
+            System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath();
+            int diameter = Math.Min(Math.Max(2, radius * 2), Math.Min(bounds.Width, bounds.Height));
+            path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
+            path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
+            path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
+            path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
+            path.CloseFigure();
+            return path;
         }
     }
 
@@ -3004,6 +3100,7 @@ namespace NetworkMonitorApp
         private readonly Label uploadLabel;
         private readonly DataGridView grid;
         private readonly LatencyChartPanel latencyChart;
+        private readonly ConnectionRoutePanel routePanel;
         private readonly TextBox diagnosisBox;
         private readonly GlassComboBox languageSelector;
         private readonly Label headingLabel;
@@ -3084,8 +3181,26 @@ namespace NetworkMonitorApp
             Font = new Font("Segoe UI", 9F);
             BackColor = LiquidGlassTheme.Window;
 
-            Panel header = new Panel { Dock = DockStyle.Top, Height = 154, BackColor = Color.White, Padding = new Padding(26, 12, 24, 0) };
-            Controls.Add(header);
+            TableLayoutPanel appShell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = LiquidGlassTheme.Window, Margin = Padding.Empty, Padding = Padding.Empty };
+            appShell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 224F));
+            appShell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            appShell.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            Controls.Add(appShell);
+            Panel navigation = new Panel { Name = "AppNavigationSidebar", Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.WindowRaised, Margin = Padding.Empty };
+            appShell.Controls.Add(navigation, 0, 0);
+            Panel workspace = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window };
+            appShell.Controls.Add(workspace, 1, 0);
+
+            PictureBox brandIcon = new PictureBox { Location = new Point(18, 20), Size = new Size(42, 42), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Transparent };
+            try { brandIcon.Image = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath).ToBitmap(); } catch { }
+            navigation.Controls.Add(brandIcon);
+            Label brandName = new Label { Text = "Network & System\nMonitor", Location = new Point(68, 18), Size = new Size(140, 48), Font = new Font("Segoe UI Semibold", 10.5F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
+            navigation.Controls.Add(brandName);
+            Panel brandRule = new Panel { Name = "AppSidebarDivider", Location = new Point(16, 78), Size = new Size(192, 1), BackColor = LiquidGlassTheme.Stroke };
+            navigation.Controls.Add(brandRule);
+
+            Panel header = new Panel { Dock = DockStyle.Top, Height = 176, BackColor = LiquidGlassTheme.WindowRaised, Padding = new Padding(26, 12, 24, 0) };
+            workspace.Controls.Add(header);
 
             headingLabel = new Label { Text = Localization.Get(language, "Heading"), Font = new Font("Segoe UI Semibold", 18F, FontStyle.Bold), AutoSize = true, Location = new Point(26, 14), ForeColor = Color.FromArgb(28, 31, 36) };
             header.Controls.Add(headingLabel);
@@ -3101,7 +3216,7 @@ namespace NetworkMonitorApp
             header.Resize += delegate { languageSelector.Location = new Point(Math.Max(20, header.ClientSize.Width - languageSelector.Width - 26), 22); };
             languageSelector.Location = new Point(Math.Max(20, header.ClientSize.Width - languageSelector.Width - 26), 22);
 
-            FlowLayoutPanel tools = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 80, WrapContents = true, AutoScroll = true, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 4, 0, 4), BackColor = Color.White };
+            FlowLayoutPanel tools = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 104, WrapContents = true, AutoScroll = true, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 4, 0, 4), BackColor = LiquidGlassTheme.WindowRaised };
             header.Controls.Add(tools);
 
             routeTraceButton = CreateToolbarButton(Localization.Get(language, "RouteTraceButton"), 132);
@@ -3131,36 +3246,39 @@ namespace NetworkMonitorApp
             aiStatusLabel = new Label { AutoSize = false, Size = new Size(240, 30), TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI", 8.5F), ForeColor = Color.FromArgb(111, 118, 128), Margin = new Padding(6, 4, 0, 0), AutoEllipsis = true };
             tools.Controls.Add(aiStatusLabel);
 
-            Panel navigation = new Panel { Dock = DockStyle.Top, Height = 48, BackColor = Color.White, Padding = new Padding(20, 4, 20, 0) };
-            Controls.Add(navigation);
-            viewTitle = new Label { Text = Localization.Get(language, "ViewTitle"), AutoSize = true, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = Color.FromArgb(112, 118, 128), Location = new Point(26, 14) };
+            viewTitle = new Label { Text = language == AppLanguage.Romanian ? "PAGINI" : "WORKSPACE", AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = LiquidGlassTheme.MutedText, Location = new Point(20, 98) };
             navigation.Controls.Add(viewTitle);
             monitorViewButton = CreateNavigationButton(Localization.Get(language, "MonitorOverview"));
-            monitorViewButton.Location = new Point(128, 6);
+            monitorViewButton.Location = new Point(10, 126);
+            monitorViewButton.Size = new Size(204, 42);
             monitorViewButton.Click += delegate { ShowMonitorView(); };
             navigation.Controls.Add(monitorViewButton);
             reportViewButton = CreateNavigationButton(Localization.Get(language, "MonitorDiagnosis"));
-            reportViewButton.Location = new Point(238, 6);
+            reportViewButton.Location = new Point(10, 174);
+            reportViewButton.Size = new Size(204, 42);
             reportViewButton.Click += delegate { ShowReportView(); };
             navigation.Controls.Add(reportViewButton);
             speedTestViewButton = CreateNavigationButton(Localization.Get(language, "SpeedTab"));
-            speedTestViewButton.Location = new Point(348, 6);
+            speedTestViewButton.Location = new Point(10, 222);
+            speedTestViewButton.Size = new Size(204, 42);
             speedTestViewButton.Click += delegate { ShowSpeedTestView(); };
             navigation.Controls.Add(speedTestViewButton);
             memoryViewButton = CreateNavigationButton(Localization.Get(language, "MemoryTab"));
-            memoryViewButton.Location = new Point(458, 6);
+            memoryViewButton.Location = new Point(10, 270);
+            memoryViewButton.Size = new Size(204, 42);
             memoryViewButton.Click += delegate { ShowMemoryView(); };
             navigation.Controls.Add(memoryViewButton);
             cleanupViewButton = CreateNavigationButton(Localization.Get(language, "CleanupTab"));
-            cleanupViewButton.Location = new Point(568, 6);
+            cleanupViewButton.Location = new Point(10, 318);
+            cleanupViewButton.Size = new Size(204, 42);
             cleanupViewButton.Click += delegate { ShowCleanupView(); };
             navigation.Controls.Add(cleanupViewButton);
 
-            footerLabel = new Label { Text = Localization.Get(language, "Footer") + " · v" + AppVersion.Current, Dock = DockStyle.Bottom, Height = 28, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(26, 0, 0, 0), ForeColor = Color.FromArgb(112, 118, 128), BackColor = Color.White, Font = new Font("Segoe UI", 8F) };
-            Controls.Add(footerLabel);
+            footerLabel = new Label { Text = Localization.Get(language, "Footer") + " · v" + AppVersion.Current, Dock = DockStyle.Bottom, Height = 28, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(26, 0, 0, 0), ForeColor = LiquidGlassTheme.MutedText, BackColor = LiquidGlassTheme.WindowRaised, Font = new Font("Segoe UI", 8F) };
+            workspace.Controls.Add(footerLabel);
 
-            viewHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(246, 247, 249) };
-            Controls.Add(viewHost);
+            viewHost = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window };
+            workspace.Controls.Add(viewHost);
             viewHost.BringToFront();
 
             monitorPage = new LiquidBackdropPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = LiquidGlassTheme.Window };
@@ -3178,12 +3296,12 @@ namespace NetworkMonitorApp
             viewHost.Controls.Add(memoryPage);
             viewHost.Controls.Add(cleanupPage);
 
-            monitorStack = new Panel { Location = new Point(24, 18), Height = 830, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.Transparent };
+            monitorStack = new Panel { Location = new Point(24, 18), Height = 850, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.Transparent };
             monitorPage.Controls.Add(monitorStack);
             monitorPage.Resize += delegate { monitorStack.Width = Math.Max(500, monitorPage.ClientSize.Width - 48 - (monitorPage.VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0)); };
             monitorStack.Width = ClientSize.Width - 60;
 
-            SoftSurfacePanel hero = new SoftSurfacePanel { Location = new Point(0, 0), Size = new Size(monitorStack.Width, 144), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(24) };
+            SoftSurfacePanel hero = new SoftSurfacePanel { Location = new Point(0, 0), Size = new Size(monitorStack.Width, 128), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(24) };
             monitorStack.Controls.Add(hero);
             heroEyebrow = new Label { Text = Localization.Get(language, "ConnectionStatus"), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = Color.FromArgb(104, 112, 124), Location = new Point(24, 19) };
             hero.Controls.Add(heroEyebrow);
@@ -3195,14 +3313,14 @@ namespace NetworkMonitorApp
             startStopButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             startStopButton.Click += StartStopClicked;
             hero.Controls.Add(startStopButton);
-            hero.Resize += delegate { startStopButton.Location = new Point(Math.Max(24, hero.ClientSize.Width - startStopButton.Width - 24), 53); overviewSummary.Width = Math.Max(300, hero.ClientSize.Width - startStopButton.Width - 78); };
-            startStopButton.Location = new Point(Math.Max(24, hero.ClientSize.Width - startStopButton.Width - 24), 53);
+            hero.Resize += delegate { startStopButton.Location = new Point(Math.Max(24, hero.ClientSize.Width - startStopButton.Width - 24), 43); overviewSummary.Width = Math.Max(300, hero.ClientSize.Width - startStopButton.Width - 78); };
+            startStopButton.Location = new Point(Math.Max(24, hero.ClientSize.Width - startStopButton.Width - 24), 43);
 
-            SoftSurfacePanel metricSurface = new SoftSurfacePanel { Location = new Point(0, 158), Size = new Size(monitorStack.Width, 164), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(18) };
+            SoftSurfacePanel metricSurface = new SoftSurfacePanel { Location = new Point(0, 140), Size = new Size(monitorStack.Width, 140), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(18) };
             monitorStack.Controls.Add(metricSurface);
             metricHeading = new Label { Text = Localization.Get(language, "MetricHeading"), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = Color.FromArgb(104, 112, 124), Location = new Point(20, 13) };
             metricSurface.Controls.Add(metricHeading);
-            metricsLayout = new TableLayoutPanel { Location = new Point(14, 36), Size = new Size(metricSurface.Width - 28, 114), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, ColumnCount = 4, RowCount = 2, BackColor = Color.Transparent, Padding = new Padding(0) };
+            metricsLayout = new TableLayoutPanel { Location = new Point(14, 36), Size = new Size(metricSurface.Width - 28, 86), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, ColumnCount = 4, RowCount = 2, BackColor = Color.Transparent, Padding = new Padding(0) };
             metricsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
             metricsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
             metricsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
@@ -3210,7 +3328,7 @@ namespace NetworkMonitorApp
             metricsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
             metricsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
             metricSurface.Controls.Add(metricsLayout);
-            metricSurface.Resize += delegate { metricsLayout.Width = Math.Max(400, metricSurface.ClientSize.Width - 28); };
+            metricSurface.Resize += delegate { metricsLayout.Width = Math.Max(400, metricSurface.ClientSize.Width - 28); metricsLayout.Height = Math.Max(76, metricSurface.ClientSize.Height - 52); };
 
             wifiTitle = AddMetricCell(metricsLayout, 0, 0, language == AppLanguage.Romanian ? "Wi-Fi" : "Wi-Fi", out wifiLabel);
             signalTitle = AddMetricCell(metricsLayout, 1, 0, Localization.Get(language, "MetricSignal"), out signalLabel);
@@ -3222,13 +3340,18 @@ namespace NetworkMonitorApp
             metricNote = new Label { Text = Localization.Get(language, "MetricProbeNote"), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(111, 118, 128), Font = new Font("Segoe UI", 8F), Padding = new Padding(12, 0, 2, 0) };
             metricsLayout.Controls.Add(metricNote, 3, 1);
 
-            SoftSurfacePanel chartSurface = new SoftSurfacePanel { Location = new Point(0, 326), Size = new Size(monitorStack.Width, 258), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12) };
+            SoftSurfacePanel routeSurface = new SoftSurfacePanel { Location = new Point(0, 292), Size = new Size(monitorStack.Width, 88), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12, 8, 12, 8), CornerRadius = 18 };
+            monitorStack.Controls.Add(routeSurface);
+            routePanel = new ConnectionRoutePanel { Dock = DockStyle.Fill };
+            routeSurface.Controls.Add(routePanel);
+
+            SoftSurfacePanel chartSurface = new SoftSurfacePanel { Location = new Point(0, 392), Size = new Size(monitorStack.Width, 240), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12) };
             monitorStack.Controls.Add(chartSurface);
-            latencyChart = new LatencyChartPanel { Location = new Point(10, 10), Size = new Size(chartSurface.Width - 20, 238), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Language = language, BackColor = Color.White };
+            latencyChart = new LatencyChartPanel { Location = new Point(10, 10), Size = new Size(chartSurface.Width - 20, 220), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Language = language, BackColor = LiquidGlassTheme.WindowRaised };
             chartSurface.Controls.Add(latencyChart);
             chartSurface.Resize += delegate { latencyChart.Width = Math.Max(300, chartSurface.ClientSize.Width - 20); latencyChart.Height = Math.Max(160, chartSurface.ClientSize.Height - 20); };
 
-            SoftSurfacePanel activitySurface = new SoftSurfacePanel { Location = new Point(0, 598), Size = new Size(monitorStack.Width, 218), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(16) };
+            SoftSurfacePanel activitySurface = new SoftSurfacePanel { Location = new Point(0, 644), Size = new Size(monitorStack.Width, 196), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(16) };
             monitorStack.Controls.Add(activitySurface);
             activityTitle = new Label { Text = Localization.Get(language, "ActivityTitle"), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = Color.FromArgb(104, 112, 124), Location = new Point(18, 12) };
             activitySurface.Controls.Add(activityTitle);
@@ -3398,6 +3521,7 @@ namespace NetworkMonitorApp
 
             Text = Localization.Get(language, "AppTitle") + " · v" + AppVersion.Current;
             headingLabel.Text = Localization.Get(language, "Heading");
+            routePanel.SetSample(latest, language);
             headerSubtitle.Text = Localization.Get(language, "HeaderSubtitle");
             startStopButton.Text = Localization.Get(language, monitoring ? (awaitingInitialSample ? "StartingMonitoring" : "Stop") : (copy.Count > 0 ? "Restart" : "Start"));
             startStopButton.Enabled = !awaitingInitialSample && !updateInstallStarted && !reportPreparing;
@@ -3433,7 +3557,7 @@ namespace NetworkMonitorApp
             SetMetricTitle(dnsTitle, language == AppLanguage.Romanian ? "DNS" : "DNS");
             SetMetricTitle(downloadTitle, Localization.Get(language, "MetricDownload"));
             SetMetricTitle(uploadTitle, Localization.Get(language, "MetricUpload"));
-            viewTitle.Text = Localization.Get(language, "ViewTitle");
+            viewTitle.Text = language == AppLanguage.Romanian ? "PAGINI" : "WORKSPACE";
             monitorViewButton.Text = Localization.Get(language, "MonitorOverview");
             reportViewButton.Text = Localization.Get(language, "MonitorDiagnosis");
             speedTestViewButton.Text = Localization.Get(language, "SpeedTab");
@@ -3594,6 +3718,7 @@ namespace NetworkMonitorApp
             dnsLabel.Text = noValue;
             downloadLabel.Text = noValue;
             uploadLabel.Text = noValue;
+            routePanel.SetSample(null, language);
         }
 
         private void UpdateMetricValues(Sample sample)
@@ -3605,6 +3730,7 @@ namespace NetworkMonitorApp
             dnsLabel.Text = Localization.Status(language, sample.DnsStatus);
             downloadLabel.Text = sample.DownloadMbps.HasValue ? Format(sample.DownloadMbps) + " Mbps" : Localization.Get(language, "NoValue");
             uploadLabel.Text = sample.UploadMbps.HasValue ? Format(sample.UploadMbps) + " Mbps" : Localization.Get(language, "NoValue");
+            routePanel.SetSample(sample, language);
             gatewayLabel.ForeColor = sample.GatewayLatencyMs.HasValue ? LiquidGlassTheme.Text : LiquidGlassTheme.MutedText;
             internetLabel.ForeColor = NetworkProbe.CountExternalSuccesses(sample) > 0 || sample.HttpsStatus == "Success" ? LiquidGlassTheme.Good : LiquidGlassTheme.Danger;
             dnsLabel.ForeColor = sample.DnsStatus == "AllFailed" ? LiquidGlassTheme.Danger : LiquidGlassTheme.Text;
@@ -3687,8 +3813,8 @@ namespace NetworkMonitorApp
 
         private static void StyleNavigationButton(GlassButton button, bool active)
         {
-            button.BackColor = active ? Color.FromArgb(255, 31, 48, 68) : Color.FromArgb(255, 17, 22, 31);
-            button.ForeColor = active ? LiquidGlassTheme.Sapphire : LiquidGlassTheme.SecondaryText;
+            button.BackColor = active ? LiquidGlassTheme.NavigationActive : LiquidGlassTheme.WindowRaised;
+            button.ForeColor = active ? Color.White : LiquidGlassTheme.SecondaryText;
         }
 
         private void StartStopClicked(object sender, EventArgs e)
@@ -4601,6 +4727,56 @@ namespace NetworkMonitorApp
             }
             catch { }
             results.Add((cleanupBulkSelection ? "PASS" : "FAIL") + " | cleanup select/deselect all | " + (cleanupBulkSelection ? "master control updates every cleanup category in both directions" : "bulk category selection did not complete"));
+            bool versionAndBranding = AppVersion.Current == "2.0.0" &&
+                typeof(MainForm).Assembly.GetName().Version.Major == 2 &&
+                Localization.Get(AppLanguage.English, "AppTitle") == "Network & System Monitor" &&
+                Localization.Get(AppLanguage.Romanian, "AppTitle") == "Network & System Monitor";
+            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2 product identity | " + (versionAndBranding ? "application version and localized product title match the 2.0 release" : "version or product title mismatch"));
+            bool productIconValid = false;
+            string productIconDetails = "icon not checked";
+            try
+            {
+                string iconPath = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "assets", "NetworkMonitor.ico"));
+                using (BinaryReader iconReader = new BinaryReader(File.OpenRead(iconPath)))
+                {
+                    ushort reserved = iconReader.ReadUInt16();
+                    ushort type = iconReader.ReadUInt16();
+                    ushort count = iconReader.ReadUInt16();
+                    HashSet<int> sizes = new HashSet<int>();
+                    bool entriesValid = reserved == 0 && type == 1 && count == 7;
+                    for (int i = 0; i < count; i++)
+                    {
+                        int width = iconReader.ReadByte();
+                        int height = iconReader.ReadByte();
+                        iconReader.ReadBytes(2);
+                        ushort planes = iconReader.ReadUInt16();
+                        ushort bitsPerPixel = iconReader.ReadUInt16();
+                        uint byteCount = iconReader.ReadUInt32();
+                        uint offset = iconReader.ReadUInt32();
+                        int size = width == 0 ? 256 : width;
+                        sizes.Add(size);
+                        entriesValid = entriesValid && height == width && planes == 1 && bitsPerPixel == 32 && byteCount > 0 && offset >= 6 + (16 * count) && offset + byteCount <= iconReader.BaseStream.Length;
+                    }
+                    int[] requiredIconSizes = new int[] { 16, 24, 32, 48, 64, 128, 256 };
+                    productIconValid = entriesValid && requiredIconSizes.All(delegate(int size) { return sizes.Contains(size); });
+                    productIconDetails = "reserved=" + reserved + ", type=" + type + ", frames=" + count + ", sizes=" + String.Join(",", sizes.OrderBy(delegate(int size) { return size; }).Select(delegate(int size) { return size.ToString(CultureInfo.InvariantCulture); }).ToArray());
+                }
+            }
+            catch (Exception ex) { productIconDetails = ex.GetType().Name + ": " + ex.Message; }
+            results.Add((productIconValid ? "PASS" : "FAIL") + " | multi-resolution product icon | " + (productIconValid ? "ICO directory contains valid 32-bit frames for 16–256 px" : productIconDetails));
+            DateTime cleanupCutoff = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+            bool automaticCleanupPolicy =
+                AutomaticCleanupPolicy.IsCategoryEligible("user-temp", true) &&
+                AutomaticCleanupPolicy.IsCategoryEligible("user-temp", false) &&
+                !AutomaticCleanupPolicy.IsCategoryEligible("browser-cache", true) &&
+                AutomaticCleanupPolicy.IsCategoryEligible("browser-cache", false) &&
+                !AutomaticCleanupPolicy.IsCategoryEligible("browser-cookies", false) &&
+                !AutomaticCleanupPolicy.IsCategoryEligible("browser-history", false) &&
+                !AutomaticCleanupPolicy.IsCategoryEligible("unknown", false) &&
+                AutomaticCleanupPolicy.IsOldEnough(cleanupCutoff.AddTicks(-1), cleanupCutoff) &&
+                !AutomaticCleanupPolicy.IsOldEnough(cleanupCutoff, cleanupCutoff) &&
+                !AutomaticCleanupPolicy.IsOldEnough(cleanupCutoff.AddTicks(1), cleanupCutoff);
+            results.Add((automaticCleanupPolicy ? "PASS" : "FAIL") + " | automatic exit cleanup safety policy | " + (automaticCleanupPolicy ? "only approved temp/cache categories qualify, browser cache waits for browsers to close, and age cutoff is strict" : "automatic cleanup eligibility or age boundary mismatch"));
             DateTime memoryNow = new DateTime(2026, 1, 1, 0, 1, 0, DateTimeKind.Local);
             bool memoryPolicy = !MemoryOptimizerPolicy.ShouldOptimize(false, 5, 15, memoryNow.AddSeconds(-40), memoryNow, null, 5, false) &&
                 !MemoryOptimizerPolicy.ShouldOptimize(true, 15, 15, memoryNow.AddSeconds(-40), memoryNow, null, 5, false) &&

@@ -1,5 +1,8 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$iconBuilder = Join-Path $root 'tools\build-icon.ps1'
+if (-not (Test-Path -LiteralPath $iconBuilder)) { throw 'The reproducible application icon builder is missing.' }
+& $iconBuilder
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
 if (-not (Test-Path $csc)) { throw 'The .NET Framework C# compiler was not found.' }

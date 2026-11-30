@@ -13,7 +13,7 @@ namespace NetworkMonitorApp
             switch (key)
             {
                 case "AppTitle": return "Network & System Monitor";
-                case "Heading": return ro ? "Monitorizare conexiune Wi-Fi si Internet" : "Wi-Fi and Internet connection monitor";
+                case "Heading": return ro ? "Prezentare conexiune" : "Connection overview";
                 case "Language": return ro ? "Limba:" : "Language:";
                 case "English": return "English";
                 case "Romanian": return ro ? "Română" : "Romanian";

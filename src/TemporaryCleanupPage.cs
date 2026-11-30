@@ -42,6 +42,20 @@ namespace NetworkMonitorApp
         internal GlassButton PreviewButton;
     }
 
+    internal static class AutomaticCleanupPolicy
+    {
+        internal static bool IsCategoryEligible(string categoryId, bool supportedBrowserRunning)
+        {
+            if (String.Equals(categoryId, "user-temp", StringComparison.Ordinal)) return true;
+            return String.Equals(categoryId, "browser-cache", StringComparison.Ordinal) && !supportedBrowserRunning;
+        }
+
+        internal static bool IsOldEnough(DateTime lastWriteUtc, DateTime cutoffUtc)
+        {
+            return lastWriteUtc < cutoffUtc;
+        }
+    }
+
     internal sealed class TemporaryCleanupPage : Panel
     {
         private const int MaximumFilesPerCategory = 50000;
@@ -563,7 +577,7 @@ namespace NetworkMonitorApp
             int deleted = 0;
             foreach (CleanupCategory category in categories.Where(delegate(CleanupCategory item) { return item.Id == "user-temp" || item.Id == "browser-cache"; }))
             {
-                if (category.Id == "browser-cache" && runningBrowsers.Length > 0)
+                if (!AutomaticCleanupPolicy.IsCategoryEligible(category.Id, runningBrowsers.Length > 0))
                 {
                     skippedBrowserFiles++;
                     continue;
@@ -581,7 +595,7 @@ namespace NetworkMonitorApp
                     {
                         if (!File.Exists(file.Path) || !IsWithinRoot(file.Path, file.Root) || !IsSafeNonReparsePath(file.Path, file.Root)) continue;
                         FileAttributes attributes = File.GetAttributes(file.Path);
-                        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || File.GetLastWriteTimeUtc(file.Path) >= file.CutoffUtc) continue;
+                        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || !AutomaticCleanupPolicy.IsOldEnough(File.GetLastWriteTimeUtc(file.Path), file.CutoffUtc)) continue;
                         File.Delete(file.Path);
                         deleted++;
                     }

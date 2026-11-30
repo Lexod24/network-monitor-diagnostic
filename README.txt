@@ -12,6 +12,8 @@ Start: Double-click NetworkMonitor.exe. No installation or administrator rights 
 
 The app checks for a newer version at startup and every 30 minutes while open. It will notify you, ask before downloading, show the download and verification status, verify the package SHA-256, and restart to install. During an active monitoring session, it waits until the session ends before offering installation. Update checks send no diagnostics, CSV, Wi-Fi name, IP addresses, credentials, or usage data.
 
+Version 2.0.0 refreshes the app shell and visual system with a premium rounded glass treatment, focused glow, and a persistent navigation rail. The Windows icon represents system monitoring across network, hardware, and cleanup. All existing monitoring, diagnosis, speed and latency tests, memory, cleanup, AI, logging, and update actions remain available. The application remains portable.
+
 1. Click Start monitoring while the connection problem is happening.
 2. Leave the app running for the duration of the problem.
 3. Click Stop and analyze to view the local report. Probe measurements are saved in a rotating CSV under:

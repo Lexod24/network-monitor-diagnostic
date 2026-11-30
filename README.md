@@ -16,6 +16,8 @@ If this app helps you, please star this repository. Questions, bugs or suggestio
 
 The app checks the public GitHub update manifest at startup and every 30 minutes while open. If a newer version is available, it tells you, asks before downloading, shows a visible download/verification status, verifies the package SHA-256, and restarts to install it. During an active monitoring session, it waits until the session ends before offering installation. Update checks send no diagnostics, CSV, Wi-Fi name, IP addresses, credentials, or usage data.
 
+Version 2.0.0 refreshes the app shell and visual system with a premium rounded glass treatment, focused glow, and a persistent navigation rail. The Windows icon now represents system monitoring across network, hardware, and cleanup. All existing monitoring, diagnosis, speed and latency tests, memory, cleanup, AI, logging, and update actions remain available. The application remains portable.
+
 ## Use the app
 
 1. Select **Start monitoring** while the connection is behaving poorly.
@@ -64,7 +66,7 @@ The optional **Latency under load** action uses Cloudflare's documented Speedtes
 
 ## Build and test
 
-Run `build.ps1` on Windows to create `dist\NetworkMonitor.exe`, the portable ZIP, and the SHA-256 update manifest. Bump `AppVersion.Current` and the assembly version in `src\AppVersion.cs` when publishing a new version, then commit the generated ZIP and `update.json` together. Run `tests\run-self-tests.ps1` for deterministic IPv4/IPv6 aggregation, endpoint/outage classification, Wi-Fi telemetry parsing and anonymization, Windows event-category filtering, bounded Cloudflare test requests and privacy, Ethernet/Wi-Fi relevance, proxy/captive-portal heuristics, relative latency spikes, passive load comparison, route-trace bounds, charts, OAuth validation, update manifest/hash validation, localization, and AI privacy tests. On a Windows PC with WebView2 Runtime, `tests\run-webview2-smoke.ps1` additionally checks runtime initialization, successful local navigation, loopback error detection, and Back; it sends no speed-test traffic to external providers. The GitHub Actions workflow builds the app and runs the deterministic suite on Windows. Automated tests cannot substitute for testing every adapter, VPN, Windows locale, router, or network.
+Run `build.ps1` on Windows to create `dist\NetworkMonitor.exe`, the portable ZIP, and the SHA-256 update manifest. Bump `AppVersion.Current` and the assembly version in `src\AppVersion.cs` when publishing a new version, then commit the generated ZIP and `update.json` together. Run `tests\run-self-tests.ps1` for deterministic regression coverage including v2 product identity, multi-size icon structure, automatic cleanup safety, memory optimization, cleanup selection, IPv4/IPv6 aggregation, endpoint/outage classification, Wi-Fi telemetry and privacy, Windows event filtering, bounded Cloudflare traffic, passive load comparison, update integrity, localization, and AI privacy. On a Windows PC with WebView2 Runtime, `tests\run-webview2-smoke.ps1` checks runtime initialization, navigation, loopback error detection, and Back; it sends no speed-test traffic to external providers. The GitHub Actions workflow builds the app and runs the deterministic suite on Windows. Automated tests cannot substitute for testing every adapter, VPN, Windows locale, router, or network.
 
 ## License
 
