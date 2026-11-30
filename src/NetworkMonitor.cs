@@ -2369,6 +2369,9 @@ namespace NetworkMonitorApp
     internal sealed class SoftSurfacePanel : Panel
     {
         public Color BorderColor = LiquidGlassTheme.Stroke;
+        public Color? FillTopColor;
+        public Color? FillBottomColor;
+        public Color? HighlightColor;
         public int CornerRadius = 22;
 
         public SoftSurfacePanel()
@@ -2406,9 +2409,9 @@ namespace NetworkMonitorApp
             using (System.Drawing.Drawing2D.GraphicsPath shadowPath = CreateSurfacePath(shadowBounds, CornerRadius))
             using (SolidBrush shadow = new SolidBrush(Color.FromArgb(46, 1, 5, 16)))
             using (System.Drawing.Drawing2D.GraphicsPath path = CreateSurfacePath(bounds, CornerRadius))
-            using (LinearGradientBrush fill = new LinearGradientBrush(bounds, LiquidGlassTheme.GlassTop, LiquidGlassTheme.GlassBottom, 90F))
+            using (LinearGradientBrush fill = new LinearGradientBrush(bounds, FillTopColor ?? LiquidGlassTheme.GlassTop, FillBottomColor ?? LiquidGlassTheme.GlassBottom, 90F))
             using (Pen pen = new Pen(BorderColor, 1F))
-            using (Pen highlight = new Pen(LiquidGlassTheme.Highlight, 1F))
+            using (Pen highlight = new Pen(HighlightColor ?? LiquidGlassTheme.Highlight, 1F))
             {
                 graphics.FillPath(shadow, shadowPath);
                 graphics.FillPath(fill, path);
@@ -4660,20 +4663,25 @@ namespace NetworkMonitorApp
             {
                 dialog.Text = ro ? "Setări aplicație" : "Application settings";
                 dialog.StartPosition = FormStartPosition.CenterParent;
-                dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dialog.FormBorderStyle = FormBorderStyle.None;
                 dialog.MaximizeBox = false;
                 dialog.MinimizeBox = false;
                 dialog.ShowInTaskbar = false;
-                dialog.ClientSize = new Size(470, 196);
+                dialog.ClientSize = new Size(480, 236);
                 dialog.Font = new Font("Segoe UI", 9F);
-                dialog.BackColor = LiquidGlassTheme.Window;
+                dialog.BackColor = Color.FromArgb(12, 16, 20);
+                Panel titleBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Color.FromArgb(23, 30, 34) };
+                Label title = new Label { Text = dialog.Text, Location = new Point(20, 0), Size = new Size(390, 44), ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft };
+                title.MouseDown += delegate(object titleSender, MouseEventArgs dragEvent) { if (dragEvent.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(dialog); };
+                GlassButton close = new GlassButton { Text = "×", Size = new Size(36, 32), Location = new Point(436, 6), BackColor = Color.FromArgb(35, 44, 48), ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 14F), DialogResult = DialogResult.Cancel };
+                titleBar.Controls.Add(title); titleBar.Controls.Add(close); dialog.Controls.Add(titleBar);
                 CheckBox startup = new CheckBox
                 {
                     Text = ro ? "Pornește Network & System Monitor odată cu Windows" : "Start Network & System Monitor with Windows",
                     Checked = IsRunAtWindowsStartupEnabled(),
                     AutoSize = false,
-                    Location = new Point(20, 24),
-                    Size = new Size(430, 34),
+                    Location = new Point(22, 58),
+                    Size = new Size(436, 34),
                     ForeColor = LiquidGlassTheme.Text,
                     BackColor = Color.Transparent
                 };
@@ -4683,14 +4691,14 @@ namespace NetworkMonitorApp
                     Text = ro
                         ? "La închidere se curăță automat fișierele temporare ale utilizatorului mai vechi de 24 de ore și cache-ul browserelor mai vechi de 7 zile. Cache-ul browserelor este omis dacă un browser este deschis."
                         : "On exit, user temporary files older than 24 hours and browser cache older than 7 days are cleaned automatically. Browser cache is skipped while a browser is open.",
-                    Location = new Point(22, 66),
-                    Size = new Size(426, 68),
+                    Location = new Point(24, 101),
+                    Size = new Size(432, 66),
                     ForeColor = LiquidGlassTheme.SecondaryText,
                     BackColor = Color.Transparent
                 };
                 dialog.Controls.Add(cleanupInfo);
-                GlassButton save = new GlassButton { Text = ro ? "Salvează" : "Save", Size = new Size(112, 36), Location = new Point(216, 148), BackColor = LiquidGlassTheme.Sapphire, ForeColor = Color.FromArgb(9, 15, 24), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), DialogResult = DialogResult.OK };
-                GlassButton cancel = new GlassButton { Text = ro ? "Anulează" : "Cancel", Size = new Size(112, 36), Location = new Point(336, 148), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 9F), DialogResult = DialogResult.Cancel };
+                GlassButton save = new GlassButton { Text = ro ? "Salvează" : "Save", Size = new Size(112, 36), Location = new Point(224, 184), BackColor = LiquidGlassTheme.Sapphire, ForeColor = Color.FromArgb(9, 15, 24), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), DialogResult = DialogResult.OK };
+                GlassButton cancel = new GlassButton { Text = ro ? "Anulează" : "Cancel", Size = new Size(112, 36), Location = new Point(344, 184), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 9F), DialogResult = DialogResult.Cancel };
                 dialog.Controls.Add(save);
                 dialog.Controls.Add(cancel);
                 dialog.AcceptButton = save;
@@ -4765,11 +4773,11 @@ namespace NetworkMonitorApp
             }
             catch { }
             results.Add((cleanupBulkSelection ? "PASS" : "FAIL") + " | cleanup select/deselect all | " + (cleanupBulkSelection ? "master control updates every cleanup category in both directions" : "bulk category selection did not complete"));
-            bool versionAndBranding = AppVersion.Current == "2.1.0" &&
+            bool versionAndBranding = AppVersion.Current == "2.2.0" &&
                 typeof(MainForm).Assembly.GetName().Version.Major == 2 &&
                 Localization.Get(AppLanguage.English, "AppTitle") == "Network & System Monitor" &&
                 Localization.Get(AppLanguage.Romanian, "AppTitle") == "Network & System Monitor";
-            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.1 product identity | " + (versionAndBranding ? "application version and localized product title match the hardware module release" : "version or product title mismatch"));
+            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.2 product identity | " + (versionAndBranding ? "application version and localized product title match the hardware module release" : "version or product title mismatch"));
             bool hardwareAlertRules =
                 HardwareAlertPolicy.TemperatureSeverity(null, 90, 100) == 0 &&
                 HardwareAlertPolicy.TemperatureSeverity(Double.NaN, 90, 100) == 0 &&
@@ -4787,6 +4795,15 @@ namespace NetworkMonitorApp
                 HardwareAlertPolicy.ShouldNotify(1, 2, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(2), TimeSpan.FromMinutes(30)) &&
                 !HardwareAlertPolicy.ShouldNotify(2, 1, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(40), TimeSpan.FromMinutes(30));
             results.Add((hardwareAlertRules ? "PASS" : "FAIL") + " | hardware telemetry alert policy | " + (hardwareAlertRules ? "unknown temperatures never alert, CPU/disk severity boundaries and notification cooldown behave as specified" : "hardware alert policy boundary mismatch"));
+            bool hardwareSensorMapping = HardwareSensorPolicy.ComponentForSensor("Cpu", "Temperature", 61.5) == "CPU" &&
+                HardwareSensorPolicy.ComponentForSensor("GpuAmd", "Temperature", 54.0) == "GPU" &&
+                HardwareSensorPolicy.ComponentForSensor("GpuNvidia", "Temperature", 54.0) == "GPU" &&
+                HardwareSensorPolicy.ComponentForSensor("GpuIntel", "Temperature", 54.0) == "GPU" &&
+                HardwareSensorPolicy.ComponentForSensor("Cpu", "Fan", 1200) == null &&
+                HardwareSensorPolicy.ComponentForSensor("Memory", "Temperature", 40) == null &&
+                HardwareSensorPolicy.ComponentForSensor("GpuAmd", "Temperature", Double.NaN) == null &&
+                HardwareSensorPolicy.ComponentForSensor("Cpu", "Temperature", 151) == null;
+            results.Add((hardwareSensorMapping ? "PASS" : "FAIL") + " | hardware temperature sensor mapping | " + (hardwareSensorMapping ? "CPU and AMD/NVIDIA/Intel GPU temperature sensors are selected; invalid and unrelated sensors are ignored" : "sensor type mapping or temperature bounds are incorrect"));
             bool systemPageLocalization = Localization.Get(AppLanguage.English, "SystemTab") == "System" && Localization.Get(AppLanguage.Romanian, "SystemTab") == "Sistem";
             results.Add((systemPageLocalization ? "PASS" : "FAIL") + " | system module navigation localization | " + (systemPageLocalization ? "system page has English and Romanian navigation labels" : "system page navigation translation missing"));
             bool overviewMetricValuesVisible = false;
@@ -4815,7 +4832,7 @@ namespace NetworkMonitorApp
             results.Add((overviewMetricValuesVisible ? "PASS" : "FAIL") + " | overview metric card value layout | " + (overviewMetricValuesVisible ? "both dashboard rows reserve enough height for the displayed values" : "metric values are clipped by their card rows"));
             bool helperImageSizePolicy = MemoryAdminHelperClient.IsValidHelperImageLength(11776) &&
                 MemoryAdminHelperClient.IsValidHelperImageLength(4096) && !MemoryAdminHelperClient.IsValidHelperImageLength(4095) &&
-                MemoryAdminHelperClient.IsValidHelperImageLength(2L * 1024 * 1024) && !MemoryAdminHelperClient.IsValidHelperImageLength(2L * 1024 * 1024 + 1);
+                MemoryAdminHelperClient.IsValidHelperImageLength(8L * 1024 * 1024) && !MemoryAdminHelperClient.IsValidHelperImageLength(8L * 1024 * 1024 + 1);
             results.Add((helperImageSizePolicy ? "PASS" : "FAIL") + " | elevated helper image validation | " + (helperImageSizePolicy ? "accepts the compiled helper size and rejects out-of-range images" : "helper image size policy mismatch"));
             bool productIconValid = false;
             string productIconDetails = "icon not checked";
@@ -5637,6 +5654,7 @@ namespace NetworkMonitorApp
         }
     }
 }
+
 
 
 

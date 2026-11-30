@@ -94,7 +94,7 @@ namespace NetworkMonitorApp
             lock (gate)
             {
                 if (!IsConnected) return null;
-                pipe.ReadTimeout = 5000;
+                pipe.ReadTimeout = 30000;
                 try
                 {
                     writer.WriteLine("SENSORS");
@@ -112,7 +112,7 @@ namespace NetworkMonitorApp
             }
         }
 
-        internal static bool IsValidHelperImageLength(long length) { return length >= 4096 && length <= 2L * 1024L * 1024L; }
+        internal static bool IsValidHelperImageLength(long length) { return length >= 4096 && length <= 8L * 1024L * 1024L; }
 
         private static string EnsureHelper()
         {
@@ -131,7 +131,7 @@ namespace NetworkMonitorApp
                     int read;
                     while ((read = resource.Read(chunk, 0, chunk.Length)) > 0)
                     {
-                        if (buffer.Length + read > 2 * 1024 * 1024) throw new InvalidDataException("The embedded memory helper is too large.");
+                        if (buffer.Length + read > 8 * 1024 * 1024) throw new InvalidDataException("The embedded memory helper is too large.");
                         buffer.Write(chunk, 0, read);
                     }
                     helperBytes = buffer.ToArray();

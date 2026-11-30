@@ -20,3 +20,12 @@ vendor/CloudflareSpeedtest-1.14.1.js and embedded into the application. Its MIT
 license is included at vendor/CloudflareSpeedtest-LICENSE.txt and in the
 portable ZIP. The app uses the public HTTPS measurement endpoints documented
 by Cloudflare and disables the SDK's separate results-summary upload endpoint.
+
+LibreHardwareMonitorLib 0.9.6 is distributed under the Mozilla Public License 2.0. Its source is available at https://github.com/LibreHardwareMonitor/LibreHardwareMonitor. The MPL license text is included in vendor/LibreHardwareMonitor/0.9.6/MPL-2.0.txt.
+
+Bundled LibreHardwareMonitor runtime components:
+- DiskInfoToolkit 1.1.2, RAMSPDToolkit-NDD 1.4.2 and BlackSharp.Core 1.0.7: Mozilla Public License 2.0.
+- HidSharp 2.6.4: Apache License 2.0; license text is included in vendor/LibreHardwareMonitor/0.9.6/Apache-2.0.txt and the package copyright notice in HidSharp-LICENSE.txt.
+- System.Memory 4.6.3, System.Buffers 4.6.1, System.Numerics.Vectors 4.6.1 and System.Runtime.CompilerServices.Unsafe 6.1.2: MIT License, Copyright (c) Microsoft Corporation. The MIT license terms apply to these packages.
+- The full MPL and Apache license texts are included in vendor/LibreHardwareMonitor/0.9.6.
+- The MIT license terms are included in vendor/LibreHardwareMonitor/0.9.6/MIT.txt.
