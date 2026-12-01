@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 
@@ -67,6 +68,10 @@ namespace NetworkMonitorApp
 
     internal sealed class PresentMonCapture : IDisposable
     {
+        private const ushort Amd64Machine = 0x8664;
+        private const ushort Amd64ProcessorArchitecture = 9;
+        private const uint UserModeEnabled = 1;
+        private static readonly Lazy<bool> CanRunCaptureHelper = new Lazy<bool>(DetectCaptureSupport);
         private const long MaximumRawCsvBytes = 64L * 1024L * 1024L;
         private const int NoFrameDataTimeoutSeconds = 30;
         private readonly string tempDirectory = Path.Combine(Path.GetTempPath(), "NSM-Frames-" + Guid.NewGuid().ToString("N"));
@@ -87,6 +92,37 @@ namespace NetworkMonitorApp
         internal event Action<FrameMetrics> Updated;
         internal event Action<string> Failed;
         internal event Action<FrameMetrics> BenchmarkFinished;
+        internal static bool IsSupported { get { return CanRunCaptureHelper.Value; } }
+
+        [DllImport("kernel32.dll")]
+        private static extern int GetMachineTypeAttributes(ushort machine, out uint attributes);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SystemInfo
+        {
+            public ushort ProcessorArchitecture, Reserved;
+            public uint PageSize;
+            public IntPtr MinimumApplicationAddress, MaximumApplicationAddress, ActiveProcessorMask;
+            public uint NumberOfProcessors, ProcessorType, AllocationGranularity;
+            public ushort ProcessorLevel, ProcessorRevision;
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern void GetNativeSystemInfo(out SystemInfo info);
+
+        private static bool DetectCaptureSupport()
+        {
+            try
+            {
+                uint attributes;
+                if (GetMachineTypeAttributes(Amd64Machine, out attributes) == 0)
+                    return (attributes & UserModeEnabled) != 0;
+            }
+            catch (EntryPointNotFoundException) { }
+            SystemInfo info;
+            GetNativeSystemInfo(out info);
+            return info.ProcessorArchitecture == Amd64ProcessorArchitecture;
+        }
 
         internal PresentMonCapture(bool benchmark = false)
         {
@@ -97,6 +133,7 @@ namespace NetworkMonitorApp
 
         internal bool Start(int processId)
         {
+            if (!IsSupported) return false;
             try
             {
                 Directory.CreateDirectory(tempDirectory);

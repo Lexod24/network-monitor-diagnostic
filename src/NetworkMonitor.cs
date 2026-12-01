@@ -6165,6 +6165,92 @@ namespace NetworkMonitorApp
 
     internal static class SelfTests
     {
+        private static void VerifyInstalledGameDiscovery(List<string> results)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "NSM-GameCatalog-Test-" + Guid.NewGuid().ToString("N"));
+            string apps = Path.Combine(root, "steamapps");
+            string game = Path.Combine(apps, "common", "Fixture Game");
+            string executable = Path.Combine(game, "FixtureGame.exe");
+            try
+            {
+                Directory.CreateDirectory(game);
+                File.WriteAllBytes(executable, new byte[0]);
+                string escapedRoot = root.Replace("\\", "\\\\");
+                string library = "\"libraryfolders\" { \"0\" { \"path\" \"" + escapedRoot +
+                    "\" \"apps\" { \"123\" \"456\" } } // comment\n \"1\" \"D:\\\\Games\" }";
+                string[] paths = InstalledGameCatalog.SteamLibraryPaths(library).ToArray();
+                InstalledGame steam = InstalledGameCatalog.ParseSteamGame(
+                    "\"AppState\" { \"appid\" \"123\" \"name\" \"Fixture Game\" \"installdir\" \"Fixture Game\" }", apps);
+                bool steamPass = paths.Length == 2 && paths.Contains(root, StringComparer.OrdinalIgnoreCase) &&
+                    paths.Contains(@"D:\Games", StringComparer.OrdinalIgnoreCase) &&
+                    steam != null && steam.Source == "Steam" && steam.Name == "Fixture Game" &&
+                    steam.DirectoryPath == game && steam.Executable == null &&
+                    InstalledGameCatalog.ParseSteamGame("\"AppState\" { \"installdir\" \"..\" }", apps) == null &&
+                    !InstalledGameCatalog.SteamLibraryPaths("\"libraryfolders\" { \"0\" {").Any();
+                results.Add((steamPass ? "PASS" : "FAIL") + " | Steam discovery | current and legacy library layouts, metadata, traversal and malformed input");
+
+                var serializer = new JavaScriptSerializer();
+                var epicData = new Dictionary<string, object>
+                {
+                    { "DisplayName", "Fixture Game" }, { "InstallLocation", game },
+                    { "LaunchExecutable", "FixtureGame.exe" }, { "AppCategories", new[] { "games" } }
+                };
+                InstalledGame epic = InstalledGameCatalog.ParseEpicGame(serializer.Serialize(epicData));
+                epicData["AppCategories"] = new[] { "addons" };
+                bool epicPass = epic != null && epic.Source == "Epic" && epic.Executable == executable &&
+                    InstalledGameCatalog.ParseEpicGame(serializer.Serialize(epicData)) == null;
+                epicData["AppCategories"] = new[] { "games" };
+                epicData["bIsIncompleteInstall"] = true;
+                epicPass = epicPass && InstalledGameCatalog.ParseEpicGame(serializer.Serialize(epicData)) == null;
+                results.Add((epicPass ? "PASS" : "FAIL") + " | Epic discovery | executable metadata, add-ons and incomplete installs");
+
+                InstalledGame gog = InstalledGameCatalog.ParseGogGame("Fixture Game", game, executable);
+                bool gogPass = gog != null && gog.Source == "GOG" && gog.Executable == executable &&
+                    InstalledGameCatalog.ExecutableInDirectory(game, @"..\outside.exe") == null &&
+                    InstalledGameCatalog.ExecutableInDirectory(game, game + " Other\\outside.exe") == null &&
+                    InstalledGameCatalog.ExecutableInDirectory(game, @"\\host\share\other.exe") == null &&
+                    !InstalledGameCatalog.IsGameExecutableCandidate(Path.Combine(game, "GameLaunchHelper.exe"), null);
+                results.Add((gogPass ? "PASS" : "FAIL") + " | GOG discovery and executable boundaries | local game binaries stay in their installation and launch helpers are excluded");
+
+                byte[] marker = new byte[] { 82, 71, 66, 88, 2, 0, 0, 0 }
+                    .Concat(Encoding.Unicode.GetBytes("Custom\\XboxGames\0..\\Outside\0")).ToArray();
+                string config = "<Game><ShellVisuals DefaultDisplayName=\"ms-resource:Name\"/><ExecutableList>" +
+                    "<Executable Name=\"ignored.exe\" IsDevOnly=\"true\"/><Executable Name=\"FixtureGame.exe\" TargetDeviceFamily=\"PC\"/>" +
+                    "</ExecutableList></Game>";
+                InstalledGame xbox = InstalledGameCatalog.ParseXboxGame(config, game, "Fixture Xbox Game");
+                bool xboxPass = InstalledGameCatalog.XboxFolderNames(marker).SequenceEqual(new[] { @"Custom\XboxGames" }) &&
+                    xbox != null && xbox.Source == "Xbox" && xbox.Name == "Fixture Xbox Game" && xbox.Executable == executable;
+                bool dtdRejected = false;
+                try { InstalledGameCatalog.ParseXboxGame("<!DOCTYPE Game [<!ENTITY x SYSTEM 'file:///C:/test'>]><Game>&x;</Game>", game, "Fixture"); }
+                catch (System.Xml.XmlException) { dtdRejected = true; }
+                results.Add((xboxPass && dtdRejected ? "PASS" : "FAIL") + " | Xbox discovery | custom content roots, desktop executables and safe XML parsing");
+
+                InstalledGame battle = InstalledGameCatalog.ParseBattleNetGame("Fixture Blizzard Game", game, "\"" + executable + "\",0",
+                    "\"C:\\Battle.net\\Battle.net.exe\" --uid=fixture --uninstall");
+                bool battlePass = battle != null && battle.Source == "Battle.net" && battle.Executable == executable &&
+                    InstalledGameCatalog.ParseBattleNetGame("Battle.net", game, executable, @"C:\Battle.net\Battle.net.exe --uid=client") == null &&
+                    InstalledGameCatalog.ParseBattleNetGame("Fixture", game, executable, @"C:\Other\Uninstall.exe --uid=fixture") == null;
+                results.Add((battlePass ? "PASS" : "FAIL") + " | Battle.net discovery | reads only game installation records and rejects the launcher and unrelated uninstall commands");
+
+                string wgc = "<protocol><application><games_manager><games><game><working_dir>" +
+                    System.Security.SecurityElement.Escape(game) + "</working_dir></game></games></games_manager></application></protocol>";
+                InstalledGame wargaming = InstalledGameCatalog.ParseWargamingGame("<protocol><game><id>WOT.EU</id></game></protocol>", game);
+                bool wargamingPass = InstalledGameCatalog.WargamingLocations(wgc).SequenceEqual(new[] { game }) &&
+                    wargaming != null && wargaming.Source == "Wargaming" && wargaming.Name == "World of Tanks";
+                results.Add((wargamingPass ? "PASS" : "FAIL") + " | Wargaming discovery | reads registered game folders and product identity");
+            }
+            catch (Exception ex)
+            {
+                results.Add("FAIL | installed game discovery fixtures | " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                if (File.Exists(executable)) File.Delete(executable);
+                foreach (string directory in new[] { game, Path.GetDirectoryName(game), apps, root })
+                    if (Directory.Exists(directory)) Directory.Delete(directory);
+            }
+        }
+
         private static GameBenchmarkRun[] MakeBenchmarkRuns(BenchmarkMode mode, params double[] metrics)
         {
             var runs = new GameBenchmarkRun[metrics.Length / 2];
@@ -6363,6 +6449,10 @@ namespace NetworkMonitorApp
             List<string> normalizedGameProfiles = GameBoosterPage.NormalizeProfiles(new[] { @"C:\Games\A.exe", @"c:\games\a.EXE", "", @"C:\Games\readme.txt" });
             bool gameProfiles = normalizedGameProfiles.Count == 1 && String.Equals(normalizedGameProfiles[0], @"C:\Games\A.exe", StringComparison.OrdinalIgnoreCase);
             results.Add((gameProfiles ? "PASS" : "FAIL") + " | multiple game profile validation | de-duplicates paths case-insensitively and rejects non-executable entries");
+            VerifyInstalledGameDiscovery(results);
+            bool boostDefaults = GameBoosterPage.ResolveBoostSetting(null) && GameBoosterPage.ResolveBoostSetting(1) &&
+                !GameBoosterPage.ResolveBoostSetting(0) && !GameBoosterPage.ResolveBoostSetting("invalid");
+            results.Add((boostDefaults ? "PASS" : "FAIL") + " | default Game Booster options | both options default to enabled and explicit opt-outs are preserved");
             bool gamePriorityPolicy = GameBoosterPage.CanPromotePriority(ProcessPriorityClass.Normal) && GameBoosterPage.CanPromotePriority(ProcessPriorityClass.BelowNormal) &&
                 !GameBoosterPage.CanPromotePriority(ProcessPriorityClass.Idle) && !GameBoosterPage.CanPromotePriority(ProcessPriorityClass.AboveNormal) &&
                 !GameBoosterPage.CanPromotePriority(ProcessPriorityClass.High) && !GameBoosterPage.CanPromotePriority(ProcessPriorityClass.RealTime);

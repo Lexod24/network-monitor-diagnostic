@@ -33,6 +33,7 @@ namespace NetworkMonitorApp
         private readonly Label benchmarkTitle = new Label(), benchmarkHelp = new Label(), benchmarkSummary = new Label();
         private readonly Stopwatch duration = new Stopwatch();
         private readonly List<string> profiles = new List<string>();
+        private readonly Dictionary<string, string> profileNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private string path, lastName;
         private int trackedProcessId;
         private bool updatingSelector;
@@ -159,9 +160,11 @@ namespace NetworkMonitorApp
             content.Width = Math.Max(420, ClientSize.Width);
             gameSelector.Size = new Size(600, 38);
             gameSelector.DropDownStyle = ComboBoxStyle.DropDownList;
-            choose.Click += delegate {
-                using (var dialog = new OpenFileDialog { Filter = "Windows (*.exe)|*.exe", CheckFileExists = true })
-                    if (dialog.ShowDialog(FindForm()) == DialogResult.OK) AddProfile(dialog.FileName);
+            choose.Click += delegate
+            {
+                using (var dialog = new GameDiscoveryDialog(language))
+                    if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
+                        AddProfile(dialog.SelectedExecutable, dialog.SelectedName);
             };
             launch.Click += delegate
             {
@@ -173,21 +176,31 @@ namespace NetworkMonitorApp
             gameSelector.SelectedIndexChanged += delegate
             {
                 if (updatingSelector || Active) return;
-                path = gameSelector.SelectedItem as string;
+                var selected = gameSelector.SelectedItem as ProfileItem;
+                path = selected == null ? null : selected.Path;
                 if (Visible) Render();
             };
             try
             {
                 string[] saved = Registry.GetValue(Key, "Executables", null) as string[];
                 profiles.AddRange(NormalizeProfiles(saved));
+                string[] names = Registry.GetValue(Key, "ProfileDisplayNames", null) as string[];
+                foreach (string entry in names ?? new string[0])
+                {
+                    int separator = entry.IndexOf('\t');
+                    if (separator <= 0 || separator == entry.Length - 1) continue;
+                    string savedPath = entry.Substring(0, separator);
+                    if (profiles.Exists(value => Matches(value, savedPath)))
+                        profileNames[savedPath] = entry.Substring(separator + 1);
+                }
                 if (profiles.Count == 0)
                 {
                     string legacy = Registry.GetValue(Key, "Executable", "") as string;
-                    if (!String.IsNullOrWhiteSpace(legacy)) profiles.Add(legacy);
+                    profiles.AddRange(NormalizeProfiles(new[] { legacy }));
                     if (profiles.Count > 0 && enableSessionMonitoring) SaveProfiles();
                 }
             }
-            catch (System.Security.SecurityException) { }
+            catch (Exception ex) { if (!IsRegistryError(ex)) throw; }
             RefreshSelector(profiles.Count > 0 ? profiles[0] : null);
             timer.Tick += delegate { Poll(); };
             if (enableSessionMonitoring)
@@ -201,13 +214,25 @@ namespace NetworkMonitorApp
         private string T(params string[] values) { return values[(int)language]; }
         private static bool ReadPriorityBoostSetting()
         {
-            try { return Convert.ToInt32(Registry.GetValue(Key, "TemporaryAboveNormalPriority", 0)) == 1; }
-            catch { return false; }
+            return ReadBoostSetting("TemporaryAboveNormalPriority");
         }
         private static bool ReadPowerPlanSetting()
         {
-            try { return Convert.ToInt32(Registry.GetValue(Key, "TemporaryHighPerformancePlan", 0)) == 1; }
-            catch { return false; }
+            return ReadBoostSetting("TemporaryHighPerformancePlan");
+        }
+
+        private static bool ReadBoostSetting(string name)
+        {
+            try { return ResolveBoostSetting(Registry.GetValue(Key, name, null)); }
+            catch (Exception ex) { if (!IsRegistryError(ex)) throw; return false; }
+        }
+
+        internal static bool ResolveBoostSetting(object saved)
+        {
+            if (saved == null) return true;
+            int value;
+            return Int32.TryParse(Convert.ToString(saved, CultureInfo.InvariantCulture), NumberStyles.Integer,
+                CultureInfo.InvariantCulture, out value) && value == 1;
         }
         internal void Localize(AppLanguage value)
         {
@@ -227,7 +252,8 @@ namespace NetworkMonitorApp
             if (values == null) return result;
             foreach (string value in values)
             {
-                if (String.IsNullOrWhiteSpace(value) || !String.Equals(Path.GetExtension(value), ".exe", StringComparison.OrdinalIgnoreCase)) continue;
+                if (String.IsNullOrWhiteSpace(value) || value.IndexOfAny(Path.GetInvalidPathChars()) >= 0 ||
+                    !String.Equals(Path.GetExtension(value), ".exe", StringComparison.OrdinalIgnoreCase)) continue;
                 if (!result.Exists(delegate(string existing) { return String.Equals(existing, value, StringComparison.OrdinalIgnoreCase); })) result.Add(value);
             }
             return result;
@@ -236,7 +262,26 @@ namespace NetworkMonitorApp
         private void SaveProfiles()
         {
             Registry.SetValue(Key, "Executables", profiles.ToArray(), RegistryValueKind.MultiString);
-            Registry.SetValue(Key, "Executable", "", RegistryValueKind.String);
+            try
+            {
+                Registry.SetValue(Key, "Executable", "", RegistryValueKind.String);
+                Registry.SetValue(Key, "ProfileDisplayNames", profiles.Where(profileNames.ContainsKey)
+                    .Select(value => value + "\t" + profileNames[value]).ToArray(), RegistryValueKind.MultiString);
+            }
+            catch (Exception ex) { if (!IsRegistryError(ex)) throw; }
+        }
+
+        private sealed class ProfileItem
+        {
+            internal string Path;
+            internal string Name;
+            public override string ToString() { return Name; }
+        }
+
+        private string ProfileDisplayName(string executable)
+        {
+            string name;
+            return profileNames.TryGetValue(executable, out name) ? name : Path.GetFileNameWithoutExtension(executable);
         }
 
         private void RefreshSelector(string selectedPath)
@@ -245,7 +290,15 @@ namespace NetworkMonitorApp
             try
             {
                 gameSelector.Items.Clear();
-                foreach (string savedPath in profiles) gameSelector.Items.Add(savedPath);
+                var nameCounts = profiles.GroupBy(ProfileDisplayName, StringComparer.CurrentCultureIgnoreCase)
+                    .ToDictionary(group => group.Key, group => group.Count(), StringComparer.CurrentCultureIgnoreCase);
+                foreach (string savedPath in profiles)
+                {
+                    string name = ProfileDisplayName(savedPath);
+                    if (nameCounts[name] > 1)
+                        name += "  ·  " + savedPath;
+                    gameSelector.Items.Add(new ProfileItem { Path = savedPath, Name = name });
+                }
                 int selected = profiles.FindIndex(delegate(string item) { return Matches(item, selectedPath); });
                 gameSelector.SelectedIndex = selected;
                 path = selected >= 0 ? profiles[selected] : null;
@@ -253,12 +306,25 @@ namespace NetworkMonitorApp
             finally { updatingSelector = false; }
         }
 
-        private void AddProfile(string value)
+        private void AddProfile(string value, string displayName)
         {
-            if (String.IsNullOrWhiteSpace(value) || !String.Equals(Path.GetExtension(value), ".exe", StringComparison.OrdinalIgnoreCase)) return;
-            if (!profiles.Exists(delegate(string existing) { return String.Equals(existing, value, StringComparison.OrdinalIgnoreCase); })) profiles.Add(value);
+            if (Active || String.IsNullOrWhiteSpace(value) || !File.Exists(value) ||
+                !String.Equals(Path.GetExtension(value), ".exe", StringComparison.OrdinalIgnoreCase)) return;
+            bool added = !profiles.Exists(existing => Matches(existing, value));
+            string previousName;
+            profileNames.TryGetValue(value, out previousName);
+            if (added) profiles.Add(value);
+            if (!String.IsNullOrWhiteSpace(displayName))
+                profileNames[value] = displayName.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
             try { SaveProfiles(); }
-            catch (Exception ex) { status.Text = ex.Message; return; }
+            catch (Exception ex)
+            {
+                if (added) profiles.Remove(value);
+                if (previousName == null) profileNames.Remove(value);
+                else profileNames[value] = previousName;
+                status.Text = ex.Message;
+                return;
+            }
             RefreshSelector(value);
             if (Visible) Render();
             Poll();
@@ -267,9 +333,13 @@ namespace NetworkMonitorApp
         private void RemoveSelectedProfile()
         {
             if (Active || String.IsNullOrWhiteSpace(path)) return;
-            profiles.RemoveAll(delegate(string existing) { return Matches(existing, path); });
+            int index = profiles.FindIndex(existing => Matches(existing, path));
+            if (index < 0) return;
+            string removed = profiles[index];
+            profiles.RemoveAt(index);
             try { SaveProfiles(); }
-            catch (Exception ex) { status.Text = ex.Message; return; }
+            catch (Exception ex) { profiles.Insert(index, removed); status.Text = ex.Message; return; }
+            profileNames.Remove(removed);
             RefreshSelector(profiles.Count > 0 ? profiles[0] : null);
             if (Visible) Render();
             timer.Enabled = profiles.Count > 0 || originalPowerScheme.HasValue;
@@ -375,7 +445,7 @@ namespace NetworkMonitorApp
                 path = foundPath;
                 RefreshSelector(path);
                 trackedProcessId = foundProcessId;
-                lastName = Path.GetFileName(path);
+                lastName = ProfileDisplayName(path);
                 cpuPeak = gpuPeak = ramPeak = gatewayPeak = internetPeak = null;
                 sessionStarted = DateTimeOffset.Now;
                 duration.Restart();
@@ -625,6 +695,11 @@ namespace NetworkMonitorApp
             capturedFrames = 0;
             frameCaptureStatus = null;
             pendingFrameCaptureError = null;
+            if (!PresentMonCapture.IsSupported)
+            {
+                frameCaptureStatus = "x64 capture unavailable";
+                return;
+            }
             frameCapture = new PresentMonCapture();
             frameCapture.Updated += delegate(FrameMetrics metrics)
             {
@@ -680,6 +755,7 @@ namespace NetworkMonitorApp
 
         private void BeginBenchmark()
         {
+            if (!PresentMonCapture.IsSupported) return;
             benchmarkConfiguration = ReadBenchmarkConfiguration();
             if (benchmarkConfiguration == null)
             {
@@ -821,10 +897,16 @@ namespace NetworkMonitorApp
             benchmarkButton.Text = running ? T("Cancel capture", "Anulează proba", "Annuler la capture", "Cancelar captura", "Annulla acquisizione", "Aufzeichnung abbrechen", "Cancelar captura")
                 : T("Capture 60 s", "Măsoară 60 s", "Mesurer 60 s", "Medir 60 s", "Misura 60 s", "60 s messen", "Medir 60 s");
             resetBenchmark.Text = T("Reset results", "Resetează rezultatele", "Réinitialiser les résultats", "Restablecer resultados", "Azzera risultati", "Ergebnisse zurücksetzen", "Repor resultados");
-            benchmarkButton.Enabled = Active;
+            benchmarkButton.Enabled = Active && PresentMonCapture.IsSupported;
             resetBenchmark.Enabled = !running && benchmarkRuns.Count > 0;
             boostPriority.Enabled = !running;
             boostPowerPlan.Enabled = !running;
+
+            if (!PresentMonCapture.IsSupported)
+            {
+                benchmarkSummary.Text = CaptureArchitectureText();
+                return;
+            }
 
             if (running)
             {
@@ -892,9 +974,21 @@ namespace NetworkMonitorApp
             internetPeak = Peak(internetPeak, sample.InternetLatencyMs);
         }
         private static string Metric(double? value, string unit) { return value.HasValue ? value.Value.ToString("0.#") + unit : "—"; }
+        private string CaptureArchitectureText()
+        {
+            return T("Frame measurement requires Windows support for x64 applications.",
+                "Măsurarea cadrelor necesită suport Windows pentru aplicații x64.",
+                "La mesure des images nécessite la prise en charge des applications x64 par Windows.",
+                "La medición de fotogramas requiere compatibilidad de Windows con aplicaciones x64.",
+                "La misurazione dei fotogrammi richiede il supporto di Windows per le app x64.",
+                "Die Frame-Messung benötigt Windows-Unterstützung für x64-Anwendungen.",
+                "A medição de fotogramas requer suporte do Windows para aplicações x64.");
+        }
+
         private string LocalizeFrameCaptureError(string error)
         {
             if (error == null) return "";
+            if (error == "x64 capture unavailable") return CaptureArchitectureText();
             if (error.IndexOf("64 MiB", StringComparison.OrdinalIgnoreCase) >= 0)
                 return T("Frame capture reached its 64 MiB limit; metrics cover captured data", "Captura a atins limita de 64 MiB; valorile acoperă datele capturate", "La capture a atteint 64 Mio ; les mesures couvrent les données capturées", "La captura alcanzó el límite de 64 MiB; las métricas cubren los datos capturados", "La cattura ha raggiunto il limite di 64 MiB; le metriche coprono i dati acquisiti", "Die Erfassung erreichte 64 MiB; die Messwerte beziehen sich auf die erfassten Daten", "A captura atingiu o limite de 64 MiB; as métricas abrangem os dados capturados");
             if (error.IndexOf("30 seconds", StringComparison.OrdinalIgnoreCase) >= 0)
