@@ -65,7 +65,8 @@ namespace NetworkMonitorApp
 
     internal sealed class SystemHealthPage : Panel
     {
-        private readonly Label cpuValue, gpuValue, configValue, statusValue;
+        private readonly Label cpuValue, gpuValue, statusValue;
+        private readonly SystemConfigurationPanel configValue;
         private readonly Label titleLabel, subtitleLabel, diskHeading, configHeading, cpuHeading, gpuHeading;
         private readonly HardwareUsageBar cpuUsageBar, gpuUsageBar;
         private readonly DriveOverviewPanel diskValue;
@@ -102,7 +103,7 @@ namespace NetworkMonitorApp
             diskHeading = MakeHeading("Storage");
             diskValue = MakeDriveSurface(out diskSurface);
             configHeading = MakeHeading("Computer configuration");
-            configValue = MakeSurface(out configSurface);
+            configValue = MakeConfigurationSurface(out configSurface);
             statusValue = new Label { ForeColor = Color.FromArgb(158, 171, 170), Font = new Font("Segoe UI", 8.5F), AutoEllipsis = true };
             Controls.Add(diskHeading); Controls.Add(configHeading); Controls.Add(statusValue);
             Controls.Add(diskSurface); Controls.Add(configSurface);
@@ -142,7 +143,7 @@ namespace NetworkMonitorApp
 
         private Control MakeCard(string caption, Color accent, out Label heading, out Label usage, out HardwareUsageBar usageBar)
         {
-            SoftSurfacePanel card = new SoftSurfacePanel { CornerRadius = 19, BorderColor = LiquidGlassTheme.Stroke, FillTopColor = LiquidGlassTheme.GlassTop, FillBottomColor = LiquidGlassTheme.GlassBottom, HighlightColor = Color.FromArgb(100, accent.R, accent.G, accent.B), Padding = new Padding(16) };
+            SoftSurfacePanel card = new SoftSurfacePanel { CornerRadius = 20, BorderColor = Color.FromArgb(72, 96, 128), FillTopColor = Color.FromArgb(25, 34, 47), FillBottomColor = Color.FromArgb(11, 16, 23), HighlightColor = Color.FromArgb(125, accent.R, accent.G, accent.B), Padding = new Padding(16) };
             heading = new Label { Text = caption, Location = new Point(18, 12), Size = new Size(280, 19), ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), AutoEllipsis = true };
             usage = new Label { Text = "—", Location = new Point(18, 34), Size = new Size(190, 49), ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 25F, FontStyle.Bold), AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
             usageBar = new HardwareUsageBar(accent) { Location = new Point(18, 85), Size = new Size(300, 9), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
@@ -156,16 +157,16 @@ namespace NetworkMonitorApp
             return label;
         }
 
-        private Label MakeSurface(out Control surfaceControl)
+        private SystemConfigurationPanel MakeConfigurationSurface(out Control surfaceControl)
         {
-            SoftSurfacePanel surface = new SoftSurfacePanel { CornerRadius = 18, BorderColor = LiquidGlassTheme.Stroke, FillTopColor = LiquidGlassTheme.GlassTop, FillBottomColor = LiquidGlassTheme.GlassBottom, HighlightColor = Color.FromArgb(55, 131, 158, 255), Padding = new Padding(16) };
-            Label label = new Label { Dock = DockStyle.Fill, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 9F), AutoEllipsis = false };
-            surface.Controls.Add(label); surfaceControl = surface; return label;
+            SoftSurfacePanel surface = new SoftSurfacePanel { CornerRadius = 20, BorderColor = Color.FromArgb(72, 96, 128), FillTopColor = Color.FromArgb(25, 34, 47), FillBottomColor = Color.FromArgb(11, 16, 23), HighlightColor = Color.FromArgb(72, 137, 180, 255), Padding = new Padding(12) };
+            SystemConfigurationPanel panel = new SystemConfigurationPanel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
+            surface.Controls.Add(panel); surfaceControl = surface; return panel;
         }
 
         private DriveOverviewPanel MakeDriveSurface(out Control surfaceControl)
         {
-            SoftSurfacePanel surface = new SoftSurfacePanel { CornerRadius = 18, BorderColor = LiquidGlassTheme.Stroke, FillTopColor = LiquidGlassTheme.GlassTop, FillBottomColor = LiquidGlassTheme.GlassBottom, HighlightColor = Color.FromArgb(55, 131, 158, 255), Padding = new Padding(10) };
+            SoftSurfacePanel surface = new SoftSurfacePanel { CornerRadius = 20, BorderColor = Color.FromArgb(72, 96, 128), FillTopColor = Color.FromArgb(25, 34, 47), FillBottomColor = Color.FromArgb(11, 16, 23), HighlightColor = Color.FromArgb(70, 137, 180, 255), Padding = new Padding(10) };
             DriveOverviewPanel panel = new DriveOverviewPanel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
             surface.Controls.Add(panel); surfaceControl = surface; return panel;
         }
@@ -173,6 +174,7 @@ namespace NetworkMonitorApp
         private void ArrangeLayout()
         {
             int width = Math.Max(360, ClientSize.Width - 48 - (VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0));
+            configurationHeight = configValue.PreferredHeight(Math.Max(280, width - 24)) + 24;
             performanceWidgetButton.Text = Localization.Get(language, "PerformanceWidgetOpen");
             performanceWidgetButton.Location = new Point(Math.Max(24, ClientSize.Width - performanceWidgetButton.Width - 28), 20);
             titleLabel.Width = Math.Max(240, ClientSize.Width - performanceWidgetButton.Width - 80);
@@ -241,9 +243,10 @@ namespace NetworkMonitorApp
                         if (usageUpdated != null) usageUpdated(cpu, gpu);
                         int previousDriveCount = diskValue.DriveCount;
                         diskValue.SetDrives(drives, language);
-                        configValue.Text = config;
+                        configValue.SetConfiguration(config, language);
                         if (previousDriveCount != diskValue.DriveCount) ArrangeLayout();
-                        configurationHeight = Math.Min(520, Math.Max(170, 24 + config.Split(new[] { Environment.NewLine }, StringSplitOptions.None).Length * 18));
+                        int availableConfigWidth = Math.Max(320, ClientSize.Width - 48 - (VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0) - 24);
+                        configurationHeight = configValue.PreferredHeight(availableConfigWidth) + 24;
                         if (previousDriveCount != diskValue.DriveCount || configurationHeight != configSurface.Height) ArrangeLayout();
                         statusValue.Text = Localization.Pair(language, "Automatically updated ", "Actualizat automat ") + DateTime.Now.ToString("HH:mm:ss", CultureInfo.CurrentCulture);
                         foreach (HardwareAlert alert in diskAlerts) CheckAlert(alert.Key, alert.Severity, alert.Message);
@@ -588,6 +591,161 @@ namespace NetworkMonitorApp
         private sealed class HardwareAlert { internal string Key; internal int Severity; internal string Message; }
     }
 
+    internal sealed class SystemConfigurationPanel : Control
+    {
+        private sealed class Entry
+        {
+            internal string Name;
+            internal string Value;
+        }
+
+        private sealed class Group
+        {
+            internal string Title;
+            internal readonly List<Entry> Entries = new List<Entry>();
+        }
+
+        private readonly List<Group> groups = new List<Group>();
+        private AppLanguage language = AppLanguage.English;
+
+        internal SystemConfigurationPanel()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+        }
+
+        internal void SetConfiguration(string configuration, AppLanguage currentLanguage)
+        {
+            language = currentLanguage;
+            groups.Clear();
+            for (int i = 0; i < 4; i++) groups.Add(new Group());
+            groups[0].Title = Localization.Pair(language, "Core components", "Componente principale");
+            groups[1].Title = Localization.Pair(language, "Storage", "Stocare");
+            groups[2].Title = Localization.Pair(language, "Connectivity", "Conectivitate");
+            groups[3].Title = Localization.Pair(language, "Ports & peripherals", "Porturi și periferice");
+
+            string[] lines = (configuration ?? String.Empty).Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string line in lines)
+            {
+                int separator = line.IndexOf(':');
+                string name = separator >= 0 ? line.Substring(0, separator).Trim() : Localization.Pair(language, "Ports", "Porturi");
+                string value = separator >= 0 ? line.Substring(separator + 1).Trim() : line.Trim();
+                string key = name.ToLowerInvariant();
+                int groupIndex = key.Contains("drive") || key.Contains("disc") ? 1 :
+                    key.Contains("audio") || key.Contains("wired") || key.Contains("wireless") || key.Contains("network") || key.Contains("rețea") || key.Contains("wi-fi") || key.Contains("adapto") ? 2 :
+                    key.Contains("usb") || key.Contains("hdmi") || key.Contains("port") ? 3 : 0;
+                groups[groupIndex].Entries.Add(new Entry { Name = name, Value = String.IsNullOrWhiteSpace(value) ? "—" : value });
+            }
+            Invalidate();
+        }
+
+        internal int PreferredHeight(int width)
+        {
+            if (groups.Count < 4) return 170;
+            width = Math.Max(280, width);
+            int columns = width < 650 ? 1 : 2;
+            int columnWidth = columns == 1 ? width : (width - 12) / 2;
+            int left = GroupHeight(groups[0], columnWidth) + 10 + GroupHeight(groups[1], columnWidth);
+            int right = GroupHeight(groups[2], columnWidth) + 10 + GroupHeight(groups[3], columnWidth);
+            if (columns == 1)
+                return Math.Max(170, GroupHeight(groups[0], width) + 10 + GroupHeight(groups[1], width) + 10 + GroupHeight(groups[2], width) + 10 + GroupHeight(groups[3], width));
+            return Math.Max(170, Math.Max(left, right));
+        }
+
+        private static int GroupHeight(Group group, int width)
+        {
+            int height = 37;
+            using (Font keyFont = new Font("Segoe UI Semibold", 7F, FontStyle.Bold))
+            using (Font valueFont = new Font("Segoe UI", 8.5F))
+            {
+                foreach (Entry entry in group.Entries)
+                {
+                    Size measured = TextRenderer.MeasureText(entry.Value, valueFont, new Size(Math.Max(100, width - 28), 1000), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding);
+                    height += 13 + Math.Max(18, measured.Height) + 9;
+                }
+            }
+            return Math.Max(54, height + 10);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (groups.Count < 4) return;
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            int columns = ClientSize.Width < 650 ? 1 : 2;
+            int gap = 12;
+            int columnWidth = columns == 1 ? ClientSize.Width - 2 : (ClientSize.Width - gap - 2) / 2;
+            if (columnWidth < 80) return;
+            if (columns == 1)
+            {
+                int y = 1;
+                for (int i = 0; i < groups.Count; i++)
+                {
+                    int height = GroupHeight(groups[i], columnWidth);
+                    DrawGroup(e.Graphics, groups[i], new Rectangle(1, y, columnWidth, height));
+                    y += height + 10;
+                }
+                return;
+            }
+
+            int leftY = 1, rightY = 1;
+            int firstHeight = GroupHeight(groups[0], columnWidth);
+            DrawGroup(e.Graphics, groups[0], new Rectangle(1, leftY, columnWidth, firstHeight));
+            leftY += firstHeight + 10;
+            int secondHeight = GroupHeight(groups[1], columnWidth);
+            DrawGroup(e.Graphics, groups[1], new Rectangle(1, leftY, columnWidth, secondHeight));
+            DrawGroup(e.Graphics, groups[2], new Rectangle(columnWidth + gap + 1, rightY, columnWidth, GroupHeight(groups[2], columnWidth)));
+            rightY += GroupHeight(groups[2], columnWidth) + 10;
+            DrawGroup(e.Graphics, groups[3], new Rectangle(columnWidth + gap + 1, rightY, columnWidth, GroupHeight(groups[3], columnWidth)));
+        }
+
+        private static void DrawGroup(Graphics graphics, Group group, Rectangle bounds)
+        {
+            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (System.Drawing.Drawing2D.GraphicsPath path = RoundedPanelPath(bounds, 12))
+            using (System.Drawing.Drawing2D.LinearGradientBrush fill = new System.Drawing.Drawing2D.LinearGradientBrush(bounds, Color.FromArgb(245, 17, 24, 34), Color.FromArgb(245, 10, 15, 23), 90F))
+            using (Pen border = new Pen(Color.FromArgb(92, 83, 111, 145)))
+            {
+                graphics.FillPath(fill, path);
+                graphics.DrawPath(border, path);
+                using (SolidBrush accent = new SolidBrush(LiquidGlassTheme.Sapphire)) graphics.FillEllipse(accent, bounds.Left + 13, bounds.Top + 14, 6, 6);
+                using (SolidBrush title = new SolidBrush(LiquidGlassTheme.SecondaryText))
+                using (Font titleFont = new Font("Segoe UI Semibold", 8F, FontStyle.Bold))
+                    graphics.DrawString(group.Title.ToUpperInvariant(), titleFont, title, bounds.Left + 26, bounds.Top + 10);
+            }
+
+            int y = bounds.Top + 34;
+            using (Font keyFont = new Font("Segoe UI Semibold", 7F, FontStyle.Bold))
+            using (Font valueFont = new Font("Segoe UI", 8.5F))
+            using (SolidBrush keyBrush = new SolidBrush(Color.FromArgb(255, 142, 167, 199)))
+            using (SolidBrush valueBrush = new SolidBrush(LiquidGlassTheme.Text))
+            using (Pen separator = new Pen(Color.FromArgb(32, 132, 160, 194)))
+            {
+                foreach (Entry entry in group.Entries)
+                {
+                    Rectangle nameRect = new Rectangle(bounds.Left + 13, y, bounds.Width - 26, 13);
+                    TextRenderer.DrawText(graphics, entry.Name.ToUpperInvariant(), keyFont, nameRect, keyBrush.Color, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter);
+                    y += 14;
+                    Rectangle valueRect = new Rectangle(bounds.Left + 13, y, bounds.Width - 26, Math.Max(18, TextRenderer.MeasureText(entry.Value, valueFont, new Size(Math.Max(100, bounds.Width - 28), 1000), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding).Height));
+                    TextRenderer.DrawText(graphics, entry.Value, valueFont, valueRect, valueBrush.Color, TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding);
+                    y = valueRect.Bottom + 8;
+                    if (entry != group.Entries[group.Entries.Count - 1]) graphics.DrawLine(separator, bounds.Left + 13, y - 3, bounds.Right - 13, y - 3);
+                }
+            }
+        }
+
+        private static System.Drawing.Drawing2D.GraphicsPath RoundedPanelPath(Rectangle bounds, int radius)
+        {
+            System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath();
+            int d = Math.Max(2, Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height)));
+            path.AddArc(bounds.Left, bounds.Top, d, d, 180, 90);
+            path.AddArc(bounds.Right - d, bounds.Top, d, d, 270, 90);
+            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+            path.AddArc(bounds.Left, bounds.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
     internal static class PerformanceWidgetFormatting
     {
         internal static string FormatPercent(double? value)
@@ -608,8 +766,8 @@ namespace NetworkMonitorApp
 
     internal sealed class PerformanceWidgetForm : Form
     {
-        private const int CompactWidth = 298;
-        private const int CompactWidthWithoutBattery = 252;
+        private const int CompactWidth = 322;
+        private const int CompactWidthWithoutBattery = 276;
         private readonly SystemHealthPage systemPage;
         private readonly MemoryManagementPage memoryPage;
         private readonly CompactPerformanceWidgetSurface surface;
@@ -666,6 +824,8 @@ namespace NetworkMonitorApp
             contextMenu.Opening += delegate { UpdatePinItem(); closeItem.Text = Localization.Get(this.language, "Close"); };
             surface.ContextMenuStrip = contextMenu;
             surface.MouseDown += WidgetMouseDown;
+            surface.MouseMove += delegate(object sender, MouseEventArgs e) { surface.SetCloseHover(surface.IsCloseButton(e.Location)); };
+            surface.MouseLeave += delegate { surface.SetCloseHover(false); };
             MouseDown += WidgetMouseDown;
             SizeChanged += delegate { UpdatePillRegion(); };
 
@@ -695,7 +855,14 @@ namespace NetworkMonitorApp
 
         private void WidgetMouseDown(object sender, MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(this);
+            if (e.Button != MouseButtons.Left) return;
+            Point location = sender == surface ? e.Location : surface.PointToClient(Cursor.Position);
+            if (surface.IsCloseButton(location))
+            {
+                Close();
+                return;
+            }
+            GlassWindowEffects.BeginWindowDrag(this);
         }
 
         private void UpdatePinItem()
@@ -809,9 +976,11 @@ namespace NetworkMonitorApp
 
     internal sealed class CompactPerformanceWidgetSurface : Control
     {
+        internal const int CloseButtonWidth = 24;
         private double? cpu, gpu;
         private int? ram, battery;
         private string download = "—", upload = "—";
+        private bool closeHover;
 
         internal CompactPerformanceWidgetSurface()
         {
@@ -823,6 +992,8 @@ namespace NetworkMonitorApp
         internal void SetMemory(int? percent) { ram = percent; Invalidate(); }
         internal void SetRates(string down, string up) { download = down ?? "—"; upload = up ?? "—"; Invalidate(); }
         internal void SetBattery(int? percent) { battery = percent; Invalidate(); }
+        internal bool IsCloseButton(Point point) { return new Rectangle(Math.Max(0, Width - CloseButtonWidth), 0, Math.Min(CloseButtonWidth, Width), Height).Contains(point); }
+        internal void SetCloseHover(bool value) { if (closeHover != value) { closeHover = value; Invalidate(); Cursor = value ? Cursors.Hand : Cursors.Default; } }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -858,28 +1029,48 @@ namespace NetworkMonitorApp
                 DrawRate(g, ref x, 55, "↑", upload, arrowFont, valueFont, upBrush, divider);
                 if (battery.HasValue) DrawBattery(g, x, battery.Value, heading, valueFont, headingBrush, valueBrush);
             }
+            DrawCloseButton(g);
+        }
+
+        private void DrawCloseButton(Graphics g)
+        {
+            int centerX = Width - (CloseButtonWidth / 2) - 1;
+            int centerY = Height / 2;
+            Rectangle bounds = new Rectangle(centerX - 7, centerY - 7, 14, 14);
+            using (SolidBrush fill = new SolidBrush(closeHover ? Color.FromArgb(110, 255, 104, 120) : Color.FromArgb(24, 220, 226, 234)))
+            using (Pen outline = new Pen(closeHover ? Color.FromArgb(210, 255, 129, 145) : Color.FromArgb(92, 207, 216, 226)))
+            using (Pen cross = new Pen(closeHover ? Color.FromArgb(255, 255, 191, 197) : Color.FromArgb(205, 217, 224, 232), 1.4F))
+            {
+                g.FillEllipse(fill, bounds);
+                g.DrawEllipse(outline, bounds);
+                g.DrawLine(cross, centerX - 2, centerY - 2, centerX + 2, centerY + 2);
+                g.DrawLine(cross, centerX + 2, centerY - 2, centerX - 2, centerY + 2);
+            }
         }
 
         private void DrawMetric(Graphics g, ref int x, int width, string label, string value, Font heading, Font valueFont, Brush headingBrush, Brush valueBrush, Pen divider)
         {
-            TextRenderer.DrawText(g, label, heading, new Rectangle(x + 2, 8, width - 4, 14), ((SolidBrush)headingBrush).Color, TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(g, value, valueFont, new Rectangle(x + 2, 28, width - 4, 17), ((SolidBrush)valueBrush).Color, TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, label, heading, new Rectangle(x + 2, 8, width - 4, 14), ((SolidBrush)headingBrush).Color, TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, value, valueFont, new Rectangle(x + 2, 28, width - 4, 17), ((SolidBrush)valueBrush).Color, TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             x += width + 3;
             g.DrawLine(divider, x - 2, 15, x - 2, Height - 15);
         }
 
         private void DrawRate(Graphics g, ref int x, int width, string arrow, string value, Font arrowFont, Font valueFont, Brush accent, Pen divider)
         {
-            TextRenderer.DrawText(g, arrow, arrowFont, new Rectangle(x + 1, 6, 15, 18), ((SolidBrush)accent).Color, TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-            TextRenderer.DrawText(g, value, valueFont, new Rectangle(x + 1, 29, width - 2, 17), Color.FromArgb(247, 248, 250), TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, arrow, arrowFont, new Rectangle(x + 1, 6, width - 2, 18), ((SolidBrush)accent).Color, TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, value, valueFont, new Rectangle(x + 1, 29, width - 2, 17), Color.FromArgb(247, 248, 250), TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             x += width + 3;
             g.DrawLine(divider, x - 2, 15, x - 2, Height - 15);
         }
 
         private void DrawBattery(Graphics g, int x, int percent, Font heading, Font valueFont, Brush headingBrush, Brush valueBrush)
         {
-            TextRenderer.DrawText(g, "BAT", heading, new Rectangle(x + 2, 8, 42, 14), ((SolidBrush)headingBrush).Color, TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-            Rectangle body = new Rectangle(x + 2, 31, 12, 9);
+            int columnWidth = Math.Max(0, Width - CloseButtonWidth - x);
+            int contentWidth = 41;
+            int contentLeft = x + Math.Max(0, (columnWidth - contentWidth) / 2);
+            TextRenderer.DrawText(g, "BAT", heading, new Rectangle(x, 8, columnWidth, 14), ((SolidBrush)headingBrush).Color, TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            Rectangle body = new Rectangle(contentLeft, 31, 12, 9);
             using (Pen outline = new Pen(Color.FromArgb(210, 216, 222), 1F))
             using (SolidBrush fill = new SolidBrush(percent <= 15 ? Color.FromArgb(255, 111, 121) : Color.FromArgb(107, 218, 183)))
             using (SolidBrush terminal = new SolidBrush(Color.FromArgb(210, 216, 222)))
@@ -888,7 +1079,7 @@ namespace NetworkMonitorApp
                 g.FillRectangle(fill, body.X + 2, body.Y + 2, Math.Max(1, (body.Width - 4) * Math.Max(0, Math.Min(100, percent)) / 100), body.Height - 4);
                 g.FillRectangle(terminal, body.Right + 1, body.Y + 2, 2, body.Height - 4);
             }
-            TextRenderer.DrawText(g, percent.ToString(CultureInfo.CurrentCulture) + "%", valueFont, new Rectangle(x + 17, 29, 26, 17), ((SolidBrush)valueBrush).Color, TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, percent.ToString(CultureInfo.CurrentCulture) + "%", valueFont, new Rectangle(contentLeft + 15, 29, 26, 17), ((SolidBrush)valueBrush).Color, TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
         }
 
         private static System.Drawing.Drawing2D.GraphicsPath Rounded(Rectangle rectangle, int radius)
