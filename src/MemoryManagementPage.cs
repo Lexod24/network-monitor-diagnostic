@@ -81,7 +81,7 @@ namespace NetworkMonitorApp
             string[] units = new string[] { "B", "KB", "MB", "GB", "TB" };
             int unit = 0;
             while (value >= 1024.0 && unit < units.Length - 1) { value /= 1024.0; unit++; }
-            return value.ToString(unit == 0 ? "0" : "0.0", language == AppLanguage.Romanian ? CultureInfo.CurrentCulture : CultureInfo.InvariantCulture) + " " + units[unit];
+            return value.ToString(unit == 0 ? "0" : "0.0", Localization.CultureFor(language)) + " " + units[unit];
         }
     }
 
@@ -131,6 +131,8 @@ namespace NetworkMonitorApp
         private MemorySnapshot latestSnapshot;
         private bool optimizing;
         private bool closingApplication;
+
+        internal NotifyIcon NotificationIcon { get { return notificationIcon; } }
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx buffer);
@@ -330,30 +332,27 @@ namespace NetworkMonitorApp
 
         private void RefreshLanguage()
         {
-            bool ro = language == AppLanguage.Romanian;
-            heading.Text = ro ? "Memoria RAM" : "Memory";
-            subtitle.Text = ro ? "Monitorizează RAM-ul și eliberează memoria aplicațiilor inactive numai când este nevoie." : "Monitor RAM and trim inactive apps only when memory pressure is sustained.";
-            optimizeButton.Text = ro ? "Optimizează acum" : "Optimize now";
-            totalValue.Text = ro ? "din memoria fizică totală" : "of total physical memory";
-            areasHeading.Text = ro ? "Zone" : "Areas";
-            workingSetsCheckbox.Text = ro ? "Seturi de lucru" : "Working sets";
-            workingSetsHelp.Text = ro ? "Eliberează pagini rezidente din aplicațiile de fundal. Nu închide programe; unele date pot fi reîncărcate mai lent." : "Trim resident pages from background apps. Apps stay open; some data may reload more slowly.";
-            adminAreaHeading.Text = ro ? "Helperul Admin poate optimiza aplicații de fundal la care accesul normal este refuzat. Cache-urile Windows sunt gestionate de sistem și nu sunt golite forțat." : "The Admin helper can trim background apps denied to normal access. Windows manages its own caches; they are not forcibly purged.";
-            adminHelperButton.Text = adminHelper.IsConnected ? (ro ? "Helper Admin activ" : "Admin helper active") : (ro ? "Pornește helperul Admin" : "Start Admin helper");
+            heading.Text = Localization.Pair(language, "Memory", "Memoria RAM");
+            subtitle.Text = Localization.Pair(language, "Monitor RAM and trim inactive apps only when memory pressure is sustained.", "Monitorizează RAM-ul și eliberează memoria aplicațiilor inactive numai când este nevoie.");
+            optimizeButton.Text = Localization.Pair(language, "Optimize now", "Optimizează acum");
+            totalValue.Text = Localization.Pair(language, "of total physical memory", "din memoria fizică totală");
+            areasHeading.Text = Localization.Pair(language, "Areas", "Zone");
+            workingSetsCheckbox.Text = Localization.Pair(language, "Working sets", "Seturi de lucru");
+            workingSetsHelp.Text = Localization.Pair(language, "Trim resident pages from background apps. Apps stay open; some data may reload more slowly.", "Eliberează pagini rezidente din aplicațiile de fundal. Nu închide programe; unele date pot fi reîncărcate mai lent.");
+            adminAreaHeading.Text = Localization.Pair(language, "The Admin helper can trim background apps denied to normal access. Windows manages its own caches; they are not forcibly purged.", "Helperul Admin poate optimiza aplicații de fundal la care accesul normal este refuzat. Cache-urile Windows sunt gestionate de sistem și nu sunt golite forțat.");
+            adminHelperButton.Text = adminHelper.IsConnected ? Localization.Pair(language, "Admin helper active", "Helper Admin activ") : Localization.Pair(language, "Start Admin helper", "Pornește helperul Admin");
             adminHelperButton.Enabled = !adminHelper.IsConnected;
-            closeApplicationButton.Text = ro ? "Închide aplicația selectată" : "Close selected app";
-            closeApplicationTip.SetToolTip(closeApplicationButton, ro
-                ? "Închide numai aplicațiile cu fereastră. Mai întâi încearcă salvarea normală; oprirea forțată cere o confirmare separată."
-                : "Only apps with a user window can be closed. A normal close is attempted first; force stop needs separate confirmation.");
-            autoHeading.Text = ro ? "Optimizare automată" : "Auto optimize";
-            autoOptimize.Text = ro ? "Când RAM-ul disponibil scade sub prag" : "When available RAM stays below threshold";
-            thresholdCaption.Text = ro ? "Prag RAM disponibil (%)" : "Available RAM threshold (%)";
-            cooldownCaption.Text = ro ? "Interval minim între optimizări (minute)" : "Minimum interval between optimizations (minutes)";
-            showNotifications.Text = ro ? "Notifică atunci când se eliberează memorie" : "Notify when memory is reclaimed";
-            processHeading.Text = ro ? "Procese cu cel mai mare consum RAM" : "Largest processes";
-            processGrid.Columns[0].HeaderText = ro ? "Proces" : "Process";
-            processGrid.Columns[1].HeaderText = ro ? "Memorie rezidentă" : "Working set";
-            processGrid.Columns[2].HeaderText = ro ? "Memorie privată" : "Private memory";
+            closeApplicationButton.Text = Localization.Pair(language, "Close selected app", "Închide aplicația selectată");
+            closeApplicationTip.SetToolTip(closeApplicationButton, Localization.Pair(language, "Only apps with a user window can be closed. A normal close is attempted first; force stop needs separate confirmation.", "Închide numai aplicațiile cu fereastră. Mai întâi încearcă salvarea normală; oprirea forțată cere o confirmare separată."));
+            autoHeading.Text = Localization.Pair(language, "Auto optimize", "Optimizare automată");
+            autoOptimize.Text = Localization.Pair(language, "When available RAM stays below threshold", "Când RAM-ul disponibil scade sub prag");
+            thresholdCaption.Text = Localization.Pair(language, "Available RAM threshold (%)", "Prag RAM disponibil (%)");
+            cooldownCaption.Text = Localization.Pair(language, "Minimum interval between optimizations (minutes)", "Interval minim între optimizări (minute)");
+            showNotifications.Text = Localization.Pair(language, "Notify when memory is reclaimed", "Notifică atunci când se eliberează memorie");
+            processHeading.Text = Localization.Pair(language, "Largest processes", "Procese cu cel mai mare consum RAM");
+            processGrid.Columns[0].HeaderText = Localization.Pair(language, "Process", "Proces");
+            processGrid.Columns[1].HeaderText = Localization.Pair(language, "Working set", "Memorie rezidentă");
+            processGrid.Columns[2].HeaderText = Localization.Pair(language, "Private memory", "Memorie privată");
             processGrid.Columns[3].HeaderText = "PID";
             UpdateStatusText();
         }
@@ -364,22 +363,20 @@ namespace NetworkMonitorApp
             if (snapshot == null)
             {
                 availableValue.Text = "—";
-                totalValue.Text = language == AppLanguage.Romanian ? "Windows nu a putut citi starea memoriei." : "Windows could not read memory status.";
+                totalValue.Text = Localization.Pair(language, "Windows could not read memory status.", "Windows nu a putut citi starea memoriei.");
                 return;
             }
             latestSnapshot = snapshot;
             if (!adminHelper.IsConnected && !adminHelperButton.Enabled)
             {
                 adminHelperButton.Enabled = true;
-                adminHelperButton.Text = language == AppLanguage.Romanian ? "Pornește helperul Admin" : "Start Admin helper";
+                adminHelperButton.Text = Localization.Pair(language, "Start Admin helper", "Pornește helperul Admin");
             }
             double availablePercent = snapshot.TotalBytes == 0 ? 0 : snapshot.AvailableBytes * 100.0 / snapshot.TotalBytes;
-            availableValue.Text = MemoryOptimizerPolicy.FormatBytes(snapshot.AvailableBytes, language) + (language == AppLanguage.Romanian ? " disponibili" : " available");
-            totalValue.Text = MemoryOptimizerPolicy.FormatBytes(snapshot.TotalBytes, language) + " " + (language == AppLanguage.Romanian ? "memorie totală" : "total RAM");
-            usageValue.Text = (language == AppLanguage.Romanian ? "Utilizată: " : "In use: ") + MemoryOptimizerPolicy.FormatBytes((double)(snapshot.TotalBytes - Math.Min(snapshot.TotalBytes, snapshot.AvailableBytes)), language) + " · " + (100.0 - availablePercent).ToString("0", CultureInfo.CurrentCulture) + "%";
-            detailsLabel.Text = language == AppLanguage.Romanian
-                ? "Memoria disponibilă include pagini cache pe care Windows le poate reutiliza fără scriere pe disc."
-                : "Available memory includes cached pages Windows can reuse without writing them to disk.";
+            availableValue.Text = MemoryOptimizerPolicy.FormatBytes(snapshot.AvailableBytes, language) + " " + Localization.Pair(language, "available", "disponibili");
+            totalValue.Text = MemoryOptimizerPolicy.FormatBytes(snapshot.TotalBytes, language) + " " + Localization.Pair(language, "total RAM", "memorie totală");
+            usageValue.Text = Localization.Pair(language, "In use: ", "Utilizată: ") + MemoryOptimizerPolicy.FormatBytes((double)(snapshot.TotalBytes - Math.Min(snapshot.TotalBytes, snapshot.AvailableBytes)), language) + " · " + (100.0 - availablePercent).ToString("0", Localization.CultureFor(language)) + "%";
+            detailsLabel.Text = Localization.Pair(language, "Available memory includes cached pages Windows can reuse without writing them to disk.", "Memoria disponibilă include pagini cache pe care Windows le poate reutiliza fără scriere pe disc.");
             usageBar.UsedPercent = Math.Max(0, Math.Min(100, 100 - availablePercent));
             history.Add(100 - availablePercent);
             if (history.Count > 60) history.RemoveAt(0);
@@ -436,9 +433,7 @@ namespace NetworkMonitorApp
             {
                 int rowIndex = processGrid.Rows.Add(item.Name, MemoryOptimizerPolicy.FormatBytes(item.WorkingSetBytes, language), MemoryOptimizerPolicy.FormatBytes(item.PrivateBytes, language), item.ProcessId.ToString(CultureInfo.InvariantCulture));
                 processGrid.Rows[rowIndex].Tag = item;
-                if (!item.CanClose) processGrid.Rows[rowIndex].Cells[0].ToolTipText = language == AppLanguage.Romanian
-                    ? "Acest proces nu are o fereastră de aplicație închisă în siguranță sau este protejat de Windows."
-                    : "This process has no safely closable app window or is protected by Windows.";
+                if (!item.CanClose) processGrid.Rows[rowIndex].Cells[0].ToolTipText = Localization.Pair(language, "This process has no safely closable app window or is protected by Windows.", "Acest proces nu are o fereastră de aplicație închisă în siguranță sau este protejat de Windows.");
             }
             processGrid.ClearSelection();
             if (processGrid.Rows.Count > 0)

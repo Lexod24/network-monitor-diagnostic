@@ -8,6 +8,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace NetworkMonitorApp
 {
@@ -49,14 +50,27 @@ namespace NetworkMonitorApp
                 if (helperProcess == null) throw new InvalidOperationException("The elevated helper did not start.");
 
                 IAsyncResult pending = pipe.BeginWaitForConnection(null, null);
-                if (!pending.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(30)))
-                    throw new TimeoutException("The elevated helper did not connect to its private pipe.");
+                DateTime connectionDeadline = DateTime.UtcNow.AddSeconds(30);
+                while (!pending.AsyncWaitHandle.WaitOne(250))
+                {
+                    try
+                    {
+                        if (helperProcess.HasExited)
+                        {
+                            string detail = ReadHelperStartupFailure(pipeName);
+                            throw new InvalidOperationException("The elevated memory helper exited before connecting (exit code " + helperProcess.ExitCode.ToString(CultureInfo.InvariantCulture) + ")" +
+                                (String.IsNullOrWhiteSpace(detail) ? "." : ": " + detail));
+                        }
+                    }
+                    catch (InvalidOperationException) { throw; }
+                    catch { }
+                    if (DateTime.UtcNow >= connectionDeadline)
+                        throw new TimeoutException("The elevated helper did not connect to its private pipe within 30 seconds.");
+                }
                 pipe.EndWaitForConnection(pending);
                 reader = new StreamReader(pipe, new UTF8Encoding(false), false, 1024, true);
                 writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, true) { AutoFlush = true };
-                pipe.ReadTimeout = 1500;
-                pipe.WriteTimeout = 1500;
-                if (!String.Equals(reader.ReadLine(), "READY", StringComparison.Ordinal))
+                if (!String.Equals(ReadResponseLine(5000), "READY", StringComparison.Ordinal))
                     throw new InvalidDataException("The elevated helper did not complete its handshake.");
             }
         }
@@ -78,7 +92,7 @@ namespace NetworkMonitorApp
                         .Append(Convert.ToBase64String(Encoding.UTF8.GetBytes(item.Name ?? String.Empty)));
                 }
                 writer.WriteLine(payload.ToString());
-                string response = reader.ReadLine();
+                string response = ReadResponseLine(1500);
                 if (String.IsNullOrEmpty(response)) throw new IOException("The elevated helper disconnected.");
                 string[] fields = response.Split('|');
                 int trimmed;
@@ -89,30 +103,30 @@ namespace NetworkMonitorApp
             }
         }
 
-        internal HardwareTemperatureResult ReadTemperatures()
+        private string ReadResponseLine(int timeoutMilliseconds)
         {
-            lock (gate)
+            Task<string> pending = reader.ReadLineAsync();
+            if (!pending.Wait(timeoutMilliseconds))
             {
-                if (!IsConnected) return null;
-                pipe.ReadTimeout = 30000;
-                try
-                {
-                    writer.WriteLine("SENSORS");
-                    string response = reader.ReadLine();
-                    string[] fields = (response ?? String.Empty).Split('|');
-                    double cpu, gpu;
-                    if (fields.Length != 3 || fields[0] != "TEMP") throw new InvalidDataException("The elevated helper returned an invalid sensor response.");
-                    return new HardwareTemperatureResult
-                    {
-                        CpuCelsius = Double.TryParse(fields[1], NumberStyles.Float, CultureInfo.InvariantCulture, out cpu) ? (double?)cpu : null,
-                        GpuCelsius = Double.TryParse(fields[2], NumberStyles.Float, CultureInfo.InvariantCulture, out gpu) ? (double?)gpu : null
-                    };
-                }
-                finally { pipe.ReadTimeout = 1500; }
+                try { pipe.Dispose(); } catch { }
+                throw new TimeoutException("The elevated helper did not respond within " + timeoutMilliseconds.ToString(CultureInfo.InvariantCulture) + " ms.");
             }
+            return pending.GetAwaiter().GetResult();
         }
 
         internal static bool IsValidHelperImageLength(long length) { return length >= 4096 && length <= 8L * 1024L * 1024L; }
+
+        private static string ReadHelperStartupFailure(string pipeName)
+        {
+            try
+            {
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NetworkMonitor", "Logs", "memory-helper-" + pipeName + ".log");
+                if (!File.Exists(path)) return null;
+                string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+                return lines.Length < 2 ? null : lines[lines.Length - 1];
+            }
+            catch { return null; }
+        }
 
         private static string EnsureHelper()
         {
@@ -194,9 +208,4 @@ namespace NetworkMonitorApp
         internal long EstimatedBytes;
     }
 
-    internal sealed class HardwareTemperatureResult
-    {
-        internal double? CpuCelsius;
-        internal double? GpuCelsius;
-    }
 }

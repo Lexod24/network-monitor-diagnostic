@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -13,12 +12,6 @@ namespace NetworkMonitorApp
 {
     internal static class HardwareAlertPolicy
     {
-        internal static int TemperatureSeverity(double? celsius, double warning, double critical)
-        {
-            if (!celsius.HasValue || Double.IsNaN(celsius.Value) || Double.IsInfinity(celsius.Value) || celsius.Value < -20 || celsius.Value > 150) return 0;
-            return celsius.Value >= critical ? 2 : celsius.Value >= warning ? 1 : 0;
-        }
-
         internal static int DiskSeverity(long? freeBytes, long totalBytes, bool systemDrive)
         {
             if (!freeBytes.HasValue || totalBytes <= 0 || freeBytes.Value < 0) return 0;
@@ -39,14 +32,42 @@ namespace NetworkMonitorApp
         }
     }
 
+    internal static class HardwareUsagePolicy
+    {
+        internal const string GpuEngineQuery = "SELECT Name, UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine";
+
+        internal static double? AggregateGpuEngineUsage(IEnumerable<KeyValuePair<string, double>> engines)
+        {
+            if (engines == null) return null;
+            Dictionary<string, double> totals = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, double> engine in engines)
+            {
+                double value = engine.Value;
+                if (Double.IsNaN(value) || Double.IsInfinity(value) || value < 0 || value > 100) continue;
+                string name = engine.Key ?? String.Empty;
+                int adapterStart = name.IndexOf("_luid_", StringComparison.OrdinalIgnoreCase);
+                string key = adapterStart >= 0 ? name.Substring(adapterStart) : name;
+                double current;
+                totals.TryGetValue(key, out current);
+                totals[key] = Math.Min(100.0, current + value);
+            }
+            bool found = false;
+            double maximum = 0;
+            foreach (double value in totals.Values)
+            {
+                if (!found || value > maximum) maximum = value;
+                found = true;
+            }
+            return found ? (double?)maximum : null;
+        }
+    }
+
     internal sealed class SystemHealthPage : Panel
     {
-        private readonly Label cpuValue, gpuValue, cpuTempValue, gpuTempValue, configValue, statusValue;
-        private readonly Label titleLabel, subtitleLabel, diskHeading, configHeading, cpuHeading, gpuHeading, cpuTempCaption, gpuTempCaption;
+        private readonly Label cpuValue, gpuValue, configValue, statusValue;
+        private readonly Label titleLabel, subtitleLabel, diskHeading, configHeading, cpuHeading, gpuHeading;
         private readonly HardwareUsageBar cpuUsageBar, gpuUsageBar;
         private readonly DriveOverviewPanel diskValue;
-        private readonly GlassButton sensorHelperButton;
-        private readonly MemoryAdminHelperClient sensorHelper = new MemoryAdminHelperClient();
         private readonly List<Control> metricCards = new List<Control>();
         private readonly Control diskSurface, configSurface;
         private readonly NotifyIcon notifications;
@@ -55,42 +76,32 @@ namespace NetworkMonitorApp
         private readonly Dictionary<string, DateTime> alertTimes = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private AppLanguage language = AppLanguage.English;
         private int refreshInProgress;
-        private bool sensorStartAttempted;
-        private bool sensorStartFailed;
+        private int configurationHeight = 138;
 
-        internal SystemHealthPage()
+        internal SystemHealthPage(NotifyIcon sharedNotifications)
         {
             Dock = DockStyle.Fill; AutoScroll = true; BackColor = Color.FromArgb(12, 15, 18);
             titleLabel = new Label { Location = new Point(24, 20), Size = new Size(600, 34), Font = new Font("Segoe UI Semibold", 20F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, Text = "System health" };
             subtitleLabel = new Label { Location = new Point(26, 58), Size = new Size(900, 30), Font = new Font("Segoe UI", 9F), ForeColor = LiquidGlassTheme.MutedText, Text = "Hardware telemetry and proactive alerts" };
             Controls.Add(titleLabel); Controls.Add(subtitleLabel);
 
-            metricCards.Add(MakeCard("PROCESSOR", Color.FromArgb(103, 226, 199), out cpuHeading, out cpuValue, out cpuTempCaption, out cpuTempValue, out cpuUsageBar));
-            metricCards.Add(MakeCard("GRAPHICS", Color.FromArgb(131, 190, 245), out gpuHeading, out gpuValue, out gpuTempCaption, out gpuTempValue, out gpuUsageBar));
+            metricCards.Add(MakeCard("PROCESSOR", Color.FromArgb(114, 204, 255), out cpuHeading, out cpuValue, out cpuUsageBar));
+            metricCards.Add(MakeCard("GRAPHICS", Color.FromArgb(157, 177, 255), out gpuHeading, out gpuValue, out gpuUsageBar));
             diskHeading = MakeHeading("Storage");
             diskValue = MakeDriveSurface(out diskSurface);
             configHeading = MakeHeading("Computer configuration");
             configValue = MakeSurface(out configSurface);
             statusValue = new Label { ForeColor = Color.FromArgb(158, 171, 170), Font = new Font("Segoe UI", 8.5F), AutoEllipsis = true };
-            sensorHelperButton = new GlassButton { Size = new Size(150, 30), BackColor = Color.FromArgb(30, 38, 40), ForeColor = Color.FromArgb(228, 237, 233), Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), Cursor = Cursors.Hand, Visible = false };
-            sensorHelperButton.Click += StartSensorHelper;
-            Controls.Add(sensorHelperButton);
             Controls.Add(diskHeading); Controls.Add(configHeading); Controls.Add(statusValue);
             Controls.Add(diskSurface); Controls.Add(configSurface);
             AutoScrollMinSize = new Size(0, 760);
 
-            Icon icon = null;
-            try { icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-            notifications = new NotifyIcon { Icon = icon ?? SystemIcons.Application, Visible = true, Text = "Network & System Monitor" };
+            if (sharedNotifications == null) throw new ArgumentNullException("sharedNotifications");
+            notifications = sharedNotifications;
             refreshTimer = new System.Windows.Forms.Timer { Interval = 5000 };
             refreshTimer.Tick += delegate { RefreshHardware(); };
             ClientSizeChanged += delegate { ArrangeLayout(); };
-            VisibleChanged += delegate
-            {
-                if (Visible && !sensorStartAttempted && !IsDisposed)
-                    BeginInvoke(new MethodInvoker(delegate { if (Visible && !sensorStartAttempted && !IsDisposed) StartSensorHelper(null, EventArgs.Empty); }));
-            };
-            Disposed += delegate { refreshTimer.Stop(); refreshTimer.Dispose(); notifications.Visible = false; notifications.Dispose(); if (icon != null) icon.Dispose(); sensorHelper.Dispose(); };
+            Disposed += delegate { refreshTimer.Stop(); refreshTimer.Dispose(); };
             RefreshLanguage();
             ArrangeLayout();
             RefreshHardware();
@@ -99,15 +110,13 @@ namespace NetworkMonitorApp
 
         internal AppLanguage Language { get { return language; } set { language = value; RefreshLanguage(); RefreshHardware(); } }
 
-        private Control MakeCard(string caption, Color accent, out Label heading, out Label usage, out Label temperatureCaption, out Label temperature, out HardwareUsageBar usageBar)
+        private Control MakeCard(string caption, Color accent, out Label heading, out Label usage, out HardwareUsageBar usageBar)
         {
-            SoftSurfacePanel card = new SoftSurfacePanel { CornerRadius = 17, BorderColor = Color.FromArgb(61, 72, 75), FillTopColor = Color.FromArgb(255, 31, 39, 42), FillBottomColor = Color.FromArgb(255, 21, 27, 30), HighlightColor = Color.FromArgb(70, accent.R, accent.G, accent.B), Padding = new Padding(16) };
-            heading = new Label { Text = caption, Location = new Point(18, 12), Size = new Size(280, 19), ForeColor = Color.FromArgb(167, 180, 177), Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), AutoEllipsis = true };
-            usage = new Label { Text = "—", Location = new Point(18, 34), Size = new Size(190, 49), ForeColor = Color.FromArgb(242, 246, 244), Font = new Font("Segoe UI Semibold", 25F, FontStyle.Bold), AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
-            temperatureCaption = new Label { Text = "TEMPERATURE", Location = new Point(18, 86), Size = new Size(110, 18), ForeColor = Color.FromArgb(153, 165, 165), Font = new Font("Segoe UI", 8F), AutoEllipsis = true };
-            temperature = new Label { Text = "—", Location = new Point(128, 83), Size = new Size(200, 22), ForeColor = accent, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), AutoEllipsis = true };
-            usageBar = new HardwareUsageBar(accent) { Location = new Point(18, 113), Size = new Size(300, 9), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
-            card.Controls.Add(heading); card.Controls.Add(usage); card.Controls.Add(temperatureCaption); card.Controls.Add(temperature); card.Controls.Add(usageBar); Controls.Add(card);
+            SoftSurfacePanel card = new SoftSurfacePanel { CornerRadius = 19, BorderColor = LiquidGlassTheme.Stroke, FillTopColor = LiquidGlassTheme.GlassTop, FillBottomColor = LiquidGlassTheme.GlassBottom, HighlightColor = Color.FromArgb(100, accent.R, accent.G, accent.B), Padding = new Padding(16) };
+            heading = new Label { Text = caption, Location = new Point(18, 12), Size = new Size(280, 19), ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), AutoEllipsis = true };
+            usage = new Label { Text = "—", Location = new Point(18, 34), Size = new Size(190, 49), ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 25F, FontStyle.Bold), AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+            usageBar = new HardwareUsageBar(accent) { Location = new Point(18, 85), Size = new Size(300, 9), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
+            card.Controls.Add(heading); card.Controls.Add(usage); card.Controls.Add(usageBar); Controls.Add(card);
             return card;
         }
 
@@ -119,14 +128,14 @@ namespace NetworkMonitorApp
 
         private Label MakeSurface(out Control surfaceControl)
         {
-            SoftSurfacePanel surface = new SoftSurfacePanel { CornerRadius = 16, BorderColor = Color.FromArgb(61, 72, 75), FillTopColor = Color.FromArgb(255, 27, 34, 37), FillBottomColor = Color.FromArgb(255, 19, 24, 27), HighlightColor = Color.FromArgb(45, 193, 221, 208), Padding = new Padding(16) };
-            Label label = new Label { Dock = DockStyle.Fill, ForeColor = Color.FromArgb(215, 224, 222), Font = new Font("Segoe UI", 9F), AutoEllipsis = false };
+            SoftSurfacePanel surface = new SoftSurfacePanel { CornerRadius = 18, BorderColor = LiquidGlassTheme.Stroke, FillTopColor = LiquidGlassTheme.GlassTop, FillBottomColor = LiquidGlassTheme.GlassBottom, HighlightColor = Color.FromArgb(55, 131, 158, 255), Padding = new Padding(16) };
+            Label label = new Label { Dock = DockStyle.Fill, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 9F), AutoEllipsis = false };
             surface.Controls.Add(label); surfaceControl = surface; return label;
         }
 
         private DriveOverviewPanel MakeDriveSurface(out Control surfaceControl)
         {
-            SoftSurfacePanel surface = new SoftSurfacePanel { CornerRadius = 16, BorderColor = Color.FromArgb(61, 72, 75), FillTopColor = Color.FromArgb(255, 27, 34, 37), FillBottomColor = Color.FromArgb(255, 19, 24, 27), HighlightColor = Color.FromArgb(45, 193, 221, 208), Padding = new Padding(10) };
+            SoftSurfacePanel surface = new SoftSurfacePanel { CornerRadius = 18, BorderColor = LiquidGlassTheme.Stroke, FillTopColor = LiquidGlassTheme.GlassTop, FillBottomColor = LiquidGlassTheme.GlassBottom, HighlightColor = Color.FromArgb(55, 131, 158, 255), Padding = new Padding(10) };
             DriveOverviewPanel panel = new DriveOverviewPanel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
             surface.Controls.Add(panel); surfaceControl = surface; return panel;
         }
@@ -136,21 +145,21 @@ namespace NetworkMonitorApp
             int width = Math.Max(360, ClientSize.Width - 48 - (VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0));
             int cardWidth = Math.Max(150, (width - 12) / 2);
             bool stacked = width < 620;
-            const int cardHeight = 138;
+            const int cardHeight = 110;
             const int cardsY = 91;
             for (int i = 0; i < metricCards.Count; i++)
             {
                 int row = stacked ? i : 0;
                 int column = stacked ? 0 : i;
-                metricCards[i].Location = new Point(24 + column * (cardWidth + 12), cardsY + row * (cardHeight + 12));
-                metricCards[i].Size = new Size(stacked ? width : cardWidth, cardHeight);
-                foreach (Control child in metricCards[i].Controls)
-                {
-                    child.Width = Math.Max(100, metricCards[i].ClientSize.Width - 36);
-                    if (child is HardwareUsageBar) child.Location = new Point(18, cardHeight - 23);
-                }
+                Control card = metricCards[i];
+                card.Location = new Point(24 + column * (cardWidth + 12), cardsY + row * (cardHeight + 12));
+                card.Size = new Size(stacked ? width : cardWidth, cardHeight);
+                Label heading = i == 0 ? cpuHeading : gpuHeading;
+                HardwareUsageBar usageBar = i == 0 ? cpuUsageBar : gpuUsageBar;
+                heading.Width = Math.Max(100, card.ClientSize.Width - 36);
+                usageBar.Width = Math.Max(80, card.ClientSize.Width - usageBar.Left - 18);
+                usageBar.Location = new Point(18, cardHeight - 23);
             }
-            sensorHelperButton.Location = new Point(Math.Max(24, ClientSize.Width - sensorHelperButton.Width - 28), 49);
             int storageY = cardsY + (stacked ? 2 * cardHeight + 12 : cardHeight) + 22;
             diskHeading.Location = new Point(24, storageY);
             diskSurface.Location = new Point(24, storageY + 31);
@@ -159,64 +168,20 @@ namespace NetworkMonitorApp
             diskSurface.Size = new Size(width, driveHeight);
             int configY = storageY + 31 + driveHeight + 18;
             configHeading.Location = new Point(24, configY);
-            configSurface.Location = new Point(24, configY + 31); configSurface.Size = new Size(width, 138);
-            statusValue.Location = new Point(26, configY + 178); statusValue.Size = new Size(width - 4, 35);
-            AutoScrollMinSize = new Size(0, configY + 218);
+            configSurface.Location = new Point(24, configY + 31); configSurface.Size = new Size(width, configurationHeight);
+            statusValue.Location = new Point(26, configY + 41 + configurationHeight); statusValue.Size = new Size(width - 4, 35);
+            AutoScrollMinSize = new Size(0, configY + 81 + configurationHeight);
         }
 
         private void RefreshLanguage()
         {
-            bool ro = language == AppLanguage.Romanian;
-            titleLabel.Text = ro ? "Sănătatea sistemului" : "System health";
-            subtitleLabel.Text = ro ? "Utilizare, temperaturi și spațiu de stocare, actualizate automat" : "Usage, temperatures and storage, refreshed automatically";
-            cpuHeading.Text = ro ? "PROCESOR" : "PROCESSOR";
-            gpuHeading.Text = ro ? "GRAFICĂ" : "GRAPHICS";
-            cpuTempCaption.Text = ro ? "TEMPERATURĂ CPU" : "CPU TEMPERATURE";
-            gpuTempCaption.Text = ro ? "TEMPERATURĂ GPU" : "GPU TEMPERATURE";
-            diskHeading.Text = ro ? "Stocare" : "Storage";
-            configHeading.Text = ro ? "Configurația calculatorului" : "Computer configuration";
-            sensorHelperButton.Text = ro ? "Reîncearcă senzorii" : "Retry sensor access";
-            sensorHelperButton.Enabled = !sensorHelper.IsConnected;
-            sensorHelperButton.Visible = sensorStartFailed && !sensorHelper.IsConnected;
+            titleLabel.Text = Localization.Get(language, "SystemHealthTitle");
+            subtitleLabel.Text = Localization.Get(language, "SystemHealthSubtitle");
+            cpuHeading.Text = Localization.Get(language, "SystemProcessor");
+            gpuHeading.Text = Localization.Get(language, "SystemGraphics");
+            diskHeading.Text = Localization.Get(language, "SystemStorage");
+            configHeading.Text = Localization.Get(language, "SystemConfiguration");
             diskValue.Language = language;
-        }
-
-        private void StartSensorHelper(object sender, EventArgs e)
-        {
-            if (sensorHelper.IsConnected) return;
-            sensorStartAttempted = true;
-            sensorStartFailed = false;
-            sensorHelperButton.Visible = false;
-            sensorHelperButton.Enabled = false;
-            statusValue.Text = language == AppLanguage.Romanian
-                ? "Conectez automat senzorii hardware. Windows poate cere confirmarea UAC..."
-                : "Connecting to hardware sensors automatically. Windows may request UAC approval...";
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                Exception failure = null;
-                try { sensorHelper.Start(); }
-                catch (Exception ex) { failure = ex; sensorHelper.Dispose(); }
-                if (IsDisposed || !IsHandleCreated) return;
-                BeginInvoke(new MethodInvoker(delegate
-                {
-                    if (failure != null)
-                    {
-                        sensorHelperButton.Enabled = true;
-                        sensorStartFailed = true;
-                        sensorHelperButton.Visible = true;
-                        Win32Exception win32 = failure as Win32Exception;
-                        statusValue.Text = win32 != null && win32.NativeErrorCode == 1223
-                            ? (language == AppLanguage.Romanian ? "Confirmarea UAC a fost anulată. Apasă «Reîncearcă senzorii» pentru conectare." : "UAC was cancelled. Select “Retry sensor access” to reconnect.")
-                            : (language == AppLanguage.Romanian ? "Citirea senzorilor nu a pornit: " : "Sensor access did not start: ") + failure.Message;
-                        return;
-                    }
-                    RefreshLanguage();
-                    statusValue.Text = language == AppLanguage.Romanian
-                        ? "Senzorii se actualizează automat la fiecare 5 secunde cât timp aplicația este deschisă."
-                        : "Sensors refresh automatically every 5 seconds while this app is open.";
-                    RefreshHardware();
-                }));
-            });
         }
 
         private void RefreshHardware()
@@ -228,8 +193,6 @@ namespace NetworkMonitorApp
                 try
                 {
                     double? cpu = ReadCpuUsage(), gpu = ReadGpuUsage();
-                    TemperatureSnapshot temperatures = ReadTemperatures();
-                    double? cpuTemp = temperatures.Cpu, gpuTemp = temperatures.Gpu;
                     List<HardwareAlert> diskAlerts = new List<HardwareAlert>();
                     List<DriveMetric> drives = BuildDriveSummary(requestedLanguage, diskAlerts);
                     string config = BuildConfiguration(requestedLanguage);
@@ -238,19 +201,13 @@ namespace NetworkMonitorApp
                         cpuValue.Text = FormatPercent(cpu); gpuValue.Text = FormatPercent(gpu);
                         cpuUsageBar.SetValue(cpu);
                         gpuUsageBar.SetValue(gpu);
-                        cpuTempValue.Text = FormatTemperature(cpuTemp); gpuTempValue.Text = FormatTemperature(gpuTemp);
                         int previousDriveCount = diskValue.DriveCount;
                         diskValue.SetDrives(drives, language);
                         configValue.Text = config;
                         if (previousDriveCount != diskValue.DriveCount) ArrangeLayout();
-                        string sensorNote = temperatures.Cpu.HasValue || temperatures.Gpu.HasValue
-                            ? (language == AppLanguage.Romanian ? "Temperaturile se citesc automat prin senzorii hardware." : "Temperatures are read automatically from hardware sensors.")
-                            : (language == AppLanguage.Romanian ? "Senzorii hardware nu au returnat încă temperaturi." : "Hardware sensors have not returned temperatures yet.");
-                        if (!sensorStartAttempted) sensorNote = language == AppLanguage.Romanian ? "Senzorii se conectează automat la deschiderea acestei pagini." : "Sensors connect automatically when this page opens.";
-                        else if (sensorStartFailed) sensorNote = language == AppLanguage.Romanian ? "Citirea automată nu a pornit; verifică mesajul UAC sau reîncearcă." : "Automatic sensor access did not start; check the UAC prompt or retry.";
-                        statusValue.Text = (language == AppLanguage.Romanian ? "Actualizat " : "Updated ") + DateTime.Now.ToString("HH:mm:ss", CultureInfo.CurrentCulture) + " · " + sensorNote;
-                        CheckTemperatureAlert("CPU", cpuTemp, 90, 100);
-                        CheckTemperatureAlert("GPU", gpuTemp, 85, 95);
+                        configurationHeight = Math.Min(520, Math.Max(170, 24 + config.Split(new[] { Environment.NewLine }, StringSplitOptions.None).Length * 18));
+                        if (previousDriveCount != diskValue.DriveCount || configurationHeight != configSurface.Height) ArrangeLayout();
+                        statusValue.Text = Localization.Pair(language, "Automatically updated ", "Actualizat automat ") + DateTime.Now.ToString("HH:mm:ss", CultureInfo.CurrentCulture);
                         foreach (HardwareAlert alert in diskAlerts) CheckAlert(alert.Key, alert.Severity, alert.Message);
                         Interlocked.Exchange(ref refreshInProgress, 0);
                     }));
@@ -260,7 +217,7 @@ namespace NetworkMonitorApp
                 {
                     if (!IsDisposed && IsHandleCreated) BeginInvoke(new MethodInvoker(delegate
                     {
-                        statusValue.Text = (language == AppLanguage.Romanian ? "Citirea unor date hardware a eșuat: " : "Some hardware readings failed: ") + ex.Message;
+                        statusValue.Text = Localization.Pair(language, "Some hardware readings failed: ", "Citirea unor date hardware a eșuat: ") + ex.Message;
                         Interlocked.Exchange(ref refreshInProgress, 0);
                     }));
                     else Interlocked.Exchange(ref refreshInProgress, 0);
@@ -283,54 +240,13 @@ namespace NetworkMonitorApp
         {
             try
             {
-                double total = 0; bool found = false;
-                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine"))
-                    foreach (ManagementObject item in searcher.Get()) { total += Convert.ToDouble(item["UtilizationPercentage"], CultureInfo.InvariantCulture); found = true; }
-                return found ? (double?)Math.Min(100.0, total) : null;
+                List<KeyValuePair<string, double>> engines = new List<KeyValuePair<string, double>>();
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(HardwareUsagePolicy.GpuEngineQuery))
+                    foreach (ManagementObject item in searcher.Get())
+                        engines.Add(new KeyValuePair<string, double>(Convert.ToString(item["Name"], CultureInfo.InvariantCulture), Convert.ToDouble(item["UtilizationPercentage"], CultureInfo.InvariantCulture)));
+                return HardwareUsagePolicy.AggregateGpuEngineUsage(engines);
             }
             catch { return null; }
-        }
-
-        // The elevated helper reads chip and graphics sensors through LibreHardwareMonitor.
-        private TemperatureSnapshot ReadTemperatures()
-        {
-            TemperatureSnapshot result = new TemperatureSnapshot();
-            if (sensorHelper.IsConnected)
-            {
-                try
-                {
-                    HardwareTemperatureResult elevated = sensorHelper.ReadTemperatures();
-                    result.Cpu = elevated == null ? null : elevated.CpuCelsius;
-                    result.Gpu = elevated == null ? null : elevated.GpuCelsius;
-                    result.Status = result.Cpu.HasValue || result.Gpu.HasValue ? "available" : "missing";
-                    return result;
-                }
-                catch { result.Status = "missing"; return result; }
-            }
-            bool recognized = false;
-            try
-            {
-                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("root\\wmi", "SELECT CurrentTemperature, InstanceName FROM MSAcpi_ThermalZoneTemperature"))
-                    foreach (ManagementObject item in searcher.Get())
-                    {
-                        string name = Convert.ToString(item["InstanceName"], CultureInfo.InvariantCulture) ?? String.Empty;
-                        string component = name.IndexOf("CPU", StringComparison.OrdinalIgnoreCase) >= 0 ? "CPU" : name.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) >= 0 ? "GPU" : null;
-                        if (component == null) continue;
-                        double kelvinTenths = Convert.ToDouble(item["CurrentTemperature"], CultureInfo.InvariantCulture);
-                        double celsius = (kelvinTenths / 10.0) - 273.15;
-                        if (celsius < -20 || celsius > 150) continue;
-                        recognized = true;
-                        if (component == "CPU" && !result.Cpu.HasValue) result.Cpu = celsius;
-                        if (component == "GPU" && !result.Gpu.HasValue) result.Gpu = celsius;
-                    }
-            }
-            catch (Exception ex)
-            {
-                result.Status = ex.Message.IndexOf("denied", StringComparison.OrdinalIgnoreCase) >= 0 || ex.Message.IndexOf("refuzat", StringComparison.OrdinalIgnoreCase) >= 0 ? "denied" : "missing";
-                return result;
-            }
-            result.Status = recognized ? "available" : "missing";
-            return result;
         }
 
         private List<DriveMetric> BuildDriveSummary(AppLanguage currentLanguage, List<HardwareAlert> alerts)
@@ -341,7 +257,7 @@ namespace NetworkMonitorApp
                 long total = drive.TotalSize, free = drive.AvailableFreeSpace;
                 bool system = String.Equals(Path.GetPathRoot(Environment.SystemDirectory), drive.Name, StringComparison.OrdinalIgnoreCase);
                 int severity = HardwareAlertPolicy.DiskSeverity(free, total, system);
-                alerts.Add(new HardwareAlert { Key = "disk:" + drive.Name, Severity = severity, Message = (currentLanguage == AppLanguage.Romanian ? "Spațiu redus pe " : "Low disk space on ") + drive.Name + ": " + FormatBytes(free) + (currentLanguage == AppLanguage.Romanian ? " liberi" : " free") });
+                alerts.Add(new HardwareAlert { Key = "disk:" + drive.Name, Severity = severity, Message = Localization.Pair(currentLanguage, "Low disk space on ", "Spațiu redus pe ") + drive.Name + ": " + FormatBytes(free) + Localization.Pair(currentLanguage, " free", " liberi") });
                 drives.Add(new DriveMetric { Name = drive.Name.TrimEnd('\\'), TotalBytes = total, FreeBytes = free, IsSystem = system, Severity = severity });
             }
             return drives;
@@ -356,12 +272,99 @@ namespace NetworkMonitorApp
             string board = FirstValue("SELECT Manufacturer, Product FROM Win32_BaseBoard", "Manufacturer") + " " + FirstValue("SELECT Product FROM Win32_BaseBoard", "Product");
             string ramText;
             long ram;
-            ramText = Int64.TryParse(memory, NumberStyles.Integer, CultureInfo.InvariantCulture, out ram) ? FormatBytes(ram) : (currentLanguage == AppLanguage.Romanian ? "indisponibilă" : "unavailable");
-            return (currentLanguage == AppLanguage.Romanian ? "Procesor: " : "Processor: ") + EmptyFallback(cpu) + Environment.NewLine +
-                (currentLanguage == AppLanguage.Romanian ? "Placă video: " : "Graphics: ") + EmptyFallback(gpu) + Environment.NewLine +
-                (currentLanguage == AppLanguage.Romanian ? "Memorie RAM instalată: " : "Installed RAM: ") + ramText + Environment.NewLine +
-                (currentLanguage == AppLanguage.Romanian ? "Sistem: " : "Operating system: ") + EmptyFallback(os) + Environment.NewLine +
-                (currentLanguage == AppLanguage.Romanian ? "Placă de bază: " : "Baseboard: ") + EmptyFallback(board.Trim());
+            ramText = Int64.TryParse(memory, NumberStyles.Integer, CultureInfo.InvariantCulture, out ram) ? FormatBytes(ram) : Localization.Pair(currentLanguage, "unavailable", "indisponibilă");
+            List<string> lines = new List<string>();
+            lines.Add(Localization.Pair(currentLanguage, "Processor: ", "Procesor: ") + EmptyFallback(cpu));
+            lines.Add(Localization.Pair(currentLanguage, "Graphics: ", "Placă video: ") + EmptyFallback(gpu));
+            lines.Add(Localization.Pair(currentLanguage, "Installed RAM: ", "Memorie RAM instalată: ") + ramText);
+            lines.Add(Localization.Pair(currentLanguage, "Operating system: ", "Sistem: ") + EmptyFallback(os));
+            lines.Add(Localization.Pair(currentLanguage, "Baseboard: ", "Placă de bază: ") + EmptyFallback(board.Trim()));
+            AddPhysicalDiskLines(lines, currentLanguage);
+            AddDeviceLines(lines, Localization.Pair(currentLanguage, "Audio devices", "Plăci de sunet"), "SELECT Name, Status FROM Win32_SoundDevice", "Name", 8);
+            AddNetworkDeviceLines(lines, currentLanguage);
+            int usbControllers = CountDevices("SELECT DeviceID FROM Win32_USBController");
+            int usbDevices = CountDevices("SELECT DeviceID FROM Win32_PnPEntity WHERE PNPDeviceID LIKE 'USB%'");
+            lines.Add(Localization.Pair(currentLanguage, "USB detected: ", "USB detectat: ") + usbControllers.ToString(CultureInfo.CurrentCulture) + Localization.Pair(currentLanguage, "controllers, ", "controlere, ") + usbDevices.ToString(CultureInfo.CurrentCulture) + Localization.Pair(currentLanguage, "devices (not a physical port count)", "dispozitive (nu reprezintă numărul mufelor fizice)"));
+            lines.Add(Localization.Pair(currentLanguage, "Physical HDMI/USB-C port counts are not reliably exposed by Windows.", "Numărul mufelor HDMI/USB-C nu este expus fiabil de Windows."));
+            return String.Join(Environment.NewLine, lines.ToArray());
+        }
+
+        private static void AddDeviceLines(List<string> lines, string heading, string query, string property, int maximum)
+        {
+            List<string> values = ReadValues(query, property, maximum);
+            lines.Add(heading + ": " + (values.Count == 0 ? "—" : String.Join("; ", values.ToArray())));
+        }
+
+        private static void AddPhysicalDiskLines(List<string> lines, AppLanguage language)
+        {
+            List<string> disks = new List<string>();
+            try
+            {
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT Model, InterfaceType, Size FROM Win32_DiskDrive"))
+                    foreach (ManagementObject item in searcher.Get())
+                    {
+                        string model = Convert.ToString(item["Model"], CultureInfo.InvariantCulture);
+                        if (String.IsNullOrWhiteSpace(model)) continue;
+                        string detail = model.Trim();
+                        long size;
+                        string rawSize = Convert.ToString(item["Size"], CultureInfo.InvariantCulture);
+                        if (Int64.TryParse(rawSize, NumberStyles.Integer, CultureInfo.InvariantCulture, out size) && size > 0) detail += " · " + FormatBytes(size);
+                        string interfaceType = Convert.ToString(item["InterfaceType"], CultureInfo.InvariantCulture);
+                        if (!String.IsNullOrWhiteSpace(interfaceType)) detail += " · " + interfaceType.Trim();
+                        disks.Add(detail);
+                        if (disks.Count >= 8) break;
+                    }
+            }
+            catch { }
+            lines.Add(Localization.Pair(language, "Physical drives: ", "Discuri fizice: ") + (disks.Count == 0 ? "—" : String.Join("; ", disks.ToArray())));
+        }
+
+        private static void AddNetworkDeviceLines(List<string> lines, AppLanguage language)
+        {
+            List<string> wired = new List<string>(), wireless = new List<string>(), other = new List<string>();
+            try
+            {
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher("SELECT Name, PhysicalAdapter, AdapterType FROM Win32_NetworkAdapter WHERE PhysicalAdapter=True"))
+                    foreach (ManagementObject item in searcher.Get())
+                    {
+                        string name = Convert.ToString(item["Name"], CultureInfo.InvariantCulture);
+                        if (String.IsNullOrWhiteSpace(name)) continue;
+                        string adapterType = Convert.ToString(item["AdapterType"], CultureInfo.InvariantCulture);
+                        string lowerType = (adapterType ?? String.Empty).ToLowerInvariant();
+                        string lowerName = name.ToLowerInvariant();
+                        bool wifi = lowerType.Contains("wireless") || lowerType.Contains("802.11") || lowerName.Contains("wi-fi") || lowerName.Contains("wifi") || lowerName.Contains("wireless") || lowerName.Contains("802.11") || lowerName.Contains("wlan");
+                        bool ethernet = lowerType.Contains("ethernet") || lowerType.Contains("802.3");
+                        List<string> target = wifi ? wireless : ethernet ? wired : other;
+                        if (!target.Contains(name)) target.Add(name);
+                    }
+            }
+            catch { }
+            lines.Add(Localization.Pair(language, "Wired network: ", "Rețea cablată: ") + (wired.Count == 0 ? "—" : String.Join("; ", wired.Take(8).ToArray())));
+            lines.Add(Localization.Pair(language, "Wireless: ", "Wi-Fi: ") + (wireless.Count == 0 ? "—" : String.Join("; ", wireless.Take(8).ToArray())));
+            lines.Add(Localization.Pair(language, "Other network adapters: ", "Alte adaptoare de rețea: ") + (other.Count == 0 ? "—" : String.Join("; ", other.Take(8).ToArray())));
+        }
+
+        private static List<string> ReadValues(string query, string property, int maximum)
+        {
+            List<string> values = new List<string>();
+            try
+            {
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(query))
+                    foreach (ManagementObject item in searcher.Get())
+                    {
+                        string value = Convert.ToString(item[property], CultureInfo.InvariantCulture);
+                        if (!String.IsNullOrWhiteSpace(value) && !values.Contains(value.Trim())) values.Add(value.Trim());
+                        if (values.Count >= maximum) break;
+                    }
+            }
+            catch { }
+            return values;
+        }
+
+        private static int CountDevices(string query)
+        {
+            try { using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(query)) return searcher.Get().Count; }
+            catch { return 0; }
         }
 
         private static string FirstValue(string query, string property)
@@ -369,14 +372,6 @@ namespace NetworkMonitorApp
             try { using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(query)) foreach (ManagementObject item in searcher.Get()) return Convert.ToString(item[property], CultureInfo.InvariantCulture); }
             catch { }
             return null;
-        }
-
-        private void CheckTemperatureAlert(string component, double? value, double warning, double critical)
-        {
-            int severity = HardwareAlertPolicy.TemperatureSeverity(value, warning, critical);
-            string message = severity == 2 ? component + (language == AppLanguage.Romanian ? " a depășit temperatura critică: " : " reached a critical temperature: ") + FormatTemperature(value)
-                : component + (language == AppLanguage.Romanian ? " are temperatură ridicată: " : " temperature is high: ") + FormatTemperature(value);
-            CheckAlert("temp:" + component, severity, message);
         }
 
         private void CheckAlert(string key, int severity, string message)
@@ -395,7 +390,6 @@ namespace NetworkMonitorApp
         }
 
         private static string FormatPercent(double? value) { return value.HasValue && !Double.IsNaN(value.Value) ? value.Value.ToString("0", CultureInfo.CurrentCulture) + "%" : "—"; }
-        private string FormatTemperature(double? value) { return value.HasValue ? value.Value.ToString("0.0", CultureInfo.CurrentCulture) + " °C" : (language == AppLanguage.Romanian ? "Indisponibilă" : "Unavailable"); }
         private static string EmptyFallback(string value) { return String.IsNullOrWhiteSpace(value) ? "—" : value.Trim(); }
         private static string FormatBytes(long bytes)
         {
@@ -443,7 +437,7 @@ namespace NetworkMonitorApp
                 if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
                 e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                 Rectangle track = new Rectangle(0, 1, ClientSize.Width, Math.Max(4, ClientSize.Height - 3));
-                using (SolidBrush background = new SolidBrush(Color.FromArgb(255, 40, 48, 50)))
+                using (SolidBrush background = new SolidBrush(Color.FromArgb(255, 35, 48, 69)))
                     e.Graphics.FillPath(background, RoundedRectangle(track, track.Height / 2));
                 if (value.HasValue && value.Value > 0)
                 {
@@ -488,10 +482,9 @@ namespace NetworkMonitorApp
             {
                 base.OnPaint(e);
                 e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                bool ro = language == AppLanguage.Romanian;
                 if (drives.Count == 0)
                 {
-                    TextRenderer.DrawText(e.Graphics, ro ? "Nu au fost găsite volume fixe disponibile." : "No fixed drives are available.", Font, ClientRectangle, Color.FromArgb(168, 180, 178), TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                    TextRenderer.DrawText(e.Graphics, Localization.Pair(language, "No fixed drives are available.", "Nu au fost găsite volume fixe disponibile."), Font, ClientRectangle, Color.FromArgb(168, 180, 178), TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
                     return;
                 }
                 using (Font driveFont = new Font("Segoe UI Semibold", 9.5F, FontStyle.Bold))
@@ -512,16 +505,14 @@ namespace NetworkMonitorApp
                             {
                                 e.Graphics.FillPath(fill, path); e.Graphics.DrawPath(edge, path);
                             }
-                            TextRenderer.DrawText(e.Graphics, ro ? "WINDOWS" : "SYSTEM", badgeFont, badge, Color.FromArgb(173, 235, 213), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                            TextRenderer.DrawText(e.Graphics, Localization.Pair(language, "SYSTEM", "WINDOWS"), badgeFont, badge, Color.FromArgb(173, 235, 213), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
                         }
                         double freePercent = drive.TotalBytes > 0 ? 100.0 * drive.FreeBytes / drive.TotalBytes : 0;
-                        string detail = ro
-                            ? FormatBytes(drive.FreeBytes) + " liberi din " + FormatBytes(drive.TotalBytes) + " · " + freePercent.ToString("0.#", CultureInfo.CurrentCulture) + "% liber"
-                            : FormatBytes(drive.FreeBytes) + " free of " + FormatBytes(drive.TotalBytes) + " · " + freePercent.ToString("0.#", CultureInfo.CurrentCulture) + "% free";
+                        string detail = FormatBytes(drive.FreeBytes) + Localization.Pair(language, " free of ", " liberi din ") + FormatBytes(drive.TotalBytes) + " · " + freePercent.ToString("0.#", CultureInfo.CurrentCulture) + Localization.Pair(language, "% free", "% liber");
                         TextRenderer.DrawText(e.Graphics, detail, detailFont, new Rectangle(142, top, Math.Max(80, ClientSize.Width - 155), 19), Color.FromArgb(184, 197, 194), TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
                         Rectangle track = new Rectangle(8, top + 27, Math.Max(20, ClientSize.Width - 16), 9);
-                        Color color = drive.Severity == 2 ? Color.FromArgb(255, 243, 119, 130) : drive.Severity == 1 ? Color.FromArgb(255, 245, 188, 104) : Color.FromArgb(255, 103, 226, 199);
-                        using (SolidBrush back = new SolidBrush(Color.FromArgb(255, 42, 50, 52)))
+                        Color color = drive.Severity == 2 ? LiquidGlassTheme.Danger : drive.Severity == 1 ? LiquidGlassTheme.Warning : Color.FromArgb(255, 107, 197, 255);
+                        using (SolidBrush back = new SolidBrush(Color.FromArgb(255, 35, 48, 69)))
                         using (System.Drawing.Drawing2D.GraphicsPath path = RoundedRectangle(track, 5)) e.Graphics.FillPath(back, path);
                         double used = drive.TotalBytes <= 0 ? 0 : 1.0 - Math.Max(0, Math.Min(1, (double)drive.FreeBytes / drive.TotalBytes));
                         if (used > 0)
@@ -548,6 +539,5 @@ namespace NetworkMonitorApp
         }
 
         private sealed class HardwareAlert { internal string Key; internal int Severity; internal string Message; }
-        private sealed class TemperatureSnapshot { internal double? Cpu; internal double? Gpu; internal string Status; }
     }
 }

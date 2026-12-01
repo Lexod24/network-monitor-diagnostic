@@ -1,13 +1,43 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 
 namespace NetworkMonitorApp
 {
-    internal enum AppLanguage { English, Romanian }
+    internal enum AppLanguage { English, Romanian, French, Spanish, Italian, German, Portuguese }
 
     internal static class Localization
     {
         public static string Get(AppLanguage language, string key)
+        {
+            if (language == AppLanguage.English || language == AppLanguage.Romanian) return GetEnglishRomanian(language, key);
+            string[] translated;
+            Dictionary<string, string[]> catalog = Translations;
+            if (catalog.TryGetValue(key, out translated))
+            {
+                int index = (int)language - (int)AppLanguage.French;
+                if (index >= 0 && index < translated.Length && !String.IsNullOrWhiteSpace(translated[index])) return translated[index];
+            }
+            return GetEnglishRomanian(AppLanguage.English, key);
+        }
+
+        public static string Pair(AppLanguage language, string english, string romanian)
+        {
+            if (language == AppLanguage.Romanian) return romanian;
+            if (language == AppLanguage.English) return english;
+            string[] translated;
+            return EnglishTextTranslations.TryGetValue(english, out translated) ? translated[(int)language - (int)AppLanguage.French] : english;
+        }
+
+        public static string Text(AppLanguage language, string english)
+        {
+            if (language == AppLanguage.Romanian) return english;
+            if (language == AppLanguage.English) return english;
+            string[] translated;
+            return EnglishTextTranslations.TryGetValue(english, out translated) ? translated[(int)language - (int)AppLanguage.French] : english;
+        }
+
+        private static string GetEnglishRomanian(AppLanguage language, string key)
         {
             bool ro = language == AppLanguage.Romanian;
             switch (key)
@@ -17,6 +47,11 @@ namespace NetworkMonitorApp
                 case "Language": return ro ? "Limba:" : "Language:";
                 case "English": return "English";
                 case "Romanian": return ro ? "Română" : "Romanian";
+                case "French": return "French";
+                case "Spanish": return "Spanish";
+                case "Italian": return "Italian";
+                case "German": return "German";
+                case "Portuguese": return "Portuguese";
                 case "Start": return ro ? "Porneste monitorizarea" : "Start monitoring";
                 case "StartingMonitoring": return ro ? "Pornesc monitorizarea..." : "Starting probes...";
                 case "Stop": return ro ? "Opreste si analizeaza" : "Stop and analyze";
@@ -163,12 +198,19 @@ namespace NetworkMonitorApp
                 case "AIExplanationError": return ro ? "Explicația AI nu a putut fi obținută. Verifică furnizorul, modelul, cheia API și conexiunea. Diagnosticul local rămâne disponibil." : "The AI explanation could not be obtained. Check the provider, model, API key, and connection. Local diagnosis remains available.";
                 case "RouteTraceError": return ro ? "Testul rutei nu a putut fi finalizat. Verifică dacă Windows și software-ul de securitate permit această probă." : "The route trace could not be completed. Check whether Windows and security software allow this probe.";
                 case "OpenLogsError": return ro ? "Folderul cu jurnale nu a putut fi deschis." : "The log folder could not be opened.";
-                case "HeaderSubtitle": return ro ? "Monitorizare clară. Pași practici." : "Clear monitoring. Practical next steps.";
+                case "HeaderSubtitle": return ro ? "Sănătatea rețelei în timp real" : "Live network health";
                 case "ViewTitle": return ro ? "MONITORIZARE" : "MONITORING";
                 case "SpeedTab": return ro ? "Test de viteză" : "Speed test";
                 case "SystemTab": return ro ? "Sistem" : "System";
                 case "MemoryTab": return ro ? "Memorie RAM" : "Memory";
                 case "CleanupTab": return ro ? "Curățare" : "Cleanup";
+                case "SystemHealthTitle": return ro ? "Sănătatea sistemului" : "System health";
+                case "SystemHealthSubtitle": return ro ? "Utilizare CPU/GPU, spațiu de stocare și configurația calculatorului" : "CPU and GPU usage, storage space, and computer configuration";
+                case "SystemProcessor": return ro ? "PROCESOR" : "PROCESSOR";
+                case "SystemGraphics": return ro ? "PLACĂ VIDEO" : "GRAPHICS";
+                case "SystemStorage": return ro ? "Stocare" : "Storage";
+                case "SystemConfiguration": return ro ? "Configurația calculatorului" : "Computer configuration";
+                case "SystemUpdated": return ro ? "Actualizat automat la {0}" : "Automatically updated at {0}";
                 case "SpeedHeading": return ro ? "Test de viteză" : "Speed test";
                 case "SpeedSubtitle": return ro ? "Deschide și rulează testul furnizorului în aplicație." : "Open and run the provider's test inside the app.";
                 case "SpeedProvider": return ro ? "Alege furnizorul" : "Choose a provider";
@@ -194,9 +236,20 @@ namespace NetworkMonitorApp
                 case "SpeedBrowserError": return ro ? "Browserul nu a putut fi deschis: {0}" : "Could not open the browser: {0}";
                 case "MonitorOverview": return ro ? "Prezentare" : "Overview";
                 case "MonitorDiagnosis": return ro ? "Diagnostic" : "Diagnosis";
+                case "NetworkTab": return ro ? "Rețea" : "Network";
+                case "LatencyTab": return ro ? "Latență" : "Latency";
+                case "SettingsTab": return ro ? "Setări" : "Settings";
+                case "SettingsHeading": return ro ? "Setări" : "Settings";
+                case "SettingsSubtitle": return ro ? "Preferințele aplicației și ale furnizorului AI." : "Application and AI provider preferences.";
+                case "SettingsActionsTitle": return ro ? "Preferințe aplicație" : "Application preferences";
+                case "NetworkViewTitle": return ro ? "Diagnostic și instrumente de rețea" : "Network diagnostics and tools";
+                case "Monitoring": return ro ? "Monitorizare" : "Monitoring";
+                case "StoppedShort": return ro ? "Oprită" : "Stopped";
                 case "ConnectionStatus": return ro ? "STAREA CONEXIUNII" : "CONNECTION STATUS";
                 case "MetricHeading": return ro ? "VERIFICĂRI DE REȚEA" : "NETWORK CHECKS";
                 case "MetricProbeNote": return ro ? "Probe IPv4/IPv6 și HTTPS independente" : "Independent IPv4/IPv6 and HTTPS probes";
+                case "MetricLatency": return ro ? "Latență mediană" : "Median latency";
+                case "MetricTargetsShort": return ro ? "ținte" : "targets";
                 case "ActivityTitle": return ro ? "ACTIVITATE RECENTĂ" : "RECENT ACTIVITY";
                 case "Median": return ro ? "mediană" : "median";
                 case "NoSuccessfulSamples": return ro ? "fără măsurători reușite" : "no successful samples";
@@ -299,7 +352,200 @@ namespace NetworkMonitorApp
 
         public static string Format(AppLanguage language, string key, params object[] args)
         {
-            return String.Format(language == AppLanguage.Romanian ? CultureInfo.GetCultureInfo("ro-RO") : CultureInfo.GetCultureInfo("en-US"), Get(language, key), args);
+            return String.Format(CultureFor(language), Get(language, key), args);
+        }
+
+        public static CultureInfo CultureFor(AppLanguage language)
+        {
+            string culture = language == AppLanguage.Romanian ? "ro-RO" : language == AppLanguage.French ? "fr-FR" : language == AppLanguage.Spanish ? "es-ES" : language == AppLanguage.Italian ? "it-IT" : language == AppLanguage.German ? "de-DE" : language == AppLanguage.Portuguese ? "pt-PT" : "en-US";
+            return CultureInfo.GetCultureInfo(culture);
+        }
+
+        private static Dictionary<string, string[]> Translations
+        {
+            get
+            {
+                return new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    { "Language", new[] { "Langue :", "Idioma:", "Lingua:", "Sprache:", "Idioma:" } },
+                    { "English", new[] { "Anglais", "Inglés", "Inglese", "Englisch", "Inglês" } },
+                    { "Romanian", new[] { "Roumain", "Rumano", "Rumeno", "Rumänisch", "Romeno" } },
+                    { "French", new[] { "Français", "Francés", "Francese", "Französisch", "Francês" } },
+                    { "Spanish", new[] { "Espagnol", "Español", "Spagnolo", "Spanisch", "Espanhol" } },
+                    { "Italian", new[] { "Italien", "Italiano", "Italiano", "Italienisch", "Italiano" } },
+                    { "German", new[] { "Allemand", "Alemán", "Tedesco", "Deutsch", "Alemão" } },
+                    { "Portuguese", new[] { "Portugais", "Portugués", "Portoghese", "Portugiesisch", "Português" } },
+                    { "Heading", new[] { "Vue d’ensemble de la connexion", "Resumen de la conexión", "Panoramica della connessione", "Verbindungsübersicht", "Visão geral da ligação" } },
+                    { "HeaderSubtitle", new[] { "État du réseau en temps réel", "Salud de la red en tiempo real", "Stato della rete in tempo reale", "Netzwerkstatus in Echtzeit", "Estado da rede em tempo real" } },
+                    { "MonitorOverview", new[] { "Vue d’ensemble", "Resumen", "Panoramica", "Übersicht", "Visão geral" } },
+                    { "NetworkTab", new[] { "Réseau", "Red", "Rete", "Netzwerk", "Rede" } },
+                    { "LatencyTab", new[] { "Latence", "Latencia", "Latenza", "Latenz", "Latência" } },
+                    { "SettingsTab", new[] { "Paramètres", "Ajustes", "Impostazioni", "Einstellungen", "Definições" } },
+                    { "SettingsHeading", new[] { "Paramètres", "Ajustes", "Impostazioni", "Einstellungen", "Definições" } },
+                    { "SettingsSubtitle", new[] { "Préférences de l’application et du fournisseur IA.", "Preferencias de la aplicación y del proveedor de IA.", "Preferenze dell’applicazione e del fornitore IA.", "Einstellungen für App und KI-Anbieter.", "Preferências da aplicação e do fornecedor de IA." } },
+                    { "SettingsActionsTitle", new[] { "Préférences de l’application", "Preferencias de la aplicación", "Preferenze dell’applicazione", "App-Einstellungen", "Preferências da aplicação" } },
+                    { "NetworkViewTitle", new[] { "Diagnostic et outils réseau", "Diagnóstico y herramientas de red", "Diagnostica e strumenti di rete", "Netzwerkdiagnose und -tools", "Diagnóstico e ferramentas de rede" } },
+                    { "Monitoring", new[] { "Surveillance", "Monitorización", "Monitoraggio", "Überwachung", "Monitorização" } },
+                    { "StoppedShort", new[] { "Arrêté", "Detenido", "Fermo", "Angehalten", "Parado" } },
+                    { "MonitorDiagnosis", new[] { "Diagnostic", "Diagnóstico", "Diagnosi", "Diagnose", "Diagnóstico" } },
+                    { "SystemTab", new[] { "Système", "Sistema", "Sistema", "System", "Sistema" } },
+                    { "SpeedTab", new[] { "Test de débit", "Prueba de velocidad", "Test di velocità", "Geschwindigkeitstest", "Teste de velocidade" } },
+                    { "MemoryTab", new[] { "Mémoire", "Memoria", "Memoria", "Arbeitsspeicher", "Memória" } },
+                    { "CleanupTab", new[] { "Nettoyage", "Limpieza", "Pulizia", "Bereinigung", "Limpeza" } },
+                    { "ConnectionStatus", new[] { "ÉTAT DE LA CONNEXION", "ESTADO DE LA CONEXIÓN", "STATO DELLA CONNESSIONE", "VERBINDUNGSSTATUS", "ESTADO DA LIGAÇÃO" } },
+                    { "Stopped", new[] { "Arrêté — les données restent locales", "Detenido: los datos permanecen localmente", "Fermo: i dati restano locali", "Angehalten – Daten bleiben lokal", "Parado — os dados permanecem locais" } },
+                    { "Running", new[] { "En cours — collecte de mesures locales", "En curso: recopilando mediciones locales", "In corso: raccolta di misurazioni locali", "Läuft – lokale Messwerte werden erfasst", "Em execução — a recolher medições locais" } },
+                    { "StartingMonitoring", new[] { "Démarrage des mesures…", "Iniciando las mediciones…", "Avvio delle misurazioni…", "Messungen werden gestartet…", "A iniciar as medições…" } },
+                    { "Start", new[] { "Démarrer la surveillance", "Iniciar supervisión", "Avvia monitoraggio", "Überwachung starten", "Iniciar monitorização" } },
+                    { "Stop", new[] { "Arrêter et analyser", "Detener y analizar", "Interrompi e analizza", "Stoppen und analysieren", "Parar e analisar" } },
+                    { "Restart", new[] { "Redémarrer", "Iniciar de nuevo", "Riavvia", "Erneut starten", "Reiniciar" } },
+                    { "Stopping", new[] { "Arrêt et analyse…", "Deteniendo y analizando…", "Arresto e analisi…", "Wird gestoppt und analysiert…", "A parar e analisar…" } },
+                    { "SessionAnalyzed", new[] { "Session analysée", "Sesión analizada", "Sessione analizzata", "Sitzung analysiert", "Sessão analisada" } },
+                    { "InitialMonitoringSummary", new[] { "Démarrez la surveillance lorsque le problème survient. Le diagnostic local ne nécessite ni compte ni clé IA.", "Inicia la supervisión cuando aparezca el problema. El diagnóstico local no necesita cuenta ni clave de IA.", "Avvia il monitoraggio quando si verifica il problema. La diagnosi locale non richiede account né chiavi IA.", "Starten Sie die Überwachung, wenn das Problem auftritt. Die lokale Diagnose benötigt weder Konto noch KI-Schlüssel.", "Inicie a monitorização quando ocorrer o problema. O diagnóstico local não precisa de conta nem de chave de IA." } },
+                    { "OpenLogs", new[] { "Ouvrir les journaux", "Abrir registros", "Apri registri", "Protokolle öffnen", "Abrir registos" } },
+                    { "CopyReport", new[] { "Copier le diagnostic", "Copiar diagnóstico", "Copia diagnosi", "Diagnose kopieren", "Copiar diagnóstico" } },
+                    { "RouteTraceButton", new[] { "Tracer la route", "Trazar ruta", "Traccia percorso", "Route verfolgen", "Traçar rota" } },
+                    { "LoadButton", new[] { "Latence en charge", "Latencia bajo carga", "Latenza sotto carico", "Latenz unter Last", "Latência sob carga" } },
+                    { "AISettings", new[] { "Options IA", "Opciones de IA", "Opzioni IA", "KI-Optionen", "Opções de IA" } },
+                    { "ContinueChatGPT", new[] { "Continuer avec ChatGPT", "Continuar con ChatGPT", "Continua con ChatGPT", "Mit ChatGPT fortfahren", "Continuar com o ChatGPT" } },
+                    { "DisconnectChatGPT", new[] { "Déconnecter ChatGPT", "Desconectar ChatGPT", "Disconnetti ChatGPT", "ChatGPT trennen", "Desligar o ChatGPT" } },
+                    { "MetricHeading", new[] { "VÉRIFICATIONS RÉSEAU", "COMPROBACIONES DE RED", "CONTROLLI DI RETE", "NETZWERKPRÜFUNGEN", "VERIFICAÇÕES DE REDE" } },
+                    { "MetricSignal", new[] { "Signal", "Señal", "Segnale", "Signal", "Sinal" } },
+                    { "MetricGateway", new[] { "Passerelle", "Puerta de enlace", "Gateway", "Gateway", "Gateway" } },
+                    { "MetricDownload", new[] { "Téléchargement", "Descarga", "Download", "Download", "Transferência" } },
+                    { "MetricUpload", new[] { "Envoi", "Subida", "Upload", "Upload", "Envio" } },
+                    { "MetricProbeNote", new[] { "Sondes IPv4/IPv6 et HTTPS indépendantes", "Sondas IPv4/IPv6 y HTTPS independientes", "Probe IPv4/IPv6 e HTTPS indipendenti", "Unabhängige IPv4-/IPv6- und HTTPS-Prüfungen", "Testes IPv4/IPv6 e HTTPS independentes" } },
+                    { "MetricLatency", new[] { "Latence médiane", "Latencia mediana", "Latenza mediana", "Medianlatenz", "Latência mediana" } },
+                    { "MetricTargetsShort", new[] { "cibles", "destinos", "destinazioni", "Ziele", "destinos" } },
+                    { "ActivityTitle", new[] { "ACTIVITÉ RÉCENTE", "ACTIVIDAD RECIENTE", "ATTIVITÀ RECENTE", "LETZTE AKTIVITÄT", "ATIVIDADE RECENTE" } },
+                    { "SpeedHeading", new[] { "Test de débit", "Prueba de velocidad", "Test di velocità", "Geschwindigkeitstest", "Teste de velocidade" } },
+                    { "SpeedSubtitle", new[] { "Ouvrez et lancez le test du fournisseur dans l’application.", "Abre y ejecuta la prueba del proveedor en la aplicación.", "Apri ed esegui il test del provider nell’app.", "Öffnen und starten Sie den Anbietertest in der App.", "Abra e execute o teste do fornecedor na aplicação." } },
+                    { "SpeedProvider", new[] { "Choisir un fournisseur", "Elegir proveedor", "Scegli provider", "Anbieter auswählen", "Escolher fornecedor" } },
+                    { "SpeedLoad", new[] { "Charger le test", "Cargar prueba", "Carica test", "Test laden", "Carregar teste" } },
+                    { "SpeedBack", new[] { "Retour", "Atrás", "Indietro", "Zurück", "Voltar" } },
+                    { "SpeedReload", new[] { "Recharger", "Recargar", "Ricarica", "Neu laden", "Recarregar" } },
+                    { "SpeedBrowser", new[] { "Ouvrir dans le navigateur", "Abrir en el navegador", "Apri nel browser", "Im Browser öffnen", "Abrir no navegador" } },
+                    { "SpeedPrivacy", new[] { "Confidentialité", "Privacidad", "Privacy", "Datenschutz", "Privacidade" } },
+                    { "UpdateAvailableTitle", new[] { "Mise à jour disponible", "Actualización disponible", "Aggiornamento disponibile", "Update verfügbar", "Atualização disponível" } },
+                    { "UpdateAvailablePrompt", new[] { "La version {0} est disponible. L’application va télécharger et vérifier la mise à jour, puis redémarrer pour l’installer. Continuer ?", "La versión {0} está disponible. La aplicación descargará y verificará la actualización y se reiniciará para instalarla. ¿Continuar?", "È disponibile la versione {0}. L’app scaricherà e verificherà l’aggiornamento, poi si riavvierà per installarlo. Continuare?", "Version {0} ist verfügbar. Die App lädt das Update herunter, prüft es und startet zur Installation neu. Fortfahren?", "A versão {0} está disponível. A aplicação irá transferir e verificar a atualização e reiniciar para a instalar. Continuar?" } },
+                    { "SystemHealthTitle", new[] { "État du système", "Estado del sistema", "Stato del sistema", "Systemstatus", "Estado do sistema" } },
+                    { "SystemHealthSubtitle", new[] { "Utilisation du processeur et du processeur graphique, stockage et configuration", "Uso de CPU y GPU, almacenamiento y configuración del equipo", "Utilizzo di CPU e GPU, archiviazione e configurazione del computer", "CPU- und GPU-Auslastung, Speicher und Computerkonfiguration", "Utilização de CPU e GPU, armazenamento e configuração do computador" } },
+                    { "SystemProcessor", new[] { "PROCESSEUR", "PROCESADOR", "PROCESSORE", "PROZESSOR", "PROCESSADOR" } },
+                    { "SystemGraphics", new[] { "GRAPHIQUES", "GRÁFICOS", "GRAFICA", "GRAFIK", "GRÁFICOS" } },
+                    { "SystemStorage", new[] { "Stockage", "Almacenamiento", "Archiviazione", "Speicher", "Armazenamento" } },
+                    { "SystemConfiguration", new[] { "Configuration de l’ordinateur", "Configuración del equipo", "Configurazione del computer", "Computerkonfiguration", "Configuração do computador" } },
+                    { "SystemUpdated", new[] { "Mis à jour automatiquement à {0}", "Actualizado automáticamente a las {0}", "Aggiornato automaticamente alle {0}", "Automatisch aktualisiert um {0}", "Atualizado automaticamente às {0}" } },
+                    { "Close", new[] { "Fermer", "Cerrar", "Chiudi", "Schließen", "Fechar" } },
+                    { "Save", new[] { "Enregistrer", "Guardar", "Salva", "Speichern", "Guardar" } },
+                    { "Cancel", new[] { "Annuler", "Cancelar", "Annulla", "Abbrechen", "Cancelar" } }
+                };
+            }
+        }
+
+        private static Dictionary<string, string[]> EnglishTextTranslations
+        {
+            get { return new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                { "System health", new[] { "État du système", "Estado del sistema", "Stato del sistema", "Systemstatus", "Estado do sistema" } },
+                { "CPU and GPU usage, storage space, and computer configuration", new[] { "Utilisation du processeur et du processeur graphique, stockage et configuration", "Uso de CPU y GPU, almacenamiento y configuración del equipo", "Utilizzo di CPU e GPU, archiviazione e configurazione del computer", "CPU- und GPU-Auslastung, Speicher und Computerkonfiguration", "Utilização de CPU e GPU, armazenamento e configuração do computador" } },
+                { "PROCESSOR", new[] { "PROCESSEUR", "PROCESADOR", "PROCESSORE", "PROZESSOR", "PROCESSADOR" } }, { "GRAPHICS", new[] { "GRAPHIQUES", "GRÁFICOS", "GRAFICA", "GRAFIK", "GRÁFICOS" } },
+                { "Storage", new[] { "Stockage", "Almacenamiento", "Archiviazione", "Speicher", "Armazenamento" } }, { "Computer configuration", new[] { "Configuration de l’ordinateur", "Configuración del equipo", "Configurazione del computer", "Computerkonfiguration", "Configuração do computador" } },
+                { "Processor: ", new[] { "Processeur : ", "Procesador: ", "Processore: ", "Prozessor: ", "Processador: " } }, { "Graphics: ", new[] { "Carte graphique : ", "Gráficos: ", "Grafica: ", "Grafik: ", "Gráficos: " } },
+                { "Installed RAM: ", new[] { "Mémoire RAM installée : ", "Memoria RAM instalada: ", "RAM installata: ", "Installierter RAM: ", "Memória RAM instalada: " } }, { "Operating system: ", new[] { "Système d’exploitation : ", "Sistema operativo: ", "Sistema operativo: ", "Betriebssystem: ", "Sistema operativo: " } },
+                { "Baseboard: ", new[] { "Carte mère : ", "Placa base: ", "Scheda madre: ", "Hauptplatine: ", "Placa-mãe: " } }, { "Drives", new[] { "Disques", "Unidades", "Unità", "Laufwerke", "Unidades" } },
+                { "Physical drives: ", new[] { "Disques physiques : ", "Unidades físicas: ", "Unità fisiche: ", "Physische Laufwerke: ", "Unidades físicas: " } },
+                { "Audio devices", new[] { "Périphériques audio", "Dispositivos de audio", "Dispositivi audio", "Audiogeräte", "Dispositivos de áudio" } }, { "Wired network: ", new[] { "Réseau filaire : ", "Red cableada: ", "Rete cablata: ", "Kabelnetzwerk: ", "Rede com fios: " } },
+                { "Wireless: ", new[] { "Sans fil : ", "Inalámbrico: ", "Wireless: ", "Drahtlos: ", "Sem fios: " } }, { "USB detected: ", new[] { "USB détecté : ", "USB detectado: ", "USB rilevato: ", "USB erkannt: ", "USB detetado: " } },
+                { "controllers, ", new[] { " contrôleurs, ", " controladores, ", " controller, ", " Controller, ", " controladores, " } }, { "devices (not a physical port count)", new[] { " appareils détectés (ce n’est pas le nombre de ports physiques)", " dispositivos (no es el número de puertos físicos)", " dispositivi (non è il numero di porte fisiche)", " Geräte (keine Anzahl physischer Anschlüsse)", " dispositivos (não é o número de portas físicas)" } },
+                { "Physical HDMI/USB-C port counts are not reliably exposed by Windows.", new[] { "Windows ne fournit pas de manière fiable le nombre de ports HDMI/USB-C physiques.", "Windows no informa de forma fiable del número de puertos HDMI/USB-C físicos.", "Windows non espone in modo affidabile il numero di porte HDMI/USB-C fisiche.", "Windows stellt die Anzahl physischer HDMI-/USB-C-Anschlüsse nicht zuverlässig bereit.", "O Windows não disponibiliza de forma fiável o número de portas HDMI/USB-C físicas." } },
+                { "Low disk space on ", new[] { "Espace disque faible sur ", "Poco espacio en disco en ", "Spazio su disco insufficiente in ", "Wenig Speicherplatz auf ", "Pouco espaço em disco em " } }, { "unavailable", new[] { "indisponible", "no disponible", "non disponibile", "nicht verfügbar", "indisponível" } },
+                { "Automatically updated ", new[] { "Mis à jour automatiquement à ", "Actualizado automáticamente a las ", "Aggiornato automaticamente alle ", "Automatisch aktualisiert um ", "Atualizado automaticamente às " } }, { "Some hardware readings failed: ", new[] { "Échec de certaines lectures matérielles : ", "Falló la lectura de algunos datos del hardware: ", "Lettura di alcuni dati hardware non riuscita: ", "Einige Hardwarewerte konnten nicht gelesen werden: ", "Falha ao ler alguns dados do hardware: " } },
+                { "No fixed drives are available.", new[] { "Aucun volume fixe n’est disponible.", "No hay unidades fijas disponibles.", "Nessuna unità fissa disponibile.", "Keine festen Laufwerke verfügbar.", "Não existem unidades fixas disponíveis." } }, { "SYSTEM", new[] { "SYSTÈME", "SISTEMA", "SISTEMA", "SYSTEM", "SISTEMA" } },
+                { "WINDOWS", new[] { "WINDOWS", "WINDOWS", "WINDOWS", "WINDOWS", "WINDOWS" } }, { " free of ", new[] { " libres sur ", " libres de ", " liberi su ", " frei von ", " livres de " } },
+                { "% free", new[] { "% libre", "% libre", "% libero", "% frei", "% livre" } }
+                ,{ "Close", new[] { "Fermer", "Cerrar", "Chiudi", "Schließen", "Fechar" } }
+                ,{ "App settings", new[] { "Paramètres de l’application", "Ajustes de la aplicación", "Impostazioni app", "App-Einstellungen", "Definições da aplicação" } }
+                ,{ "WORKSPACE", new[] { "ESPACE DE TRAVAIL", "ESPACIO DE TRABAJO", "AREA DI LAVORO", "ARBEITSBEREICH", "ÁREA DE TRABALHO" } }
+                ,{ "SESSION REPORT", new[] { "RAPPORT DE SESSION", "INFORME DE SESIÓN", "REPORT SESSIONE", "SITZUNGSBERICHT", "RELATÓRIO DA SESSÃO" } }
+                ,{ "Findings and next steps", new[] { "Constats et prochaines étapes", "Hallazgos y próximos pasos", "Risultati e prossimi passi", "Ergebnisse und nächste Schritte", "Constatações e próximos passos" } }
+                ,{ "EVIDENCE & NEXT STEPS", new[] { "ÉLÉMENTS ET PROCHAINES ÉTAPES", "EVIDENCIAS Y PRÓXIMOS PASOS", "PROVE E PROSSIMI PASSI", "BELEGE UND NÄCHSTE SCHRITTE", "EVIDÊNCIAS E PRÓXIMOS PASSOS" } }
+                ,{ "Yes", new[] { "Oui", "Sí", "Sì", "Ja", "Sim" } }, { "No", new[] { "Non", "No", "No", "Nein", "Não" } }
+                ,{ "Retry", new[] { "Réessayer", "Reintentar", "Riprova", "Wiederholen", "Tentar novamente" } }, { "Abort", new[] { "Abandonner", "Abortar", "Interrompi", "Abbrechen", "Abortar" } }
+                ,{ "Ignore", new[] { "Ignorer", "Ignorar", "Ignora", "Ignorieren", "Ignorar" } }, { "Warning", new[] { "Avertissement", "Advertencia", "Avviso", "Warnung", "Aviso" } }
+                ,{ "Error", new[] { "Erreur", "Error", "Errore", "Fehler", "Erro" } }, { "Question", new[] { "Question", "Pregunta", "Domanda", "Frage", "Pergunta" } }
+                ,{ "Information", new[] { "Information", "Información", "Informazione", "Information", "Informação" } }
+                ,{ "Memory", new[] { "Mémoire", "Memoria", "Memoria", "Arbeitsspeicher", "Memória" } }
+                ,{ "Monitor RAM and trim inactive apps only when memory pressure is sustained.", new[] { "Surveille la RAM et réduit les ensembles de travail des applications inactives uniquement si la pression mémoire persiste.", "Supervisa la RAM y reduce la memoria de aplicaciones inactivas solo si la presión de memoria se mantiene.", "Monitora la RAM e riduce la memoria delle app inattive solo se la pressione persiste.", "Überwacht den RAM und reduziert den Arbeitsspeicher inaktiver Apps nur bei anhaltendem Speicherdruck.", "Monitoriza a RAM e reduz a memória de aplicações inativas apenas quando a pressão de memória se mantém." } }
+                ,{ "Optimize now", new[] { "Optimiser maintenant", "Optimizar ahora", "Ottimizza ora", "Jetzt optimieren", "Otimizar agora" } }, { "of total physical memory", new[] { "de la mémoire physique totale", "de la memoria física total", "della memoria fisica totale", "des gesamten physischen Speichers", "da memória física total" } }
+                ,{ "Areas", new[] { "Zones", "Áreas", "Aree", "Bereiche", "Áreas" } }, { "Working sets", new[] { "Ensembles de travail", "Conjuntos de trabajo", "Working set", "Arbeitssätze", "Conjuntos de trabalho" } }
+                ,{ "Trim resident pages from background apps. Apps stay open; some data may reload more slowly.", new[] { "Libère des pages résidentes des applications en arrière-plan. Les applications restent ouvertes ; certaines données peuvent se recharger plus lentement.", "Libera páginas residentes de aplicaciones en segundo plano. Las aplicaciones siguen abiertas; algunos datos pueden tardar más en cargarse.", "Riduce le pagine residenti delle app in background. Le app restano aperte; alcuni dati potrebbero ricaricarsi più lentamente.", "Gibt residente Seiten von Hintergrund-Apps frei. Apps bleiben geöffnet; einige Daten werden möglicherweise langsamer neu geladen.", "Liberta páginas residentes de aplicações em segundo plano. As aplicações permanecem abertas; alguns dados podem demorar mais a carregar." } }
+                ,{ "The Admin helper can trim background apps denied to normal access. Windows manages its own caches; they are not forcibly purged.", new[] { "L’assistant administrateur peut réduire la mémoire des applications en arrière-plan dont l’accès normal est refusé. Windows gère ses caches ; ils ne sont pas vidés de force.", "El asistente de administrador puede reducir la memoria de aplicaciones en segundo plano con acceso denegado. Windows gestiona sus cachés; no se vacían a la fuerza.", "L’assistente Admin può ridurre la memoria delle app in background a cui è negato l’accesso normale. Windows gestisce le proprie cache, che non vengono svuotate forzatamente.", "Der Admin-Helfer kann den Arbeitsspeicher von Hintergrund-Apps reduzieren, auf die der normale Zugriff verweigert wird. Windows verwaltet seine Caches; sie werden nicht zwangsweise geleert.", "O assistente Admin pode reduzir a memória de aplicações em segundo plano cujo acesso normal é recusado. O Windows gere as próprias caches; não são limpas à força." } }
+                ,{ "Admin helper active", new[] { "Assistant administrateur actif", "Asistente de administrador activo", "Assistente Admin attivo", "Admin-Helfer aktiv", "Assistente Admin ativo" } }, { "Start Admin helper", new[] { "Démarrer l’assistant administrateur", "Iniciar asistente de administrador", "Avvia assistente Admin", "Admin-Helfer starten", "Iniciar assistente Admin" } }
+                ,{ "Close selected app", new[] { "Fermer l’application sélectionnée", "Cerrar la aplicación seleccionada", "Chiudi l’app selezionata", "Ausgewählte App schließen", "Fechar a aplicação selecionada" } }
+                ,{ "Only apps with a user window can be closed. A normal close is attempted first; force stop needs separate confirmation.", new[] { "Seules les applications avec une fenêtre utilisateur peuvent être fermées. Une fermeture normale est tentée d’abord ; l’arrêt forcé demande une confirmation distincte.", "Solo se pueden cerrar aplicaciones con una ventana visible. Primero se intenta el cierre normal; forzar la detención requiere otra confirmación.", "Si possono chiudere solo le app con una finestra utente. Si prova prima la chiusura normale; l’arresto forzato richiede un’ulteriore conferma.", "Nur Apps mit einem Benutzerfenster können geschlossen werden. Zuerst wird ein normaler Abschluss versucht; das Erzwingen erfordert eine separate Bestätigung.", "Só é possível fechar aplicações com uma janela visível. Primeiro tenta-se o fecho normal; forçar a paragem exige outra confirmação." } }
+                ,{ "Auto optimize", new[] { "Optimisation automatique", "Optimización automática", "Ottimizzazione automatica", "Automatische Optimierung", "Otimização automática" } }, { "When available RAM stays below threshold", new[] { "Lorsque la RAM disponible reste sous le seuil", "Cuando la RAM disponible se mantiene por debajo del umbral", "Quando la RAM disponibile resta sotto la soglia", "Wenn der verfügbare RAM dauerhaft unter dem Schwellenwert liegt", "Quando a RAM disponível permanece abaixo do limite" } }
+                ,{ "Available RAM threshold (%)", new[] { "Seuil de RAM disponible (%)", "Umbral de RAM disponible (%)", "Soglia RAM disponibile (%)", "Schwellenwert für verfügbaren RAM (%)", "Limite de RAM disponível (%)" } }, { "Minimum interval between optimizations (minutes)", new[] { "Intervalle minimal entre optimisations (minutes)", "Intervalo mínimo entre optimizaciones (minutos)", "Intervallo minimo tra ottimizzazioni (minuti)", "Mindestabstand zwischen Optimierungen (Minuten)", "Intervalo mínimo entre otimizações (minutos)" } }
+                ,{ "Notify when memory is reclaimed", new[] { "Notifier lorsqu’une partie de la mémoire est libérée", "Notificar cuando se libere memoria", "Notifica quando viene liberata memoria", "Bei freigegebenem Arbeitsspeicher benachrichtigen", "Notificar quando for libertada memória" } }, { "Largest processes", new[] { "Processus les plus gourmands", "Procesos con mayor consumo", "Processi con maggiore utilizzo", "Prozesse mit dem höchsten Verbrauch", "Processos com maior consumo" } }
+                ,{ "Process", new[] { "Processus", "Proceso", "Processo", "Prozess", "Processo" } }, { "Private memory", new[] { "Mémoire privée", "Memoria privada", "Memoria privata", "Privater Arbeitsspeicher", "Memória privada" } }
+                ,{ "Temporary file cleanup", new[] { "Nettoyage des fichiers temporaires", "Limpieza de archivos temporales", "Pulizia dei file temporanei", "Temporäre Dateien bereinigen", "Limpeza de ficheiros temporários" } }
+                ,{ "Scan and preview files first. Only categories you select are deleted.", new[] { "Analysez et prévisualisez les fichiers. Seules les catégories sélectionnées sont supprimées.", "Analiza y previsualiza los archivos. Solo se eliminan las categorías seleccionadas.", "Scansiona e visualizza l’anteprima. Verranno eliminate solo le categorie selezionate.", "Dateien zuerst prüfen und in der Vorschau ansehen. Nur ausgewählte Kategorien werden gelöscht.", "Analise e pré-visualize os ficheiros. Só são eliminadas as categorias selecionadas." } }
+                ,{ "Temporary file categories", new[] { "Catégories de fichiers temporaires", "Categorías de archivos temporales", "Categorie di file temporanei", "Kategorien temporärer Dateien", "Categorias de ficheiros temporários" } }
+                ,{ "Browser data", new[] { "Données du navigateur", "Datos del navegador", "Dati del browser", "Browserdaten", "Dados do navegador" } }
+                ,{ "Scan", new[] { "Analyser", "Analizar", "Scansiona", "Scannen", "Analisar" } }, { "Clean selected", new[] { "Nettoyer la sélection", "Limpiar selección", "Pulisci selezione", "Auswahl bereinigen", "Limpar seleção" } }
+                ,{ "Not scanned yet. Scanning stays local; documents, Downloads, and the Recycle Bin are not included.", new[] { "Pas encore analysé. L’analyse reste locale ; les documents, les téléchargements et la corbeille sont exclus.", "Aún no se ha analizado. El análisis es local; no incluye documentos, descargas ni la papelera.", "Non ancora scansionato. L’analisi resta locale; documenti, download e cestino sono esclusi.", "Noch nicht gescannt. Der Scan bleibt lokal; Dokumente, Downloads und Papierkorb sind ausgeschlossen.", "Ainda não analisado. A análise é local; documentos, Transferências e Reciclagem não são incluídos." } }
+                ,{ "File preview", new[] { "Aperçu des fichiers", "Vista previa de archivos", "Anteprima file", "Dateivorschau", "Pré-visualização de ficheiros" } }
+                ,{ "Choose Preview after scanning to see the paths of found files.", new[] { "Choisissez Aperçu après l’analyse pour afficher les chemins des fichiers trouvés.", "Selecciona Vista previa después del análisis para ver las rutas de los archivos encontrados.", "Scegli Anteprima dopo la scansione per visualizzare i percorsi dei file trovati.", "Nach dem Scan Vorschau auswählen, um die Pfade der gefundenen Dateien anzuzeigen.", "Escolha Pré-visualizar após a análise para ver os caminhos dos ficheiros encontrados." } }
+                ,{ "Preview", new[] { "Aperçu", "Vista previa", "Anteprima", "Vorschau", "Pré-visualizar" } }
+                ,{ "User temporary files", new[] { "Fichiers temporaires utilisateur", "Archivos temporales del usuario", "File temporanei utente", "Temporäre Benutzerdateien", "Ficheiros temporários do utilizador" } }
+                ,{ "DirectX shader cache", new[] { "Cache de shaders DirectX", "Caché de sombreadores DirectX", "Cache shader DirectX", "DirectX-Shadercache", "Cache de shaders DirectX" } }
+                ,{ "NVIDIA DirectX shader cache", new[] { "Cache de shaders DirectX NVIDIA", "Caché de sombreadores DirectX de NVIDIA", "Cache shader DirectX NVIDIA", "NVIDIA-DirectX-Shadercache", "Cache de shaders DirectX NVIDIA" } }
+                ,{ "NVIDIA OpenGL shader cache", new[] { "Cache de shaders OpenGL NVIDIA", "Caché de sombreadores OpenGL de NVIDIA", "Cache shader OpenGL NVIDIA", "NVIDIA-OpenGL-Shadercache", "Cache de shaders OpenGL NVIDIA" } }
+                ,{ "AMD DirectX shader cache", new[] { "Cache de shaders DirectX AMD", "Caché de sombreadores DirectX de AMD", "Cache shader DirectX AMD", "AMD-DirectX-Shadercache", "Cache de shaders DirectX AMD" } }
+                ,{ "AMD compiler shader cache", new[] { "Cache du compilateur AMD", "Caché del compilador de AMD", "Cache compilatore AMD", "AMD-Compiler-Shadercache", "Cache do compilador AMD" } }
+                ,{ "AMD OpenGL shader cache", new[] { "Cache de shaders OpenGL AMD", "Caché de sombreadores OpenGL de AMD", "Cache shader OpenGL AMD", "AMD-OpenGL-Shadercache", "Cache de shaders OpenGL AMD" } }
+                ,{ "Browser temporary cache", new[] { "Cache temporaire du navigateur", "Caché temporal del navegador", "Cache temporanea del browser", "Temporärer Browsercache", "Cache temporária do navegador" } }
+                ,{ "Browser cookies", new[] { "Cookies du navigateur", "Cookies del navegador", "Cookie del browser", "Browser-Cookies", "Cookies do navegador" } }
+                ,{ "Chromium browser history", new[] { "Historique des navigateurs Chromium", "Historial de navegadores Chromium", "Cronologia browser Chromium", "Chromium-Browserverlauf", "Histórico de navegadores Chromium" } }
+                ,{ "%TEMP% · older than 24 hours", new[] { "%TEMP% · datant de plus de 24 heures", "%TEMP% · con más de 24 horas", "%TEMP% · più vecchi di 24 ore", "%TEMP% · älter als 24 Stunden", "%TEMP% · com mais de 24 horas" } }
+                ,{ "Windows Direct3D cache · older than 7 days", new[] { "Cache Direct3D Windows · datant de plus de 7 jours", "Caché Direct3D de Windows · con más de 7 días", "Cache Direct3D di Windows · più vecchia di 7 giorni", "Windows-Direct3D-Cache · älter als 7 Tage", "Cache Direct3D do Windows · com mais de 7 dias" } }
+                ,{ "NVIDIA DXCache · older than 7 days", new[] { "NVIDIA DXCache · datant de plus de 7 jours", "NVIDIA DXCache · con más de 7 días", "NVIDIA DXCache · più vecchia di 7 giorni", "NVIDIA-DXCache · älter als 7 Tage", "NVIDIA DXCache · com mais de 7 dias" } }
+                ,{ "NVIDIA GLCache · older than 7 days", new[] { "NVIDIA GLCache · datant de plus de 7 jours", "NVIDIA GLCache · con más de 7 días", "NVIDIA GLCache · più vecchia di 7 giorni", "NVIDIA-GLCache · älter als 7 Tage", "NVIDIA GLCache · com mais de 7 dias" } }
+                ,{ "AMD DxCache · older than 7 days", new[] { "AMD DxCache · datant de plus de 7 jours", "AMD DxCache · con más de 7 días", "AMD DxCache · più vecchia di 7 giorni", "AMD-DxCache · älter als 7 Tage", "AMD DxCache · com mais de 7 dias" } }
+                ,{ "AMD DxcCache · older than 7 days", new[] { "AMD DxcCache · datant de plus de 7 jours", "AMD DxcCache · con más de 7 días", "AMD DxcCache · più vecchia di 7 giorni", "AMD-DxcCache · älter als 7 Tage", "AMD DxcCache · com mais de 7 dias" } }
+                ,{ "AMD GLCache · older than 7 days", new[] { "AMD GLCache · datant de plus de 7 jours", "AMD GLCache · con más de 7 días", "AMD GLCache · più vecchia di 7 giorni", "AMD-GLCache · älter als 7 Tage", "AMD GLCache · com mais de 7 dias" } }
+                ,{ "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex and Firefox · older than 7 days · close browsers first", new[] { "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex et Firefox · datant de plus de 7 jours · fermez d’abord les navigateurs", "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex y Firefox · con más de 7 días · cierra primero los navegadores", "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex e Firefox · più vecchia di 7 giorni · chiudi prima i browser", "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex und Firefox · älter als 7 Tage · Browser zuerst schließen", "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex e Firefox · com mais de 7 dias · feche primeiro os navegadores" } }
+                ,{ "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex and Firefox · signs you out · close browsers first", new[] { "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex et Firefox · déconnexion possible · fermez d’abord les navigateurs", "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex y Firefox · cierra las sesiones · cierra primero los navegadores", "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex e Firefox · disconnette dagli account · chiudi prima i browser", "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex und Firefox · meldet Sie ab · Browser zuerst schließen", "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex e Firefox · termina as sessões · feche primeiro os navegadores" } }
+                ,{ "Chrome, Edge, Brave, Vivaldi, Opera, Yandex and Chromium · history and download list · close browsers first", new[] { "Chrome, Edge, Brave, Vivaldi, Opera, Yandex et Chromium · historique et liste des téléchargements · fermez d’abord les navigateurs", "Chrome, Edge, Brave, Vivaldi, Opera, Yandex y Chromium · historial y lista de descargas · cierra primero los navegadores", "Chrome, Edge, Brave, Vivaldi, Opera, Yandex e Chromium · cronologia ed elenco download · chiudi prima i browser", "Chrome, Edge, Brave, Vivaldi, Opera, Yandex und Chromium · Verlauf und Downloadliste · Browser zuerst schließen", "Chrome, Edge, Brave, Vivaldi, Opera, Yandex e Chromium · histórico e lista de transferências · feche primeiro os navegadores" } }
+                ,{ "Select all", new[] { "Tout sélectionner", "Seleccionar todo", "Seleziona tutto", "Alles auswählen", "Selecionar tudo" } }
+                ,{ "Deselect all", new[] { "Tout désélectionner", "Deseleccionar todo", "Deseleziona tutto", "Alles abwählen", "Desmarcar tudo" } }
+                ,{ "{0} of {1} categories · {2} files · {3}", new[] { "{0} sur {1} catégories · {2} fichiers · {3}", "{0} de {1} categorías · {2} archivos · {3}", "{0} di {1} categorie · {2} file · {3}", "{0} von {1} Kategorien · {2} Dateien · {3}", "{0} de {1} categorias · {2} ficheiros · {3}" } }
+                ,{ "selected to clean", new[] { "sélectionnées", "seleccionadas", "selezionati", "zur Bereinigung ausgewählt", "selecionadas" } }
+                ,{ "not scanned", new[] { "non analysées", "sin analizar", "non analizzate", "nicht gescannt", "não analisadas" } }
+                ,{ "Close all open browsers and rescan before cleanup. Nothing was deleted.", new[] { "Fermez tous les navigateurs puis relancez l’analyse avant le nettoyage. Aucun fichier n’a été supprimé.", "Cierra todos los navegadores y vuelve a analizar antes de limpiar. No se ha eliminado nada.", "Chiudi tutti i browser e ripeti la scansione prima della pulizia. Non è stato eliminato nulla.", "Schließen Sie alle Browser und starten Sie den Scan vor der Bereinigung erneut. Es wurde nichts gelöscht.", "Feche todos os browsers e volte a analisar antes da limpeza. Nada foi eliminado." } }
+                ,{ "Browser still open", new[] { "Navigateur encore ouvert", "El navegador sigue abierto", "Browser ancora aperto", "Browser noch geöffnet", "Browser ainda aberto" } }
+                ,{ "Deleting cookies can sign you out of websites and remove sign-in preferences. Continue?", new[] { "La suppression des cookies peut vous déconnecter des sites et effacer vos préférences de connexion. Continuer ?", "Al eliminar las cookies, se cerrará tu sesión en algunos sitios y se borrarán preferencias de inicio de sesión. ¿Continuar?", "Eliminando i cookie potresti uscire dai siti e perdere le preferenze di accesso. Continuare?", "Durch das Löschen von Cookies werden Sie möglicherweise von Websites abgemeldet und Anmeldeeinstellungen entfernt. Fortfahren?", "A eliminação de cookies pode terminar sessões em sites e remover preferências de início de sessão. Continuar?" } }
+                ,{ "Confirm cookie deletion", new[] { "Confirmer la suppression des cookies", "Confirmar eliminación de cookies", "Conferma eliminazione cookie", "Löschen von Cookies bestätigen", "Confirmar eliminação de cookies" } }
+                ,{ "Deleting Chromium history also removes its download list. Bookmarks and saved passwords are not included. Firefox is excluded because it stores history and bookmarks together. Continue?", new[] { "La suppression de l’historique Chromium efface aussi la liste des téléchargements. Les favoris et mots de passe enregistrés sont conservés. Firefox est exclu, car son historique et ses favoris sont stockés ensemble. Continuer ?", "Al eliminar el historial de Chromium también se elimina la lista de descargas. No se incluyen los marcadores ni las contraseñas guardadas. Firefox queda excluido porque almacena juntos el historial y los marcadores. ¿Continuar?", "L’eliminazione della cronologia Chromium rimuove anche l’elenco dei download. Segnalibri e password salvate non sono inclusi. Firefox è escluso perché conserva cronologia e segnalibri insieme. Continuare?", "Beim Löschen des Chromium-Verlaufs wird auch die Downloadliste entfernt. Lesezeichen und gespeicherte Passwörter bleiben erhalten. Firefox ist ausgeschlossen, da Verlauf und Lesezeichen gemeinsam gespeichert werden. Fortfahren?", "A eliminação do histórico do Chromium também remove a lista de transferências. Os marcadores e as palavras-passe guardadas não são incluídos. O Firefox é excluído porque guarda o histórico e os marcadores em conjunto. Continuar?" } }
+                ,{ "Confirm history deletion", new[] { "Confirmer la suppression de l’historique", "Confirmar eliminación del historial", "Conferma eliminazione cronologia", "Löschen des Verlaufs bestätigen", "Confirmar eliminação do histórico" } }
+                ,{ "Delete {0} temporary files from {1} categories (about {2})? Locked, recent, or out-of-scope files will be kept.", new[] { "Supprimer {0} fichiers temporaires dans {1} catégories (environ {2}) ? Les fichiers verrouillés, récents ou hors des emplacements autorisés seront conservés.", "¿Eliminar {0} archivos temporales de {1} categorías (unos {2})? Se conservarán los archivos bloqueados, recientes o fuera de las ubicaciones permitidas.", "Eliminare {0} file temporanei da {1} categorie (circa {2})? I file bloccati, recenti o fuori dalle posizioni consentite verranno mantenuti.", "{0} temporäre Dateien aus {1} Kategorien löschen (etwa {2})? Gesperrte, aktuelle oder außerhalb der freigegebenen Speicherorte liegende Dateien bleiben erhalten.", "Eliminar {0} ficheiros temporários de {1} categorias (cerca de {2})? Os ficheiros bloqueados, recentes ou fora das localizações aprovadas serão mantidos." } }
+                ,{ "Confirm cleanup", new[] { "Confirmer le nettoyage", "Confirmar limpieza", "Conferma pulizia", "Bereinigung bestätigen", "Confirmar limpeza" } }
+                ,{ "Deleting the selected temporary files...", new[] { "Suppression des fichiers temporaires sélectionnés…", "Eliminando los archivos temporales seleccionados…", "Eliminazione dei file temporanei selezionati…", "Ausgewählte temporäre Dateien werden gelöscht…", "A eliminar os ficheiros temporários selecionados…" } }
+                ,{ "Cleanup complete: {0} deleted · {1} freed · {2} kept.", new[] { "Nettoyage terminé : {0} supprimés · {1} libérés · {2} conservés.", "Limpieza completada: {0} eliminados · {1} liberados · {2} conservados.", "Pulizia completata: {0} eliminati · {1} liberati · {2} mantenuti.", "Bereinigung abgeschlossen: {0} gelöscht · {1} freigegeben · {2} beibehalten.", "Limpeza concluída: {0} eliminados · {1} libertados · {2} mantidos." } }
+                ,{ "Other network adapters: ", new[] { "Autres adaptateurs réseau : ", "Otros adaptadores de red: ", "Altri adattatori di rete: ", "Weitere Netzwerkadapter: ", "Outros adaptadores de rede: " } }
+                ,{ "Working set", new[] { "Mémoire résidente", "Memoria residente", "Set di lavoro", "Arbeitsspeicher", "Conjunto de trabalho" } }
+                ,{ "Scanning temporary locations...", new[] { "Analyse des emplacements temporaires…", "Analizando ubicaciones temporales…", "Scansione delle posizioni temporanee…", "Temporäre Speicherorte werden gescannt…", "A analisar localizações temporárias…" } }
+                ,{ "Scan complete: {0} files · {1}. Nothing was deleted.", new[] { "Analyse terminée : {0} fichiers · {1}. Aucun fichier n’a été supprimé.", "Análisis completado: {0} archivos · {1}. No se ha eliminado nada.", "Scansione completata: {0} file · {1}. Non è stato eliminato nulla.", "Scan abgeschlossen: {0} Dateien · {1}. Es wurde nichts gelöscht.", "Análise concluída: {0} ficheiros · {1}. Nada foi eliminado." } }
+                ,{ "Close open browsers and rescan to include browser data.", new[] { "Fermez les navigateurs ouverts et relancez l’analyse pour inclure leurs données.", "Cierra los navegadores abiertos y vuelve a analizar para incluir sus datos.", "Chiudi i browser aperti e ripeti la scansione per includere i dati del browser.", "Schließen Sie offene Browser und starten Sie den Scan erneut, um Browserdaten einzubeziehen.", "Feche os browsers abertos e volte a analisar para incluir os respetivos dados." } }
+                ,{ "Found files · ", new[] { "Fichiers trouvés · ", "Archivos encontrados · ", "File trovati · ", "Gefundene Dateien · ", "Ficheiros encontrados · " } }
+                ,{ "… {0} more files", new[] { "… {0} fichiers supplémentaires", "… {0} archivos más", "… altri {0} file", "… {0} weitere Dateien", "… mais {0} ficheiros" } }
+                ,{ "available", new[] { "disponible", "disponible", "disponibile", "verfügbar", "disponível" } }
+                ,{ "total RAM", new[] { "RAM totale", "RAM total", "RAM totale", "gesamter RAM", "RAM total" } }
+                ,{ "In use: ", new[] { "Utilisée : ", "En uso: ", "In uso: ", "In Verwendung: ", "Em utilização: " } }
+                ,{ "Windows could not read memory status.", new[] { "Windows n’a pas pu lire l’état de la mémoire.", "Windows no pudo leer el estado de la memoria.", "Windows non è riuscito a leggere lo stato della memoria.", "Windows konnte den Speicherstatus nicht lesen.", "O Windows não conseguiu ler o estado da memória." } }
+                ,{ "Memoria disponibile include pagini cache pe care Windows le poate reutiliza fără scriere pe disc.", new[] { "La mémoire disponible inclut les pages en cache que Windows peut réutiliser sans écrire sur le disque.", "La memoria disponible incluye páginas en caché que Windows puede reutilizar sin escribir en el disco.", "La memoria disponibile include pagine cache che Windows può riutilizzare senza scrivere sul disco.", "Der verfügbare Speicher umfasst zwischengespeicherte Seiten, die Windows ohne Schreibzugriff auf den Datenträger wiederverwenden kann.", "A memória disponível inclui páginas em cache que o Windows pode reutilizar sem escrever no disco." } }
+                ,{ "Available memory includes cached pages Windows can reuse without writing them to disk.", new[] { "La mémoire disponible inclut les pages en cache que Windows peut réutiliser sans écrire sur le disque.", "La memoria disponible incluye páginas en caché que Windows puede reutilizar sin escribir en el disco.", "La memoria disponibile include pagine cache che Windows può riutilizzare senza scrivere sul disco.", "Der verfügbare Speicher umfasst zwischengespeicherte Seiten, die Windows ohne Schreibzugriff auf den Datenträger wiederverwenden kann.", "A memória disponível inclui páginas em cache que o Windows pode reutilizar sem escrever no disco." } }
+                ,{ "This process has no safely closable app window or is protected by Windows.", new[] { "Ce processus n’a aucune fenêtre d’application pouvant être fermée en toute sécurité ou il est protégé par Windows.", "Este proceso no tiene una ventana de aplicación que pueda cerrarse de forma segura o está protegido por Windows.", "Questo processo non ha una finestra applicativa chiudibile in sicurezza oppure è protetto da Windows.", "Dieser Prozess hat kein sicher schließbares Anwendungsfenster oder wird von Windows geschützt.", "Este processo não tem uma janela de aplicação que possa ser fechada em segurança ou está protegido pelo Windows." } }
+            }; }
         }
     }
 }

@@ -299,23 +299,21 @@ namespace NetworkMonitorApp
 
         private void RefreshLanguage()
         {
-            bool ro = language == AppLanguage.Romanian;
-            heading.Text = ro ? "Curățare fișiere temporare" : "Temporary file cleanup";
-            subtitle.Text = ro ? "Scanează și previzualizează fișierele. Se șterg numai categoriile bifate de tine." : "Scan and preview files first. Only categories you select are deleted.";
-            categoriesHeading.Text = ro ? "Categorii temporare" : "Temporary file categories";
-            if (browserSectionHeading != null) browserSectionHeading.Text = ro ? "Date din browser" : "Browser data";
-            scanButton.Text = ro ? "Scanează" : "Scan";
-            cleanButton.Text = ro ? "Șterge selecția" : "Clean selected";
-            status.Text = ro
-                ? "Nu s-a scanat încă. Scanarea este locală; nu include documente, Descărcări sau Coșul de reciclare."
-                : "Not scanned yet. Scanning stays local; documents, Downloads, and the Recycle Bin are not included.";
-            previewHeading.Text = ro ? "Previzualizare fișiere" : "File preview";
-            previewText.Text = ro ? "Alege Previzualizare după scanare pentru a vedea căile fișierelor găsite." : "Choose Preview after scanning to see the paths of found files.";
+            heading.Text = Localization.Pair(language, "Temporary file cleanup", "Curățare fișiere temporare");
+            subtitle.Text = Localization.Pair(language, "Scan and preview files first. Only categories you select are deleted.", "Scanează și previzualizează fișierele. Se șterg numai categoriile bifate de tine.");
+            categoriesHeading.Text = Localization.Pair(language, "Temporary file categories", "Categorii temporare");
+            if (browserSectionHeading != null) browserSectionHeading.Text = Localization.Pair(language, "Browser data", "Date din browser");
+            scanButton.Text = Localization.Pair(language, "Scan", "Scanează");
+            cleanButton.Text = Localization.Pair(language, "Clean selected", "Șterge selecția");
+            selectAllCheckBox.Text = Localization.Pair(language, "Select all", "Selectează tot");
+            status.Text = Localization.Pair(language, "Not scanned yet. Scanning stays local; documents, Downloads, and the Recycle Bin are not included.", "Nu s-a scanat încă. Scanarea este locală; nu include documente, Descărcări sau Coșul de reciclare.");
+            previewHeading.Text = Localization.Pair(language, "File preview", "Previzualizare fișiere");
+            previewText.Text = Localization.Pair(language, "Choose Preview after scanning to see the paths of found files.", "Alege Previzualizare după scanare pentru a vedea căile fișierelor găsite.");
             foreach (CleanupCategory category in categories)
             {
-                category.NameLabel.Text = ro ? category.NameRomanian : category.NameEnglish;
-                category.DescriptionLabel.Text = ro ? category.DescriptionRomanian : category.DescriptionEnglish;
-                category.PreviewButton.Text = ro ? "Previzualizare" : "Preview";
+                category.NameLabel.Text = Localization.Pair(language, category.NameEnglish, category.NameRomanian);
+                category.DescriptionLabel.Text = Localization.Pair(language, category.DescriptionEnglish, category.DescriptionRomanian);
+                category.PreviewButton.Text = Localization.Pair(language, "Preview", "Previzualizare");
                 category.PreviewButton.Enabled = !busy && category.Files.Count > 0;
                 category.SizeLabel.Text = GetCategoryCountText(category);
             }
@@ -334,13 +332,11 @@ namespace NetworkMonitorApp
             int count = selected.Sum(delegate(CleanupCategory item) { return item.Files.Count; });
             long bytes = selected.SelectMany(delegate(CleanupCategory item) { return item.Files; }).Sum(delegate(CleanupFileCandidate file) { return file.Length; });
             selectedValue.Text = MemoryOptimizerPolicy.FormatBytes(bytes, language);
-            selectedDetails.Text = language == AppLanguage.Romanian
-                ? selected.Count.ToString(CultureInfo.CurrentCulture) + " din " + categories.Count.ToString(CultureInfo.CurrentCulture) + " categorii · " + count.ToString("N0", CultureInfo.CurrentCulture) + " fișiere · " + (hasScanned ? "selectate pentru ștergere" : "nescanate")
-                : selected.Count.ToString(CultureInfo.CurrentCulture) + " of " + categories.Count.ToString(CultureInfo.CurrentCulture) + " categories · " + count.ToString("N0", CultureInfo.CurrentCulture) + " files · " + (hasScanned ? "selected to clean" : "not scanned");
+            selectedDetails.Text = String.Format(Localization.CultureFor(language), Localization.Text(language, "{0} of {1} categories · {2} files · {3}"), selected.Count.ToString(Localization.CultureFor(language)), categories.Count.ToString(Localization.CultureFor(language)), count.ToString("N0", Localization.CultureFor(language)), Localization.Text(language, hasScanned ? "selected to clean" : "not scanned"));
             bool allSelected = categories.Count > 0 && selected.Count == categories.Count;
             selectAllCheckBox.Text = allSelected
-                ? (language == AppLanguage.Romanian ? "Deselectează tot" : "Deselect all")
-                : (language == AppLanguage.Romanian ? "Selectează tot" : "Select all");
+                ? Localization.Pair(language, "Deselect all", "Deselectează tot")
+                : Localization.Pair(language, "Select all", "Selectează tot");
             selectAllCheckBox.Enabled = !busy;
             if (selectAllCheckBox.Checked != allSelected)
             {
@@ -368,7 +364,7 @@ namespace NetworkMonitorApp
             scanButton.Enabled = false;
             cleanButton.Enabled = false;
             foreach (CleanupCategory category in categories) category.PreviewButton.Enabled = false;
-            status.Text = language == AppLanguage.Romanian ? "Scanez locațiile temporare..." : "Scanning temporary locations...";
+            status.Text = Localization.Pair(language, "Scanning temporary locations...", "Scanez locațiile temporare...");
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Dictionary<string, List<CleanupFileCandidate>> results = new Dictionary<string, List<CleanupFileCandidate>>(StringComparer.Ordinal);
@@ -418,11 +414,9 @@ namespace NetworkMonitorApp
                     scanButton.Enabled = true;
                     int filesFound = categories.Sum(delegate(CleanupCategory item) { return item.Files.Count; });
                     long bytesFound = categories.SelectMany(delegate(CleanupCategory item) { return item.Files; }).Sum(delegate(CleanupFileCandidate file) { return file.Length; });
-                    status.Text = language == AppLanguage.Romanian
-                        ? "Scanare terminată: " + filesFound.ToString("N0", CultureInfo.CurrentCulture) + " fișiere · " + MemoryOptimizerPolicy.FormatBytes(bytesFound, language) + ". Nimic nu a fost șters."
-                        : "Scan complete: " + filesFound.ToString("N0", CultureInfo.CurrentCulture) + " files · " + MemoryOptimizerPolicy.FormatBytes(bytesFound, language) + ". Nothing was deleted.";
+                    status.Text = String.Format(Localization.CultureFor(language), Localization.Text(language, "Scan complete: {0} files · {1}. Nothing was deleted."), filesFound.ToString("N0", Localization.CultureFor(language)), MemoryOptimizerPolicy.FormatBytes(bytesFound, language));
                     if (runningBrowsers.Length > 0)
-                        status.Text += language == AppLanguage.Romanian ? " Închide browserele deschise și rescanează pentru datele browserului." : " Close open browsers and rescan to include browser data.";
+                        status.Text += " " + Localization.Pair(language, "Close open browsers and rescan to include browser data.", "Închide browserele deschise și rescanează pentru datele browserului.");
                     UpdateSelectionSummary();
                 });
             });
@@ -465,7 +459,7 @@ namespace NetworkMonitorApp
 
         private void ShowPreview(CleanupCategory category)
         {
-            previewHeading.Text = (language == AppLanguage.Romanian ? "Fișiere găsite · " : "Found files · ") + (language == AppLanguage.Romanian ? category.NameRomanian : category.NameEnglish);
+            previewHeading.Text = Localization.Pair(language, "Found files · ", "Fișiere găsite · ") + Localization.Pair(language, category.NameEnglish, category.NameRomanian);
             IEnumerable<CleanupFileCandidate> files = category.Files.OrderByDescending(delegate(CleanupFileCandidate file) { return file.Length; });
             StringBuilder builder = new StringBuilder();
             int shown = 0;
@@ -476,7 +470,7 @@ namespace NetworkMonitorApp
                 builder.Append(file.LastWriteUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture).PadRight(22));
                 builder.AppendLine(file.Path);
             }
-            if (category.Files.Count > shown) builder.AppendLine("… " + (category.Files.Count - shown).ToString(CultureInfo.CurrentCulture) + (language == AppLanguage.Romanian ? " fișiere suplimentare" : " more files"));
+            if (category.Files.Count > shown) builder.AppendLine(String.Format(Localization.CultureFor(language), Localization.Text(language, "… {0} more files"), (category.Files.Count - shown).ToString(Localization.CultureFor(language))));
             previewText.Text = builder.ToString();
         }
 
@@ -491,7 +485,7 @@ namespace NetworkMonitorApp
                 string[] runningBrowsers = GetRunningSupportedBrowsers();
                 if (runningBrowsers.Length > 0)
                 {
-                    GlassMessageDialog.Show(this, language == AppLanguage.Romanian ? "Închide toate browserele deschise și rescanează înainte de curățare. Nu am șters nimic." : "Close all open browsers and rescan before cleanup. Nothing was deleted.", language == AppLanguage.Romanian ? "Browser încă deschis" : "Browser still open", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    GlassMessageDialog.Show(this, Localization.Pair(language, "Close all open browsers and rescan before cleanup. Nothing was deleted.", "Închide toate browserele deschise și rescanează înainte de curățare. Nu am șters nimic."), Localization.Pair(language, "Browser still open", "Browser încă deschis"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
             }
@@ -499,25 +493,23 @@ namespace NetworkMonitorApp
             bool ro = language == AppLanguage.Romanian;
             if (selected.Any(delegate(CleanupCategory item) { return item.ConfirmCookies; }))
             {
-                string cookiePrompt = ro ? "Ștergerea cookie-urilor te poate deconecta de pe site-uri și poate șterge preferințele de autentificare. Vrei să continui?" : "Deleting cookies can sign you out of websites and remove sign-in preferences. Continue?";
-                if (GlassMessageDialog.Show(this, cookiePrompt, ro ? "Confirmă ștergerea cookie-urilor" : "Confirm cookie deletion", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+                string cookiePrompt = Localization.Pair(language, "Deleting cookies can sign you out of websites and remove sign-in preferences. Continue?", "Ștergerea cookie-urilor te poate deconecta de pe site-uri și poate șterge preferințele de autentificare. Vrei să continui?");
+                if (GlassMessageDialog.Show(this, cookiePrompt, Localization.Pair(language, "Confirm cookie deletion", "Confirmă ștergerea cookie-urilor"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             }
             if (selected.Any(delegate(CleanupCategory item) { return item.ConfirmHistory; }))
             {
-                string historyPrompt = ro ? "Ștergerea istoricului Chromium șterge și lista de descărcări. Marcajele și parolele salvate nu sunt incluse. Firefox nu este inclus aici, deoarece baza lui de date combină istoricul cu marcajele. Continui?" : "Deleting Chromium history also removes its download list. Bookmarks and saved passwords are not included. Firefox is excluded because it stores history and bookmarks together. Continue?";
-                if (GlassMessageDialog.Show(this, historyPrompt, ro ? "Confirmă ștergerea istoricului" : "Confirm history deletion", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+                string historyPrompt = Localization.Pair(language, "Deleting Chromium history also removes its download list. Bookmarks and saved passwords are not included. Firefox is excluded because it stores history and bookmarks together. Continue?", "Ștergerea istoricului Chromium șterge și lista de descărcări. Marcajele și parolele salvate nu sunt incluse. Firefox nu este inclus aici, deoarece baza lui de date combină istoricul cu marcajele. Continui?");
+                if (GlassMessageDialog.Show(this, historyPrompt, Localization.Pair(language, "Confirm history deletion", "Confirmă ștergerea istoricului"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             }
-            string prompt = ro
-                ? "Șterg " + files.Count.ToString("N0", CultureInfo.CurrentCulture) + " fișiere temporare din " + selected.Count.ToString(CultureInfo.CurrentCulture) + " categorii (aprox. " + MemoryOptimizerPolicy.FormatBytes(bytes, language) + ")? Fișierele blocate, recente sau aflate în afara locațiilor aprobate vor fi păstrate."
-                : "Delete " + files.Count.ToString("N0", CultureInfo.CurrentCulture) + " temporary files from " + selected.Count.ToString(CultureInfo.CurrentCulture) + " categories (about " + MemoryOptimizerPolicy.FormatBytes(bytes, language) + ")? Locked, recent, or out-of-scope files will be kept.";
-            if (GlassMessageDialog.Show(this, prompt, ro ? "Confirmă curățarea" : "Confirm cleanup", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            string prompt = String.Format(Localization.CultureFor(language), Localization.Text(language, "Delete {0} temporary files from {1} categories (about {2})? Locked, recent, or out-of-scope files will be kept."), files.Count.ToString("N0", Localization.CultureFor(language)), selected.Count.ToString(Localization.CultureFor(language)), MemoryOptimizerPolicy.FormatBytes(bytes, language));
+            if (GlassMessageDialog.Show(this, prompt, Localization.Pair(language, "Confirm cleanup", "Confirmă curățarea"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
 
             busy = true;
             selectAllCheckBox.Enabled = false;
             scanButton.Enabled = false;
             cleanButton.Enabled = false;
             foreach (CleanupCategory category in categories) category.PreviewButton.Enabled = false;
-            status.Text = ro ? "Șterg fișierele temporare selectate..." : "Deleting the selected temporary files...";
+            status.Text = Localization.Pair(language, "Deleting the selected temporary files...", "Șterg fișierele temporare selectate...");
             ThreadPool.QueueUserWorkItem(delegate
             {
                 int deleted = 0;
@@ -561,9 +553,7 @@ namespace NetworkMonitorApp
                         category.PreviewButton.Enabled = category.Files.Count > 0;
                     }
                     scanButton.Enabled = true;
-                    status.Text = language == AppLanguage.Romanian
-                        ? "Curățare terminată: " + deleted.ToString("N0", CultureInfo.CurrentCulture) + " șterse · " + MemoryOptimizerPolicy.FormatBytes(freed, language) + " eliberați · " + skipped.ToString("N0", CultureInfo.CurrentCulture) + " păstrate."
-                        : "Cleanup complete: " + deleted.ToString("N0", CultureInfo.CurrentCulture) + " deleted · " + MemoryOptimizerPolicy.FormatBytes(freed, language) + " freed · " + skipped.ToString("N0", CultureInfo.CurrentCulture) + " kept.";
+                    status.Text = String.Format(Localization.CultureFor(language), Localization.Text(language, "Cleanup complete: {0} deleted · {1} freed · {2} kept."), deleted.ToString("N0", Localization.CultureFor(language)), MemoryOptimizerPolicy.FormatBytes(freed, language), skipped.ToString("N0", Localization.CultureFor(language)));
                     UpdateSelectionSummary();
                 });
             });
