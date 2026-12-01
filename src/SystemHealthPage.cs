@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -63,7 +64,7 @@ namespace NetworkMonitorApp
         }
     }
 
-    internal sealed class SystemHealthPage : Panel
+    internal sealed class SystemHealthPage : LiquidBackdropPanel
     {
         private readonly Label cpuValue, gpuValue, statusValue;
         private readonly SystemConfigurationPanel configValue;
@@ -83,11 +84,6 @@ namespace NetworkMonitorApp
         private int configurationHeight = 138;
         private double? currentCpuUsage, currentGpuUsage;
         private PerformanceWidgetForm performanceWidget;
-
-        protected override void OnPaintBackground(PaintEventArgs e)
-        {
-            LiquidBackdropPainter.Paint(e.Graphics, ClientRectangle);
-        }
 
         internal event Action<double?, double?> UsageUpdated;
 
@@ -774,6 +770,79 @@ namespace NetworkMonitorApp
         }
     }
 
+    internal sealed class PearlWidgetMenuColorTable : ProfessionalColorTable
+    {
+        private static readonly Color Surface = Color.FromArgb(255, 13, 18, 27);
+        private static readonly Color SurfaceRaised = Color.FromArgb(255, 21, 30, 43);
+        private static readonly Color Accent = Color.FromArgb(255, 105, 235, 198);
+
+        public override Color ToolStripDropDownBackground { get { return Surface; } }
+        public override Color ImageMarginGradientBegin { get { return Surface; } }
+        public override Color ImageMarginGradientMiddle { get { return Surface; } }
+        public override Color ImageMarginGradientEnd { get { return Surface; } }
+        public override Color MenuItemSelected { get { return SurfaceRaised; } }
+        public override Color MenuItemSelectedGradientBegin { get { return SurfaceRaised; } }
+        public override Color MenuItemSelectedGradientEnd { get { return SurfaceRaised; } }
+        public override Color MenuItemBorder { get { return Color.FromArgb(100, Accent); } }
+        public override Color MenuItemPressedGradientBegin { get { return Color.FromArgb(255, 25, 43, 52); } }
+        public override Color MenuItemPressedGradientEnd { get { return Color.FromArgb(255, 16, 29, 38); } }
+        public override Color CheckBackground { get { return Color.FromArgb(255, 18, 37, 42); } }
+        public override Color CheckSelectedBackground { get { return Color.FromArgb(255, 26, 56, 59); } }
+        public override Color CheckPressedBackground { get { return Color.FromArgb(255, 24, 50, 54); } }
+        public override Color SeparatorDark { get { return Color.FromArgb(90, 133, 154, 177); } }
+        public override Color SeparatorLight { get { return Surface; } }
+    }
+
+    internal sealed class PearlWidgetMenuRenderer : ToolStripProfessionalRenderer
+    {
+        internal PearlWidgetMenuRenderer() : base(new PearlWidgetMenuColorTable()) { RoundedEdges = true; }
+
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            Rectangle bounds = e.AffectedBounds;
+            using (LinearGradientBrush fill = new LinearGradientBrush(bounds,
+                Color.FromArgb(255, 22, 30, 43), Color.FromArgb(255, 10, 14, 22), 90F))
+                e.Graphics.FillRectangle(fill, bounds);
+            using (Pen border = new Pen(Color.FromArgb(135, 105, 128, 158), 1F))
+                e.Graphics.DrawRectangle(border, 0, 0, Math.Max(0, e.ToolStrip.Width - 1), Math.Max(0, e.ToolStrip.Height - 1));
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if (!e.Item.Selected && !e.Item.Pressed) return;
+            Rectangle bounds = new Rectangle(3, 1, Math.Max(0, e.Item.Bounds.Width - 7), Math.Max(0, e.Item.Bounds.Height - 2));
+            if (bounds.Width < 2 || bounds.Height < 2) return;
+            using (GraphicsPath path = RoundedPath(bounds, 7))
+            using (LinearGradientBrush fill = new LinearGradientBrush(bounds,
+                Color.FromArgb(210, 26, 51, 57), Color.FromArgb(230, 18, 35, 44), 90F))
+            using (Pen border = new Pen(Color.FromArgb(125, 105, 235, 198), 1F))
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.FillPath(fill, path);
+                e.Graphics.DrawPath(border, path);
+            }
+        }
+
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            int y = e.Item.ContentRectangle.Top + e.Item.ContentRectangle.Height / 2;
+            using (Pen line = new Pen(Color.FromArgb(80, 137, 157, 181), 1F))
+                e.Graphics.DrawLine(line, 12, y, e.ToolStrip.Width - 12, y);
+        }
+
+        private static GraphicsPath RoundedPath(Rectangle bounds, int radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            int diameter = Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height));
+            path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180F, 90F);
+            path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270F, 90F);
+            path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0F, 90F);
+            path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90F, 90F);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
     internal sealed class PerformanceWidgetForm : Form
     {
         private const int CompactWidth = 422;
@@ -824,12 +893,26 @@ namespace NetworkMonitorApp
 
             surface = new CompactPerformanceWidgetSurface { Dock = DockStyle.Fill };
             Controls.Add(surface);
-            contextMenu = new ContextMenuStrip();
+            contextMenu = new ContextMenuStrip
+            {
+                Renderer = new PearlWidgetMenuRenderer(),
+                BackColor = Color.FromArgb(255, 13, 18, 27),
+                ForeColor = Color.FromArgb(248, 249, 250),
+                Font = new Font("Segoe UI", 9F),
+                Padding = new Padding(4),
+                ShowImageMargin = false,
+                ShowCheckMargin = true,
+                AutoClose = true
+            };
             pinItem = new ToolStripMenuItem();
+            pinItem.Padding = new Padding(8, 6, 12, 6);
+            pinItem.ForeColor = Color.FromArgb(248, 249, 250);
             optimizationTip = new ToolTip { ShowAlways = true, InitialDelay = 350, ReshowDelay = 100, AutoPopDelay = 7000 };
             optimizationTip.SetToolTip(surface, Localization.Pair(language, "Optimize now", "Optimizează acum"));
             pinItem.Click += delegate { TopMost = !TopMost; UpdatePinItem(); };
             ToolStripMenuItem closeItem = new ToolStripMenuItem(Localization.Get(language, "Close"));
+            closeItem.Padding = new Padding(8, 6, 12, 6);
+            closeItem.ForeColor = Color.FromArgb(248, 249, 250);
             closeItem.Click += delegate { Close(); };
             contextMenu.Items.Add(pinItem);
             contextMenu.Items.Add(new ToolStripSeparator());

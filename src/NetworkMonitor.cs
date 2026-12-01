@@ -1379,6 +1379,64 @@ namespace NetworkMonitorApp
         }
     }
 
+    internal sealed class PearlProgressTrack : Control
+    {
+        private readonly System.Windows.Forms.Timer animation;
+        private int offset;
+
+        internal PearlProgressTrack()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            AccessibleRole = AccessibleRole.ProgressBar;
+            BackColor = LiquidGlassTheme.Window;
+            animation = new System.Windows.Forms.Timer { Interval = 24 };
+            animation.Tick += delegate { offset = (offset + 7) % Math.Max(1, Width + 110); Invalidate(); };
+            animation.Start();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Width < 4 || Height < 4) return;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle bounds = new Rectangle(1, 2, Width - 3, Height - 4);
+            using (GraphicsPath path = RoundedPath(bounds))
+            using (SolidBrush track = new SolidBrush(Color.FromArgb(255, 25, 34, 48)))
+            using (Pen edge = new Pen(Color.FromArgb(115, LiquidGlassTheme.Stroke), 1F))
+            {
+                e.Graphics.FillPath(track, path);
+                e.Graphics.DrawPath(edge, path);
+                GraphicsState state = e.Graphics.Save();
+                e.Graphics.SetClip(path);
+                int segmentWidth = Math.Max(70, Width / 3);
+                int x = offset - segmentWidth;
+                Rectangle segment = new Rectangle(x, bounds.Top, segmentWidth, bounds.Height);
+                using (LinearGradientBrush glow = new LinearGradientBrush(segment,
+                    Color.FromArgb(0, LiquidGlassTheme.Good), Color.FromArgb(230, LiquidGlassTheme.Good), 0F))
+                {
+                    glow.SetBlendTriangularShape(0.5F);
+                    e.Graphics.FillRectangle(glow, segment);
+                }
+                e.Graphics.Restore(state);
+            }
+        }
+
+        private static GraphicsPath RoundedPath(Rectangle bounds)
+        {
+            GraphicsPath path = new GraphicsPath();
+            int diameter = Math.Max(2, bounds.Height);
+            path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 90F, 180F);
+            path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270F, 180F);
+            path.CloseFigure();
+            return path;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { animation.Stop(); animation.Dispose(); }
+            base.Dispose(disposing);
+        }
+    }
+
     internal static class GlassWindowEffects
     {
         private const int DwmwaUseImmersiveDarkMode = 20;
@@ -2614,12 +2672,12 @@ namespace NetworkMonitorApp
         }
     }
 
-    internal sealed class LiquidBackdropPanel : Panel
+    internal class LiquidBackdropPanel : Panel
     {
         public LiquidBackdropPanel()
         {
             DoubleBuffered = true;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = LiquidGlassTheme.Window;
         }
 
@@ -2631,19 +2689,60 @@ namespace NetworkMonitorApp
 
     internal static class LiquidBackdropPainter
     {
+        private static readonly object CacheGate = new object();
+        private const int MaximumCachedBackgrounds = 3;
+        private static readonly Dictionary<Size, Bitmap> Backgrounds = new Dictionary<Size, Bitmap>();
+        private static readonly Dictionary<Size, LinkedListNode<Size>> BackgroundOrder = new Dictionary<Size, LinkedListNode<Size>>();
+        private static readonly LinkedList<Size> MostRecentlyUsed = new LinkedList<Size>();
+
         internal static void Paint(Graphics graphics, Rectangle bounds)
         {
             if (bounds.Width < 2 || bounds.Height < 2) return;
-            GraphicsState state = graphics.Save();
-            try
+            lock (CacheGate)
             {
-                graphics.SmoothingMode = SmoothingMode.HighQuality;
-                using (LinearGradientBrush baseLayer = new LinearGradientBrush(bounds, Color.FromArgb(255, 7, 10, 16), Color.FromArgb(255, 12, 19, 30), 28F))
-                    graphics.FillRectangle(baseLayer, bounds);
-                using (LinearGradientBrush pearlReflection = new LinearGradientBrush(bounds, Color.FromArgb(26, 73, 113, 176), Color.FromArgb(0, 73, 113, 176), 125F))
-                    graphics.FillRectangle(pearlReflection, bounds);
+                Bitmap background;
+                if (!Backgrounds.TryGetValue(bounds.Size, out background))
+                {
+                    background = new Bitmap(bounds.Width, bounds.Height);
+                    using (Graphics imageGraphics = Graphics.FromImage(background))
+                    {
+                        imageGraphics.SmoothingMode = SmoothingMode.HighQuality;
+                        Rectangle imageBounds = new Rectangle(Point.Empty, bounds.Size);
+                        using (LinearGradientBrush baseLayer = new LinearGradientBrush(imageBounds, Color.FromArgb(255, 7, 10, 16), Color.FromArgb(255, 12, 19, 30), 28F))
+                            imageGraphics.FillRectangle(baseLayer, imageBounds);
+                        using (LinearGradientBrush pearlReflection = new LinearGradientBrush(imageBounds, Color.FromArgb(26, 73, 113, 176), Color.FromArgb(0, 73, 113, 176), 125F))
+                            imageGraphics.FillRectangle(pearlReflection, imageBounds);
+                    }
+                    Backgrounds.Add(bounds.Size, background);
+                    BackgroundOrder.Add(bounds.Size, MostRecentlyUsed.AddLast(bounds.Size));
+                    while (Backgrounds.Count > MaximumCachedBackgrounds)
+                    {
+                        Size oldest = MostRecentlyUsed.First.Value;
+                        MostRecentlyUsed.RemoveFirst();
+                        BackgroundOrder.Remove(oldest);
+                        Bitmap expired = Backgrounds[oldest];
+                        Backgrounds.Remove(oldest);
+                        expired.Dispose();
+                    }
+                }
+                else
+                {
+                    LinkedListNode<Size> node = BackgroundOrder[bounds.Size];
+                    MostRecentlyUsed.Remove(node);
+                    BackgroundOrder[bounds.Size] = MostRecentlyUsed.AddLast(bounds.Size);
+                }
+                graphics.DrawImageUnscaled(background, bounds.Location);
             }
-            finally { graphics.Restore(state); }
+        }
+    }
+
+    internal sealed class BufferedWorkspacePanel : Panel
+    {
+        internal BufferedWorkspacePanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = LiquidGlassTheme.Window;
         }
     }
 
@@ -3634,7 +3733,6 @@ namespace NetworkMonitorApp
         private readonly Label settingsHeading;
         private readonly Label settingsSubtitle;
         private readonly Label settingsActionsTitle;
-        private readonly Label settingsLanguageLabel;
         private readonly Label overviewMonitoringText;
         private readonly Panel overviewMonitoringPill;
         private readonly StatusDotControl overviewMonitoringDot;
@@ -3650,6 +3748,7 @@ namespace NetworkMonitorApp
         private readonly Label reportIntro;
         private readonly Label reportEyebrow;
         private AppLanguage language = AppLanguage.English;
+        private bool deferLanguageChange;
         private bool connectionAlertsEnabled = true;
         private readonly ConnectionAlertTracker connectionAlertTracker = new ConnectionAlertTracker();
         private readonly object samplesGate = new object();
@@ -3687,6 +3786,8 @@ namespace NetworkMonitorApp
 
         public MainForm()
         {
+            language = LoadPreferredLanguage();
+            GlassMessageDialog.SetLanguage(language);
             EnsureDefaultStartupSetting();
             connectionAlertsEnabled = IsConnectionAlertsEnabled();
             try { this.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
@@ -3743,14 +3844,8 @@ namespace NetworkMonitorApp
             overviewHeader.Controls.Add(headerSubtitle);
 
             languageSelector = new GlassComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Size = new Size(180, 32) };
-            languageSelector.Items.Add(Localization.Get(language, "English"));
-            languageSelector.Items.Add(Localization.Get(language, "Romanian"));
-            languageSelector.Items.Add(Localization.Get(language, "French"));
-            languageSelector.Items.Add(Localization.Get(language, "Spanish"));
-            languageSelector.Items.Add(Localization.Get(language, "Italian"));
-            languageSelector.Items.Add(Localization.Get(language, "German"));
-            languageSelector.Items.Add(Localization.Get(language, "Portuguese"));
-            languageSelector.SelectedIndex = 0;
+            PopulateLanguageOptions(languageSelector, language);
+            languageSelector.SelectedIndex = (int)language;
             languageSelector.SelectedIndexChanged += LanguageChanged;
 
             overviewMonitoringPill = new Panel { Size = new Size(174, 42), Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(0, 76), BackColor = Color.Transparent };
@@ -3854,7 +3949,7 @@ namespace NetworkMonitorApp
             footerLabel = new Label { Text = Localization.Get(language, "Footer") + " · v" + AppVersion.Current, Dock = DockStyle.Bottom, Height = 28, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(26, 0, 0, 0), ForeColor = LiquidGlassTheme.MutedText, BackColor = LiquidGlassTheme.WindowRaised, Font = new Font("Segoe UI", 8F) };
             workspace.Controls.Add(footerLabel);
 
-            viewHost = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window };
+            viewHost = new BufferedWorkspacePanel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window };
             workspace.Controls.Add(viewHost);
             viewHost.BringToFront();
 
@@ -3885,45 +3980,56 @@ namespace NetworkMonitorApp
             settingsSubtitle = new Label { Text = Localization.Get(language, "SettingsSubtitle"), AutoSize = true, Font = new Font("Segoe UI", 11F), ForeColor = LiquidGlassTheme.SecondaryText, Location = new Point(30, 67) };
             settingsPage.Controls.Add(settingsHeading);
             settingsPage.Controls.Add(settingsSubtitle);
-            SoftSurfacePanel settingsSurface = new SoftSurfacePanel { Name = "SettingsPreferences", Location = new Point(22, 118), Size = new Size(800, 250), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 22, Padding = new Padding(18) };
+            SoftSurfacePanel settingsSurface = new SoftSurfacePanel { Name = "SettingsPreferences", Location = new Point(22, 118), Size = new Size(800, 210), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 22, Padding = new Padding(18) };
             settingsPage.Controls.Add(settingsSurface);
-            settingsLanguageLabel = new Label { Text = Localization.Get(language, "Language"), AutoSize = true, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.SecondaryText, Location = new Point(18, 14) };
-            settingsSurface.Controls.Add(settingsLanguageLabel);
-            languageSelector.Location = new Point(18, 40);
-            settingsSurface.Controls.Add(languageSelector);
-            settingsActionsTitle = new Label { Text = Localization.Get(language, "SettingsActionsTitle"), AutoSize = true, Font = new Font("Segoe UI Semibold", 11F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, Location = new Point(252, 18) };
+            settingsActionsTitle = new Label { Text = Localization.Get(language, "SettingsActionsTitle"), AutoSize = true, Font = new Font("Segoe UI Semibold", 11F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, Location = new Point(20, 17) };
             settingsSurface.Controls.Add(settingsActionsTitle);
-            Panel settingsDivider = new Panel { Name = "SettingsLanguageDivider", Location = new Point(230, 18), Size = new Size(1, 190), BackColor = LiquidGlassTheme.Stroke };
-            settingsSurface.Controls.Add(settingsDivider);
-            settingsSurface.Controls.Add(aiSettingsButton);
-            settingsSurface.Controls.Add(appSettingsButton);
-            aiSettingsButton.Location = new Point(252, 50);
-            appSettingsButton.Location = new Point(430, 50);
+            SoftSurfacePanel aiSettingsCard = new SoftSurfacePanel { Name = "AISettingsCard", Location = new Point(18, 56), Size = new Size(360, 112), CornerRadius = 18, BackColor = LiquidGlassTheme.GlassInset };
+            SoftSurfacePanel appSettingsCard = new SoftSurfacePanel { Name = "AppSettingsCard", Location = new Point(396, 56), Size = new Size(360, 112), CornerRadius = 18, BackColor = LiquidGlassTheme.GlassInset };
+            settingsSurface.Controls.Add(aiSettingsCard);
+            settingsSurface.Controls.Add(appSettingsCard);
+            aiSettingsCard.Controls.Add(aiSettingsButton);
+            appSettingsCard.Controls.Add(appSettingsButton);
+            aiSettingsButton.Size = new Size(320, 48);
+            aiSettingsButton.Location = new Point(20, 32);
+            aiSettingsButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            appSettingsButton.Size = new Size(320, 48);
+            appSettingsButton.Location = new Point(20, 32);
+            appSettingsButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             settingsSurface.Resize += delegate
             {
                 bool compact = settingsSurface.ClientSize.Width < 680;
-                settingsSurface.Height = compact ? 276 : 230;
+                settingsSurface.Height = compact ? 290 : 210;
                 if (compact)
                 {
-                    settingsDivider.Location = new Point(18, 88);
-                    settingsDivider.Size = new Size(Math.Max(250, settingsSurface.ClientSize.Width - 36), 1);
-                    settingsActionsTitle.Location = new Point(18, 102);
-                    aiSettingsButton.Location = new Point(18, 132);
-                    appSettingsButton.Location = new Point(18, 172);
+                    int cardWidth = Math.Max(280, settingsSurface.ClientSize.Width - 36);
+                    aiSettingsCard.Location = new Point(18, 54);
+                    aiSettingsCard.Size = new Size(cardWidth, 96);
+                    appSettingsCard.Location = new Point(18, 160);
+                    appSettingsCard.Size = new Size(cardWidth, 96);
+                    aiSettingsButton.Location = new Point(16, 24);
+                    aiSettingsButton.Size = new Size(cardWidth - 32, 48);
+                    appSettingsButton.Location = new Point(16, 24);
+                    appSettingsButton.Size = new Size(cardWidth - 32, 48);
                 }
                 else
                 {
-                    settingsDivider.Location = new Point(230, 18);
-                    settingsDivider.Size = new Size(1, settingsSurface.ClientSize.Height - 36);
-                    settingsActionsTitle.Location = new Point(252, 18);
-                    aiSettingsButton.Location = new Point(252, 50);
-                    appSettingsButton.Location = new Point(430, 50);
+                    int gap = 18;
+                    int cardWidth = Math.Max(220, (settingsSurface.ClientSize.Width - 36 - gap) / 2);
+                    aiSettingsCard.Location = new Point(18, 56);
+                    aiSettingsCard.Size = new Size(cardWidth, 112);
+                    appSettingsCard.Location = new Point(18 + cardWidth + gap, 56);
+                    appSettingsCard.Size = new Size(cardWidth, 112);
+                    aiSettingsButton.Location = new Point(16, 32);
+                    aiSettingsButton.Size = new Size(cardWidth - 32, 48);
+                    appSettingsButton.Location = new Point(16, 32);
+                    appSettingsButton.Size = new Size(cardWidth - 32, 48);
                 }
             };
             settingsPage.Resize += delegate
             {
                 int surfaceWidth = Math.Max(360, settingsPage.ClientSize.Width - 44);
-                settingsSurface.Size = new Size(surfaceWidth, surfaceWidth < 680 ? 276 : 230);
+                settingsSurface.Size = new Size(surfaceWidth, surfaceWidth < 680 ? 290 : 210);
                 settingsHeading.MaximumSize = new Size(Math.Max(240, surfaceWidth), 0);
                 settingsSubtitle.MaximumSize = new Size(Math.Max(240, surfaceWidth), 0);
             };
@@ -4168,10 +4274,40 @@ namespace NetworkMonitorApp
 
         private void LanguageChanged(object sender, EventArgs e)
         {
-            AppLanguage[] languages = new[] { AppLanguage.English, AppLanguage.Romanian, AppLanguage.French, AppLanguage.Spanish, AppLanguage.Italian, AppLanguage.German, AppLanguage.Portuguese };
-            language = languageSelector.SelectedIndex >= 0 && languageSelector.SelectedIndex < languages.Length ? languages[languageSelector.SelectedIndex] : AppLanguage.English;
+            if (deferLanguageChange) return;
+            language = LanguageFromIndex(languageSelector.SelectedIndex);
             GlassMessageDialog.SetLanguage(language);
             ApplyLanguage();
+        }
+
+        private static AppLanguage LanguageFromIndex(int index)
+        {
+            AppLanguage[] languages = new[] { AppLanguage.English, AppLanguage.Romanian, AppLanguage.French, AppLanguage.Spanish, AppLanguage.Italian, AppLanguage.German, AppLanguage.Portuguese };
+            return index >= 0 && index < languages.Length ? languages[index] : AppLanguage.English;
+        }
+
+        private static void PopulateLanguageOptions(GlassComboBox selector, AppLanguage displayLanguage)
+        {
+            selector.Items.Clear();
+            selector.Items.Add(Localization.Get(displayLanguage, "English"));
+            selector.Items.Add(Localization.Get(displayLanguage, "Romanian"));
+            selector.Items.Add(Localization.Get(displayLanguage, "French"));
+            selector.Items.Add(Localization.Get(displayLanguage, "Spanish"));
+            selector.Items.Add(Localization.Get(displayLanguage, "Italian"));
+            selector.Items.Add(Localization.Get(displayLanguage, "German"));
+            selector.Items.Add(Localization.Get(displayLanguage, "Portuguese"));
+        }
+
+        private void RefreshLanguageSelector()
+        {
+            bool wasDeferred = deferLanguageChange;
+            deferLanguageChange = true;
+            try
+            {
+                PopulateLanguageOptions(languageSelector, language);
+                languageSelector.SelectedIndex = (int)language;
+            }
+            finally { deferLanguageChange = wasDeferred; }
         }
 
         private void ApplyLanguage()
@@ -4233,8 +4369,8 @@ namespace NetworkMonitorApp
             settingsViewButton.Text = "⚙   " + Localization.Get(language, "SettingsTab");
             settingsHeading.Text = Localization.Get(language, "SettingsHeading");
             settingsSubtitle.Text = Localization.Get(language, "SettingsSubtitle");
-            settingsLanguageLabel.Text = Localization.Get(language, "Language");
             settingsActionsTitle.Text = Localization.Get(language, "SettingsActionsTitle");
+            RefreshLanguageSelector();
             memoryPage.Language = language;
             cleanupPage.Language = language;
             connectionHistoryPage.Language = language;
@@ -5480,15 +5616,21 @@ namespace NetworkMonitorApp
             Form progress = new Form
             {
                 Text = GetExitCleanupText("title"), FormBorderStyle = FormBorderStyle.FixedDialog,
-                StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(430, 138),
+                StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(486, 204),
                 MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false,
-                BackColor = LiquidGlassTheme.Window, ForeColor = LiquidGlassTheme.Text
+                BackColor = LiquidGlassTheme.Window, ForeColor = LiquidGlassTheme.Text,
+                Font = new Font("Segoe UI", 9F), Padding = new Padding(0)
             };
-            Label message = new Label { Text = GetExitCleanupText("working"), Location = new Point(20, 18), Size = new Size(390, 26), ForeColor = LiquidGlassTheme.Text, BackColor = LiquidGlassTheme.Window };
-            ProgressBar bar = new ProgressBar { Location = new Point(20, 51), Size = new Size(390, 18), Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 24 };
-            GlassButton cancel = new GlassButton { Text = GetExitCleanupText("cancel"), Location = new Point(286, 88), Size = new Size(124, 34), CornerRadius = 12 };
+            Panel accent = new Panel { BackColor = LiquidGlassTheme.Good, Location = new Point(0, 0), Size = new Size(4, 204), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left };
+            Label eyebrow = new Label { Text = Localization.Pair(language, "SYSTEM TASK", "SARCINĂ DE SISTEM"), Location = new Point(25, 16), Size = new Size(420, 18), ForeColor = LiquidGlassTheme.Good, BackColor = Color.Transparent, Font = new Font("Segoe UI Semibold", 8F) };
+            Label heading = new Label { Text = GetExitCleanupText("title"), Location = new Point(24, 39), Size = new Size(438, 32), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent, Font = new Font("Segoe UI Semibold", 15F) };
+            Label message = new Label { Text = GetExitCleanupText("working"), Location = new Point(26, 82), Size = new Size(430, 24), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent, AutoEllipsis = true };
+            PearlProgressTrack bar = new PearlProgressTrack { Location = new Point(26, 116), Size = new Size(430, 18), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            Label privacy = new Label { Text = GetExitCleanupText("privacy"), Location = new Point(26, 151), Size = new Size(300, 22), ForeColor = LiquidGlassTheme.MutedText, BackColor = Color.Transparent, Font = new Font("Segoe UI", 8F), AutoEllipsis = true };
+            GlassButton cancel = new GlassButton { Text = GetExitCleanupText("cancel"), Location = new Point(344, 153), Size = new Size(112, 34), CornerRadius = 13, BackColor = LiquidGlassTheme.GlassInset, Anchor = AnchorStyles.Top | AnchorStyles.Right };
             CancellationTokenSource cancellation = new CancellationTokenSource();
             bool workerFinished = false;
+            cancel.AccessibleName = GetExitCleanupText("cancel");
             cancel.Click += delegate
             {
                 cancel.Enabled = false;
@@ -5506,9 +5648,15 @@ namespace NetworkMonitorApp
                     cancellation.Cancel();
                 }
             };
+            progress.Controls.Add(accent);
+            progress.Controls.Add(eyebrow);
+            progress.Controls.Add(heading);
             progress.Controls.Add(message);
             progress.Controls.Add(bar);
+            progress.Controls.Add(privacy);
             progress.Controls.Add(cancel);
+            progress.CancelButton = cancel;
+            GlassWindowEffects.Attach(progress, true);
 
             Task.Run(delegate
             {
@@ -5546,14 +5694,14 @@ namespace NetworkMonitorApp
 
         private string GetExitCleanupText(string key)
         {
-            int index = key == "title" ? 0 : key == "working" ? 1 : key == "cancelling" ? 2 : key == "cancel" ? 3 : key == "user-temp" ? 4 : key == "browser-cache" ? 5 : key == "complete" ? 6 : 3;
-            string english = new[] { "Automatic cleanup on exit", "Cleaning eligible temporary files…", "Stopping safely…", "Cancel", "Cleaning user temporary files…", "Checking browser temporary cache…", "Cleanup finished." }[index];
-            string[] romanian = { "Curățare automată la închidere", "Se curăță fișierele temporare eligibile…", "Se oprește în siguranță…", "Anulează", "Se curăță fișierele temporare ale utilizatorului…", "Se verifică memoria cache temporară a browserului…", "Curățarea s-a încheiat." };
-            string[] french = { "Nettoyage automatique à la fermeture", "Nettoyage des fichiers temporaires concernés…", "Arrêt en toute sécurité…", "Annuler", "Nettoyage des fichiers temporaires utilisateur…", "Vérification du cache temporaire du navigateur…", "Nettoyage terminé." };
-            string[] spanish = { "Limpieza automática al cerrar", "Limpiando archivos temporales aplicables…", "Deteniendo de forma segura…", "Cancelar", "Limpiando archivos temporales del usuario…", "Comprobando la caché temporal del navegador…", "Limpieza completada." };
-            string[] italian = { "Pulizia automatica alla chiusura", "Pulizia dei file temporanei idonei…", "Arresto sicuro in corso…", "Annulla", "Pulizia dei file temporanei utente…", "Verifica della cache temporanea del browser…", "Pulizia completata." };
-            string[] german = { "Automatische Bereinigung beim Beenden", "Zulässige temporäre Dateien werden bereinigt…", "Sicheres Beenden…", "Abbrechen", "Benutzer-Temporärdateien werden bereinigt…", "Browser-Cache wird überprüft…", "Bereinigung abgeschlossen." };
-            string[] portuguese = { "Limpeza automática ao fechar", "Limpando ficheiros temporários elegíveis…", "A parar em segurança…", "Cancelar", "Limpando ficheiros temporários do utilizador…", "A verificar a cache temporária do navegador…", "Limpeza concluída." };
+            int index = key == "title" ? 0 : key == "working" ? 1 : key == "cancelling" ? 2 : key == "cancel" ? 3 : key == "user-temp" ? 4 : key == "browser-cache" ? 5 : key == "complete" ? 6 : key == "privacy" ? 7 : 3;
+            string english = new[] { "Automatic cleanup on exit", "Cleaning eligible temporary files…", "Stopping safely…", "Cancel", "Cleaning user temporary files…", "Checking browser temporary cache…", "Cleanup finished.", "Only eligible temporary files are removed." }[index];
+            string[] romanian = { "Curățare automată la închidere", "Se curăță fișierele temporare eligibile…", "Se oprește în siguranță…", "Anulează", "Se curăță fișierele temporare ale utilizatorului…", "Se verifică memoria cache temporară a browserului…", "Curățarea s-a încheiat.", "Sunt eliminate doar fișierele temporare eligibile." };
+            string[] french = { "Nettoyage automatique à la fermeture", "Nettoyage des fichiers temporaires concernés…", "Arrêt en toute sécurité…", "Annuler", "Nettoyage des fichiers temporaires utilisateur…", "Vérification du cache temporaire du navigateur…", "Nettoyage terminé.", "Seuls les fichiers temporaires éligibles sont supprimés." };
+            string[] spanish = { "Limpieza automática al cerrar", "Limpiando archivos temporales aplicables…", "Deteniendo de forma segura…", "Cancelar", "Limpiando archivos temporales del usuario…", "Comprobando la caché temporal del navegador…", "Limpieza completada.", "Solo se eliminan archivos temporales aptos." };
+            string[] italian = { "Pulizia automatica alla chiusura", "Pulizia dei file temporanei idonei…", "Arresto sicuro in corso…", "Annulla", "Pulizia dei file temporanei utente…", "Verifica della cache temporanea del browser…", "Pulizia completata.", "Vengono rimossi solo i file temporanei idonei." };
+            string[] german = { "Automatische Bereinigung beim Beenden", "Zulässige temporäre Dateien werden bereinigt…", "Sicheres Beenden…", "Abbrechen", "Benutzer-Temporärdateien werden bereinigt…", "Browser-Cache wird überprüft…", "Bereinigung abgeschlossen.", "Es werden nur geeignete temporäre Dateien entfernt." };
+            string[] portuguese = { "Limpeza automática ao fechar", "Limpando ficheiros temporários elegíveis…", "A parar em segurança…", "Cancelar", "Limpando ficheiros temporários do utilizador…", "A verificar a cache temporária do navegador…", "Limpeza concluída.", "Só são removidos ficheiros temporários elegíveis." };
             if (language == AppLanguage.Romanian) return romanian[index];
             if (language == AppLanguage.French) return french[index];
             if (language == AppLanguage.Spanish) return spanish[index];
@@ -5575,6 +5723,30 @@ namespace NetworkMonitorApp
                 }
             }
             catch { }
+        }
+
+        private static AppLanguage LoadPreferredLanguage()
+        {
+            try
+            {
+                using (RegistryKey settings = Registry.CurrentUser.OpenSubKey(@"Software\NetworkSystemMonitor", false))
+                {
+                    string saved = settings == null ? null : settings.GetValue("Language") as string;
+                    AppLanguage parsed;
+                    if (Enum.TryParse<AppLanguage>(saved, true, out parsed) && Enum.IsDefined(typeof(AppLanguage), parsed)) return parsed;
+                }
+            }
+            catch { }
+            return AppLanguage.English;
+        }
+
+        private static void SavePreferredLanguage(AppLanguage selectedLanguage)
+        {
+            using (RegistryKey settings = Registry.CurrentUser.CreateSubKey(@"Software\NetworkSystemMonitor"))
+            {
+                if (settings == null) throw new InvalidOperationException("Could not open the current user's application settings.");
+                settings.SetValue("Language", selectedLanguage.ToString(), RegistryValueKind.String);
+            }
         }
 
         private static bool IsRunAtWindowsStartupEnabled()
@@ -5631,79 +5803,131 @@ namespace NetworkMonitorApp
             bool ro = language == AppLanguage.Romanian;
             using (Form dialog = new Form())
             {
+                dialog.Name = "ApplicationSettingsDialog";
                 dialog.Text = Localization.Get(language, "ApplicationSettings");
                 dialog.StartPosition = FormStartPosition.CenterParent;
                 dialog.FormBorderStyle = FormBorderStyle.None;
                 dialog.MaximizeBox = false;
                 dialog.MinimizeBox = false;
                 dialog.ShowInTaskbar = false;
-                dialog.ClientSize = new Size(520, 370);
+                dialog.ClientSize = new Size(620, 535);
                 dialog.Font = new Font("Segoe UI", 9F);
                 dialog.BackColor = LiquidGlassTheme.Window;
-                Panel titleBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = LiquidGlassTheme.WindowRaised };
-                Label title = new Label { Text = dialog.Text, Location = new Point(20, 0), Size = new Size(390, 44), ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft };
+                Panel titleBar = new Panel { Dock = DockStyle.Top, Height = 54, BackColor = LiquidGlassTheme.WindowRaised };
+                Panel accent = new Panel { Dock = DockStyle.Top, Height = 2, BackColor = LiquidGlassTheme.Good };
+                Label title = new Label { Text = dialog.Text, Location = new Point(22, 1), Size = new Size(520, 50), ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 13F, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft };
                 title.MouseDown += delegate(object titleSender, MouseEventArgs dragEvent) { if (dragEvent.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(dialog); };
-                GlassButton close = new GlassButton { Text = "×", Size = new Size(36, 32), Location = new Point(476, 6), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 14F), DialogResult = DialogResult.Cancel };
-                titleBar.Controls.Add(title); titleBar.Controls.Add(close); dialog.Controls.Add(titleBar);
+                GlassButton close = new GlassButton { Text = "×", Size = new Size(36, 34), Location = new Point(570, 9), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 14F), DialogResult = DialogResult.Cancel, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+                titleBar.Controls.Add(title); titleBar.Controls.Add(close); dialog.Controls.Add(titleBar); dialog.Controls.Add(accent);
+
+                SoftSurfacePanel preferences = new SoftSurfacePanel
+                {
+                    Name = "AppSettingsSurface",
+                    Location = new Point(18, 68),
+                    Size = new Size(584, 390),
+                    CornerRadius = 22,
+                    Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                    Padding = new Padding(18)
+                };
+                dialog.Controls.Add(preferences);
+                Label languageLabel = new Label
+                {
+                    Text = Localization.Get(language, "Language"),
+                    Location = new Point(22, 15),
+                    Size = new Size(520, 22),
+                    ForeColor = LiquidGlassTheme.SecondaryText,
+                    BackColor = Color.Transparent,
+                    Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold)
+                };
+                preferences.Controls.Add(languageLabel);
+
+                bool previousDeferred = deferLanguageChange;
+                int previousLanguageIndex = languageSelector.SelectedIndex;
+                deferLanguageChange = true;
+                PopulateLanguageOptions(languageSelector, language);
+                languageSelector.SelectedIndex = (int)language;
+                languageSelector.Location = new Point(22, 42);
+                languageSelector.Size = new Size(260, 36);
+                languageSelector.BackColor = LiquidGlassTheme.Opaque(LiquidGlassTheme.GlassInset);
+                languageSelector.ForeColor = LiquidGlassTheme.Text;
+                languageSelector.Name = "ApplicationLanguageSelector";
+                languageSelector.AccessibleName = Localization.Get(language, "Language");
+                preferences.Controls.Add(languageSelector);
+
+                Panel divider = new Panel { Location = new Point(22, 91), Size = new Size(540, 1), BackColor = LiquidGlassTheme.Stroke, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+                preferences.Controls.Add(divider);
                 CheckBox startup = new CheckBox
                 {
                     Text = Localization.Get(language, "StartWithWindows"),
                     Checked = IsRunAtWindowsStartupEnabled(),
                     AutoSize = false,
-                    Location = new Point(22, 58),
-                    Size = new Size(476, 34),
+                    Location = new Point(22, 108),
+                    Size = new Size(540, 30),
                     ForeColor = LiquidGlassTheme.Text,
-                    BackColor = Color.Transparent
+                    BackColor = Color.Transparent,
+                    Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold)
                 };
-                dialog.Controls.Add(startup);
+                preferences.Controls.Add(startup);
                 CheckBox cleanupOnExit = new CheckBox
                 {
                     Text = Localization.Get(language, "CleanTemporaryFilesOnExit"),
                     Checked = IsAutomaticCleanupOnExitEnabled(),
                     AutoSize = false,
-                    Location = new Point(22, 104),
-                    Size = new Size(476, 40),
+                    Location = new Point(22, 150),
+                    Size = new Size(540, 34),
                     ForeColor = LiquidGlassTheme.Text,
-                    BackColor = Color.Transparent
+                    BackColor = Color.Transparent,
+                    Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold)
                 };
-                dialog.Controls.Add(cleanupOnExit);
+                preferences.Controls.Add(cleanupOnExit);
                 Label cleanupInfo = new Label
                 {
                     Text = Localization.Get(language, "CleanTemporaryFilesOnExitDetails"),
-                    Location = new Point(46, 145),
-                    Size = new Size(450, 64),
+                    Location = new Point(48, 184),
+                    Size = new Size(506, 54),
                     ForeColor = LiquidGlassTheme.SecondaryText,
-                    BackColor = Color.Transparent
+                    BackColor = Color.Transparent,
+                    AutoEllipsis = true
                 };
-                dialog.Controls.Add(cleanupInfo);
+                preferences.Controls.Add(cleanupInfo);
                 CheckBox connectionAlerts = new CheckBox
                 {
                     Text = Localization.Get(language, "ConnectionAlertsEnabled"),
                     Checked = IsConnectionAlertsEnabled(),
                     AutoSize = false,
-                    Location = new Point(22, 216),
-                    Size = new Size(476, 34),
+                    Location = new Point(22, 245),
+                    Size = new Size(540, 40),
                     ForeColor = LiquidGlassTheme.Text,
-                    BackColor = Color.Transparent
+                    BackColor = Color.Transparent,
+                    Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold)
                 };
-                dialog.Controls.Add(connectionAlerts);
+                preferences.Controls.Add(connectionAlerts);
                 Label connectionAlertsInfo = new Label
                 {
                     Text = Localization.Get(language, "ConnectionAlertsDetails"),
-                    Location = new Point(46, 250),
-                    Size = new Size(450, 52),
+                    Location = new Point(48, 287),
+                    Size = new Size(506, 70),
                     ForeColor = LiquidGlassTheme.SecondaryText,
-                    BackColor = Color.Transparent
+                    BackColor = Color.Transparent,
+                    AutoEllipsis = true
                 };
-                dialog.Controls.Add(connectionAlertsInfo);
-                GlassButton save = new GlassButton { Text = Localization.Get(language, "Save"), Size = new Size(112, 36), Location = new Point(264, 319), BackColor = LiquidGlassTheme.Sapphire, ForeColor = Color.FromArgb(9, 15, 24), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), DialogResult = DialogResult.OK };
-                GlassButton cancel = new GlassButton { Text = Localization.Get(language, "Cancel"), Size = new Size(112, 36), Location = new Point(384, 319), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 9F), DialogResult = DialogResult.Cancel };
+                preferences.Controls.Add(connectionAlertsInfo);
+                GlassButton save = new GlassButton { Text = Localization.Get(language, "Save"), Size = new Size(112, 38), Location = new Point(356, 477), BackColor = LiquidGlassTheme.Sapphire, ForeColor = Color.FromArgb(9, 15, 24), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), DialogResult = DialogResult.OK, Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
+                GlassButton cancel = new GlassButton { Text = Localization.Get(language, "Cancel"), Size = new Size(112, 38), Location = new Point(480, 477), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 9F), DialogResult = DialogResult.Cancel, Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
                 dialog.Controls.Add(save);
                 dialog.Controls.Add(cancel);
                 dialog.AcceptButton = save;
                 dialog.CancelButton = cancel;
                 GlassWindowEffects.Attach(dialog, true);
-                if (dialog.ShowDialog(this) == DialogResult.OK)
+                DialogResult result = DialogResult.Cancel;
+                try { result = dialog.ShowDialog(this); }
+                finally
+                {
+                    if (result != DialogResult.OK) languageSelector.SelectedIndex = previousLanguageIndex;
+                    if (languageSelector.Parent == preferences) preferences.Controls.Remove(languageSelector);
+                    deferLanguageChange = previousDeferred;
+                }
+                if (result == DialogResult.OK)
                 {
                     try
                     {
@@ -5717,9 +5941,13 @@ namespace NetworkMonitorApp
                                 settings.SetValue("ConnectionAlertsEnabled", connectionAlerts.Checked ? 1 : 0, RegistryValueKind.DWord);
                             }
                         }
+                        SavePreferredLanguage(LanguageFromIndex(languageSelector.SelectedIndex));
                         connectionAlertsEnabled = connectionAlerts.Checked;
                         connectionAlertTracker.ResetEpisode();
                         memoryPage.SetNetworkAlertsEnabled(connectionAlertsEnabled);
+                        language = LanguageFromIndex(languageSelector.SelectedIndex);
+                        GlassMessageDialog.SetLanguage(language);
+                        ApplyLanguage();
                     }
                     catch (Exception ex)
                     {
@@ -5854,11 +6082,11 @@ namespace NetworkMonitorApp
             int wheelAtBottom = AutoScrollWheelFilter.CalculateNextVerticalOffset(495, 500, -120, 3, 120, ref wheelRemainder);
             bool scrollWheelRouting = partialWheelDown == 115 && partialWheelUp == 100 && wheelAtBottom == 500;
             results.Add((scrollWheelRouting ? "PASS" : "FAIL") + " | scroll wheel routing | " + (scrollWheelRouting ? "partial wheel deltas scroll smoothly and offsets clamp to the content range" : "wheel delta or scroll boundary mismatch"));
-            bool versionAndBranding = AppVersion.Current == "2.3.4" &&
+            bool versionAndBranding = AppVersion.Current == "2.3.5" &&
                 typeof(MainForm).Assembly.GetName().Version.Major == 2 &&
                 Localization.Get(AppLanguage.English, "AppTitle") == "Network & System Monitor" &&
                 Localization.Get(AppLanguage.Romanian, "AppTitle") == "Network & System Monitor";
-            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.3.4 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
+            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.3.5 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
             bool gpuCounterQuery = HardwareUsagePolicy.GpuEngineQuery.IndexOf("Name", StringComparison.OrdinalIgnoreCase) >= 0 && HardwareUsagePolicy.GpuEngineQuery.IndexOf("UtilizationPercentage", StringComparison.OrdinalIgnoreCase) >= 0;
             results.Add((gpuCounterQuery ? "PASS" : "FAIL") + " | GPU counter query fields | " + (gpuCounterQuery ? "reads adapter engine names and utilization values required for aggregation" : "GPU engine names are not selected"));
             bool systemLabels = Localization.Get(AppLanguage.English, "SystemHealthTitle") == "System health" && Localization.Get(AppLanguage.English, "SystemGraphics") == "GRAPHICS" && Localization.Get(AppLanguage.Romanian, "SystemGraphics") == "PLACĂ VIDEO";
@@ -5946,6 +6174,18 @@ namespace NetworkMonitorApp
             }
             catch { widgetUsesOpaqueSurface = false; }
             results.Add((widgetUsesOpaqueSurface ? "PASS" : "FAIL") + " | widget opens without transparency exception | " + (widgetUsesOpaqueSurface ? "the compact widget paints on an opaque custom surface" : "the widget surface enables unsupported transparent backgrounds"));
+            bool pearlWidgetChrome = false;
+            try
+            {
+                PearlWidgetMenuColorTable colors = new PearlWidgetMenuColorTable();
+                pearlWidgetChrome = typeof(PearlWidgetMenuRenderer).IsSubclassOf(typeof(ToolStripProfessionalRenderer)) &&
+                    colors.ToolStripDropDownBackground.R < 40 && colors.MenuItemSelected.R > colors.ToolStripDropDownBackground.R &&
+                    colors.MenuItemSelected.G > colors.ToolStripDropDownBackground.G;
+                using (PearlProgressTrack progressTrack = new PearlProgressTrack { Size = new Size(240, 18) })
+                using (Bitmap rendered = new Bitmap(240, 18)) progressTrack.DrawToBitmap(rendered, new Rectangle(0, 0, 240, 18));
+            }
+            catch { pearlWidgetChrome = false; }
+            results.Add((pearlWidgetChrome ? "PASS" : "FAIL") + " | black-pearl popup and progress styling | " + (pearlWidgetChrome ? "widget menu palette and custom progress surface initialize and paint" : "premium popup or progress renderer failed to initialize"));
             bool widgetCloseHitTest = false;
             try
             {
@@ -5995,6 +6235,29 @@ namespace NetworkMonitorApp
             }
             catch { workspaceSwitchFillsHost = false; }
             results.Add((workspaceSwitchFillsHost ? "PASS" : "FAIL") + " | workspace navigation fills page host | " + (workspaceSwitchFillsHost ? "switch hides the old page, recalculates the parent layout, and stretches the new page to the full content area" : "the selected page remained undersized or the header layout did not update"));
+            bool bufferedWorkspaceBackground = false;
+            try
+            {
+                using (LiquidBackdropPanel page = new LiquidBackdropPanel())
+                using (BufferedWorkspacePanel host = new BufferedWorkspacePanel())
+                using (Bitmap target = new Bitmap(320, 180))
+                using (Graphics graphics = Graphics.FromImage(target))
+                {
+                    MethodInfo getStyle = typeof(Control).GetMethod("GetStyle", BindingFlags.Instance | BindingFlags.NonPublic);
+                    bool pageBuffered = getStyle != null && (bool)getStyle.Invoke(page, new object[] { ControlStyles.OptimizedDoubleBuffer });
+                    bool hostBuffered = getStyle != null && (bool)getStyle.Invoke(host, new object[] { ControlStyles.OptimizedDoubleBuffer });
+                    Rectangle bounds = new Rectangle(0, 0, target.Width, target.Height);
+                    LiquidBackdropPainter.Paint(graphics, bounds);
+                    FieldInfo backgroundField = typeof(LiquidBackdropPainter).GetField("Backgrounds", BindingFlags.Static | BindingFlags.NonPublic);
+                    Dictionary<Size, Bitmap> backgrounds = backgroundField == null ? null : backgroundField.GetValue(null) as Dictionary<Size, Bitmap>;
+                    Bitmap firstBackground = backgrounds != null && backgrounds.ContainsKey(bounds.Size) ? backgrounds[bounds.Size] : null;
+                    LiquidBackdropPainter.Paint(graphics, bounds);
+                    Bitmap secondBackground = backgrounds != null && backgrounds.ContainsKey(bounds.Size) ? backgrounds[bounds.Size] : null;
+                    bufferedWorkspaceBackground = pageBuffered && hostBuffered && firstBackground != null && Object.ReferenceEquals(firstBackground, secondBackground);
+                }
+            }
+            catch { bufferedWorkspaceBackground = false; }
+            results.Add((bufferedWorkspaceBackground ? "PASS" : "FAIL") + " | buffered page transitions and cached backdrop | " + (bufferedWorkspaceBackground ? "workspace and page use double buffering; repeated page paints reuse the rendered background" : "workspace buffering or background cache is missing"));
             bool resizeScalingIsDebounced = typeof(ResponsiveFontScaleController).GetField("resizeDebounce", BindingFlags.Instance | BindingFlags.NonPublic) != null &&
                 typeof(ResponsiveFontScaleController).GetMethod("ScaleChildren", BindingFlags.Instance | BindingFlags.NonPublic) == null;
             results.Add((resizeScalingIsDebounced ? "PASS" : "FAIL") + " | responsive resize workload | " + (resizeScalingIsDebounced ? "font scaling is debounced and anchored control geometry is left to WinForms" : "resize path still recursively scales every child"));
@@ -6772,10 +7035,12 @@ namespace NetworkMonitorApp
                     SoftSurfacePanel settingsSurface = settings.Controls.Find("SettingsPreferences", true).OfType<SoftSurfacePanel>().FirstOrDefault();
                     settings.Size = new Size(500, 500);
                     settings.PerformLayout();
-                    bool compactSettingsFit = settingsSurface != null && settingsSurface.Height >= 260 && aiSettings.Bottom <= settingsSurface.ClientSize.Height && appSettings.Bottom <= settingsSurface.ClientSize.Height;
+                SoftSurfacePanel aiSettingsCard = settings.Controls.Find("AISettingsCard", true).OfType<SoftSurfacePanel>().FirstOrDefault();
+                SoftSurfacePanel appSettingsCard = settings.Controls.Find("AppSettingsCard", true).OfType<SoftSurfacePanel>().FirstOrDefault();
+                bool compactSettingsFit = settingsSurface != null && aiSettingsCard != null && appSettingsCard != null && settingsSurface.Height >= 260 && aiSettings.Bottom <= aiSettingsCard.ClientSize.Height && appSettings.Bottom <= appSettingsCard.ClientSize.Height;
                     settings.Size = new Size(1200, 700);
                     settings.PerformLayout();
-                    bool wideSettingsFit = settingsSurface != null && settingsSurface.Right <= settings.ClientSize.Width && aiSettings.Right <= settingsSurface.ClientSize.Width && appSettings.Right <= settingsSurface.ClientSize.Width;
+                bool wideSettingsFit = settingsSurface != null && aiSettingsCard != null && appSettingsCard != null && settingsSurface.Right <= settings.ClientSize.Width && aiSettingsCard.Right <= settingsSurface.ClientSize.Width && appSettingsCard.Right <= settingsSurface.ClientSize.Width && aiSettings.Right <= aiSettingsCard.ClientSize.Width && appSettings.Right <= appSettingsCard.ClientSize.Width;
                     Panel report = (Panel)typeof(MainForm).GetField("reportPage", flags).GetValue(form);
                     ConnectionHistoryPage connectionHistory = (ConnectionHistoryPage)typeof(MainForm).GetField("connectionHistoryPage", flags).GetValue(form);
                     Panel system = (Panel)typeof(MainForm).GetField("systemPage", flags).GetValue(form);
@@ -6784,7 +7049,6 @@ namespace NetworkMonitorApp
                     GlassButton loadLatencyAction = (GlassButton)typeof(MainForm).GetField("loadLatencyButton", flags).GetValue(form);
                     GlassButton systemAction = (GlassButton)typeof(MainForm).GetField("systemViewButton", flags).GetValue(form);
                     GlassComboBox languagePicker = (GlassComboBox)typeof(MainForm).GetField("languageSelector", flags).GetValue(form);
-                    Label languageLabel = (Label)typeof(MainForm).GetField("settingsLanguageLabel", flags).GetValue(form);
                     Label internetCardValue = (Label)typeof(MainForm).GetField("internetLabel", flags).GetValue(form);
                     Label internetCardDetail = (Label)typeof(MainForm).GetField("internetDetailLabel", flags).GetValue(form);
                     FlowLayoutPanel networkActions = report.Controls["NetworkTools"] as FlowLayoutPanel;
@@ -6795,8 +7059,8 @@ namespace NetworkMonitorApp
                     GlassButton disconnectAi = (GlassButton)typeof(MainForm).GetField("disconnectAiButton", flags).GetValue(form);
                     Label aiStatus = (Label)typeof(MainForm).GetField("aiStatusLabel", flags).GetValue(form);
                     bool networkActionsPlaced = networkActions != null && routeAction.Parent == networkActions && loadLatencyAction.Parent == networkActions && openLogs.Parent == networkActions && openHistory.Parent == networkActions && copyDiagnosis.Parent == networkActions && continueAi.Parent == networkActions && disconnectAi.Parent == networkActions && aiStatus.Parent == networkActions;
-                    bool preferencesPlaced = aiSettings.Parent == appSettings.Parent && aiSettings.Parent != null && aiSettings.Parent.Name == "SettingsPreferences" && aiSettings.Parent.Parent == settings && compactSettingsFit && wideSettingsFit;
-                    bool languagePlacedInSettings = languagePicker.Parent != overview && languagePicker.Parent.Name == "SettingsPreferences" && languageLabel.Parent == languagePicker.Parent;
+                    bool preferencesPlaced = aiSettings.Parent == aiSettingsCard && appSettings.Parent == appSettingsCard && aiSettingsCard.Parent == settingsSurface && appSettingsCard.Parent == settingsSurface && settingsSurface.Parent == settings && compactSettingsFit && wideSettingsFit;
+                    bool languagePlacedInAppSettings = languagePicker.Parent == null && !settings.Controls.Find("Language", true).Any() && typeof(MainForm).GetMethod("AppSettingsClicked", flags) != null;
                     Panel sidebarMenu = form.Controls.Find("AppNavigationSidebar", true).OfType<Panel>().FirstOrDefault();
                     Panel scrollableSidebarMenu = form.Controls.Find("AppNavigationMenu", true).OfType<Panel>().FirstOrDefault();
                     bool systemHasSidebarTab = systemAction.Parent != null && systemAction.Parent.Name == "AppNavigationMenu" && sidebarMenu != null && scrollableSidebarMenu != null && scrollableSidebarMenu.AutoScroll;
@@ -6823,8 +7087,8 @@ namespace NetworkMonitorApp
                     showReport.Invoke(form, null);
                     bool historyReturnsToNetwork = (bool)getControlState.Invoke(report, new object[] { 2 }) && !(bool)getControlState.Invoke(connectionHistory, new object[] { 2 });
                     bool actionsRemovedFromOverview = !overview.Controls.Cast<Control>().Any(delegate(Control c) { return c is FlowLayoutPanel && c.Name == "OverviewActions"; }) && !aiStatus.Parent.Equals(overview);
-                    dashboardRedesign = networkActionsPlaced && historyInNetwork && historyReturnsToNetwork && actionsRemovedFromOverview && preferencesPlaced && languagePlacedInSettings && systemHasSidebarTab && fourAcross && metricTextFits && internetMetricIsConcise && headerHiddenOnNetwork && overviewHeaderRestored && settingsVisible && systemAccessible;
-                    dashboardRedesignDetails = "networkTools=" + networkActionsPlaced + ", historyInNetwork=" + historyInNetwork + ", historyReturns=" + historyReturnsToNetwork + ", overviewActionsRemoved=" + actionsRemovedFromOverview + ", preferences=" + preferencesPlaced + ", languageInSettings=" + languagePlacedInSettings + ", systemTab=" + systemHasSidebarTab + ", cards=" + fourAcross + ", metricTextFits=" + metricTextFits + ", conciseInternet=" + internetMetricIsConcise + ", networkPage=" + headerHiddenOnNetwork + ", settings=" + settingsVisible + ", system=" + systemAccessible;
+                    dashboardRedesign = networkActionsPlaced && historyInNetwork && historyReturnsToNetwork && actionsRemovedFromOverview && preferencesPlaced && languagePlacedInAppSettings && systemHasSidebarTab && fourAcross && metricTextFits && internetMetricIsConcise && headerHiddenOnNetwork && overviewHeaderRestored && settingsVisible && systemAccessible;
+                    dashboardRedesignDetails = "networkTools=" + networkActionsPlaced + ", historyInNetwork=" + historyInNetwork + ", historyReturns=" + historyReturnsToNetwork + ", overviewActionsRemoved=" + actionsRemovedFromOverview + ", preferences=" + preferencesPlaced + ", languageInAppSettings=" + languagePlacedInAppSettings + ", systemTab=" + systemHasSidebarTab + ", cards=" + fourAcross + ", metricTextFits=" + metricTextFits + ", conciseInternet=" + internetMetricIsConcise + ", networkPage=" + headerHiddenOnNetwork + ", settings=" + settingsVisible + ", system=" + systemAccessible;
                 }
             }
             catch (Exception ex) { dashboardRedesignDetails = ex.GetType().Name + ": " + ex.Message; }
@@ -6998,6 +7262,7 @@ namespace NetworkMonitorApp
         }
     }
 }
+
 
 
 
