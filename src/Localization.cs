@@ -43,6 +43,13 @@ namespace NetworkMonitorApp
             switch (key)
             {
                 case "AppTitle": return "Network & System Monitor";
+                case "ApplicationSettings": return ro ? "Setări aplicație" : "Application settings";
+                case "ConnectionAlertsEnabled": return ro ? "Notifică-mă despre întreruperile conexiunii și revenirea ei" : "Notify me about connection interruptions and recovery";
+                case "ConnectionAlertsDetails": return ro ? "Folosește probele monitorizării existente. Alertele cer două probe consecutive care suspectează întreruperea; revenirea cere două probe normale consecutive. Nu se trimite trafic suplimentar." : "Uses existing monitor samples. Alerts require two consecutive suspected-outage samples and two consecutive normal samples for recovery; no extra traffic is sent.";
+                case "ConnectionAlertOutageTitle": return ro ? "Întrerupere de conexiune suspectată" : "Connection interruption suspected";
+                case "ConnectionAlertOutageBody": return ro ? "Două probe consecutive indică o posibilă întrerupere. Deschide fila Rețea pentru detalii." : "Two consecutive samples indicate a possible interruption. Open the Network tab for details.";
+                case "ConnectionAlertRecoveredTitle": return ro ? "Conexiunea a revenit" : "Connection recovered";
+                case "ConnectionAlertRecoveredBody": return ro ? "Monitorul a confirmat două probe normale consecutive." : "The monitor confirmed two consecutive normal samples.";
                 case "Heading": return ro ? "Prezentare conexiune" : "Connection overview";
                 case "Language": return ro ? "Limba:" : "Language:";
                 case "StartWithWindows": return ro ? "Pornește Network & System Monitor odată cu Windows" : "Start Network & System Monitor with Windows";
@@ -209,6 +216,50 @@ namespace NetworkMonitorApp
                 case "CleanupTab": return ro ? "Curățare" : "Cleanup";
                 case "SystemHealthTitle": return ro ? "Sănătatea sistemului" : "System health";
                 case "SystemHealthSubtitle": return ro ? "Utilizare CPU/GPU, spațiu de stocare și configurația calculatorului" : "CPU and GPU usage, storage space, and computer configuration";
+                case "PerformanceWidgetOpen": return ro ? "Deschide widgetul de utilizare" : "Open usage widget";
+                case "PerformanceWidgetTitle": return ro ? "Utilizare în timp real" : "Live usage";
+                case "PerformanceWidgetPin": return ro ? "Fixează deasupra ferestrelor" : "Keep on top";
+                case "PerformanceWidgetPinned": return ro ? "Widgetul rămâne deasupra ferestrelor" : "Widget stays on top";
+                case "HistoryOpen": return ro ? "Istoric conexiune" : "Connection history";
+                case "HistoryTitle": return ro ? "Istoricul conexiunii" : "Connection history";
+                case "HistorySubtitle": return ro ? "Episoade reconstruite din măsurătorile locale salvate de monitor." : "Episodes reconstructed from the monitor’s saved local measurements.";
+                case "HistoryBack": return ro ? "Înapoi la Rețea" : "Back to Network";
+                case "HistoryRefresh": return ro ? "Reîncarcă" : "Refresh";
+                case "HistoryLoading": return ro ? "Se citesc jurnalele locale…" : "Reading local logs…";
+                case "HistorySummary": return ro ? "{0} episoade · {1} măsurători citite" : "{0} episodes · {1} samples read";
+                case "HistorySkippedFiles": return ro ? "Nu s-au putut citi {0} fișiere jurnal. Celelalte date rămân disponibile." : "Could not read {0} log files. Other records remain available.";
+                case "HistoryFolderUnavailable": return ro ? "Folderul jurnalelor locale nu este disponibil sau accesul a fost refuzat." : "The local log folder is unavailable or access was denied.";
+                case "HistoryEmpty": return ro ? "Nu există măsurători salvate. Pornește monitorizarea în Rețea pentru a începe înregistrarea." : "No saved measurements yet. Start monitoring in Network to begin recording.";
+                case "HistoryCoverage": return ro ? "Se înregistrează numai cât timp monitorizarea este pornită. Istoricul se păstrează local și este limitat de rotația jurnalelor existente." : "Records are created only while monitoring is running. History stays local and follows the existing log rotation limit.";
+                case "HistoryAll": return ro ? "Tot istoricul păstrat" : "All retained history";
+                case "History24Hours": return ro ? "Ultimele 24 de ore" : "Last 24 hours";
+                case "History7Days": return ro ? "Ultimele 7 zile" : "Last 7 days";
+                case "History30Days": return ro ? "Ultimele 30 de zile" : "Last 30 days";
+                case "HistoryDetails": return ro ? "Detaliile episodului selectat" : "Selected episode details";
+                case "HistoryStart": return ro ? "Început observat" : "First observed";
+                case "HistoryDuration": return ro ? "Durată estimată" : "Estimated duration";
+                case "HistoryType": return ro ? "Categorie" : "Category";
+                case "HistoryStatus": return ro ? "Stare" : "Status";
+                case "HistorySamples": return ro ? "Probe" : "Samples";
+                case "HistoryOutage": return ro ? "Întrerupere suspectată" : "Suspected interruption";
+                case "HistoryDegraded": return ro ? "Conexiune degradată" : "Degraded connection";
+                case "HistoryPartial": return ro ? "Probe cu rezultate diferite" : "Probe results disagree";
+                case "HistoryRecovered": return ro ? "Revenire observată" : "Recovery observed";
+                case "HistoryUnconfirmed": return ro ? "Fără revenire observată" : "No recovery observed";
+                case "HistoryGap": return ro ? "Pauză în măsurători" : "Measurement gap";
+                case "HistorySelect": return ro ? "Selectează un episod pentru a vedea măsurătorile și evenimentele asociate." : "Select an episode to see its measurements and related events.";
+                case "HistoryNoSelection": return ro ? "Nu există episoade în intervalul selectat." : "There are no episodes in the selected period.";
+                case "HistoryObservedAt": return ro ? "Prima probă afectată: {0}" : "First affected sample: {0}";
+                case "HistoryGateway": return ro ? "Latență maximă gateway: {0} ms" : "Highest gateway latency: {0} ms";
+                case "HistoryInternet": return ro ? "Latență maximă Internet: {0} ms" : "Highest Internet latency: {0} ms";
+                case "HistoryDns": return ro ? "Ultima stare DNS înregistrată: {0}" : "Last recorded DNS status: {0}";
+                case "HistoryWifi": return ro ? "Stare Wi-Fi: {0}" : "Wi-Fi state: {0}";
+                case "HistoryEvents": return ro ? "Indicii înregistrate: {0}" : "Recorded clues: {0}";
+                case "HistoryGapNote": return ro ? "A existat o pauză de peste 30 de secunde între probe. Durata nu include acea pauză, iar revenirea nu este confirmată." : "A gap longer than 30 seconds occurred between samples. The duration excludes that gap, and recovery is unconfirmed.";
+                case "HistoryRecoveredNote": return ro ? "Monitorul a observat ulterior o probă normală. Aceasta este o observație, nu dovada cauzei problemei." : "The monitor later observed a normal sample. This is an observation, not proof of the cause.";
+                case "HistoryUnconfirmedNote": return ro ? "Nu există o probă normală ulterioară în jurnalele păstrate; problema poate să fi continuat sau monitorizarea să se fi oprit." : "No later normal sample appears in retained logs; the issue may have continued or monitoring may have stopped.";
+                case "HistoryMinutes": return ro ? "~{0} min" : "~{0} min";
+                case "HistorySeconds": return ro ? "~{0} sec" : "~{0} sec";
                 case "SystemProcessor": return ro ? "PROCESOR" : "PROCESSOR";
                 case "SystemGraphics": return ro ? "PLACĂ VIDEO" : "GRAPHICS";
                 case "SystemStorage": return ro ? "Stocare" : "Storage";
@@ -370,6 +421,13 @@ namespace NetworkMonitorApp
             {
                 return new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
+                    { "ApplicationSettings", new[] { "Paramètres de l’application", "Ajustes de la aplicación", "Impostazioni applicazione", "App-Einstellungen", "Definições da aplicação" } },
+                    { "ConnectionAlertsEnabled", new[] { "M’avertir des interruptions de connexion et du rétablissement", "Avisarme de las interrupciones de conexión y de la recuperación", "Avvisami delle interruzioni della connessione e del ripristino", "Bei Verbindungsunterbrechungen und Wiederherstellung benachrichtigen", "Notificar-me sobre interrupções e recuperação da ligação" } },
+                    { "ConnectionAlertsDetails", new[] { "Utilise les mesures existantes. Une alerte nécessite deux mesures consécutives signalant une interruption possible ; le rétablissement nécessite deux mesures normales consécutives. Aucun trafic supplémentaire n’est généré.", "Usa las mediciones existentes. La alerta requiere dos mediciones consecutivas que indiquen una posible interrupción; la recuperación requiere dos mediciones normales consecutivas. No genera tráfico adicional.", "Usa le misurazioni esistenti. L’avviso richiede due misurazioni consecutive che indichino una possibile interruzione; il ripristino richiede due misurazioni normali consecutive. Non genera traffico aggiuntivo.", "Verwendet vorhandene Messwerte. Für einen Hinweis sind zwei aufeinanderfolgende Messwerte mit vermuteter Unterbrechung nötig; für die Wiederherstellung zwei normale Messwerte. Es entsteht kein zusätzlicher Datenverkehr.", "Usa as medições existentes. O alerta exige duas medições consecutivas que indiquem uma possível interrupção; a recuperação exige duas medições normais consecutivas. Não gera tráfego adicional." } },
+                    { "ConnectionAlertOutageTitle", new[] { "Interruption de connexion suspectée", "Posible interrupción de la conexión", "Interruzione della connessione sospetta", "Verbindungsunterbrechung vermutet", "Possível interrupção da ligação" } },
+                    { "ConnectionAlertOutageBody", new[] { "Deux mesures consécutives indiquent une interruption possible. Ouvrez l’onglet Réseau pour plus de détails.", "Dos mediciones consecutivas indican una posible interrupción. Abre la pestaña Red para ver los detalles.", "Due misurazioni consecutive indicano una possibile interruzione. Apri la scheda Rete per i dettagli.", "Zwei aufeinanderfolgende Messwerte weisen auf eine mögliche Unterbrechung hin. Weitere Informationen finden Sie im Netzwerk-Tab.", "Duas medições consecutivas indicam uma possível interrupção. Abra o separador Rede para ver detalhes." } },
+                    { "ConnectionAlertRecoveredTitle", new[] { "Connexion rétablie", "Conexión restablecida", "Connessione ripristinata", "Verbindung wiederhergestellt", "Ligação restabelecida" } },
+                    { "ConnectionAlertRecoveredBody", new[] { "Le moniteur a confirmé deux mesures normales consécutives.", "El monitor confirmó dos mediciones normales consecutivas.", "Il monitor ha confermato due misurazioni normali consecutive.", "Der Monitor hat zwei aufeinanderfolgende normale Messwerte bestätigt.", "O monitor confirmou duas medições normais consecutivas." } },
                     { "Language", new[] { "Langue :", "Idioma:", "Lingua:", "Sprache:", "Idioma:" } },
                     { "StartWithWindows", new[] { "Démarrer Network & System Monitor avec Windows", "Iniciar Network & System Monitor con Windows", "Avvia Network & System Monitor con Windows", "Network & System Monitor mit Windows starten", "Iniciar o Network & System Monitor com o Windows" } },
                     { "CleanTemporaryFilesOnExit", new[] { "Nettoyer automatiquement les fichiers temporaires à la fermeture de l’application", "Limpiar automáticamente los archivos temporales al cerrar la aplicación", "Pulisci automaticamente i file temporanei alla chiusura dell’app", "Temporäre Dateien beim Schließen der App automatisch bereinigen", "Limpar automaticamente os ficheiros temporários ao fechar a aplicação" } },
@@ -440,6 +498,50 @@ namespace NetworkMonitorApp
                     { "UpdateAvailablePrompt", new[] { "La version {0} est disponible. L’application va télécharger et vérifier la mise à jour, puis redémarrer pour l’installer. Continuer ?", "La versión {0} está disponible. La aplicación descargará y verificará la actualización y se reiniciará para instalarla. ¿Continuar?", "È disponibile la versione {0}. L’app scaricherà e verificherà l’aggiornamento, poi si riavvierà per installarlo. Continuare?", "Version {0} ist verfügbar. Die App lädt das Update herunter, prüft es und startet zur Installation neu. Fortfahren?", "A versão {0} está disponível. A aplicação irá transferir e verificar a atualização e reiniciar para a instalar. Continuar?" } },
                     { "SystemHealthTitle", new[] { "État du système", "Estado del sistema", "Stato del sistema", "Systemstatus", "Estado do sistema" } },
                     { "SystemHealthSubtitle", new[] { "Utilisation du processeur et du processeur graphique, stockage et configuration", "Uso de CPU y GPU, almacenamiento y configuración del equipo", "Utilizzo di CPU e GPU, archiviazione e configurazione del computer", "CPU- und GPU-Auslastung, Speicher und Computerkonfiguration", "Utilização de CPU e GPU, armazenamento e configuração do computador" } },
+                    { "PerformanceWidgetOpen", new[] { "Ouvrir le widget d’utilisation", "Abrir widget de uso", "Apri widget di utilizzo", "Auslastungs-Widget öffnen", "Abrir widget de utilização" } },
+                    { "PerformanceWidgetTitle", new[] { "Utilisation en direct", "Uso en tiempo real", "Utilizzo in tempo reale", "Live-Auslastung", "Utilização em tempo real" } },
+                    { "PerformanceWidgetPin", new[] { "Garder au premier plan", "Mantener siempre visible", "Mantieni in primo piano", "Immer im Vordergrund", "Manter sempre visível" } },
+                    { "PerformanceWidgetPinned", new[] { "Le widget reste au premier plan", "El widget permanece siempre visible", "Il widget resta in primo piano", "Widget bleibt im Vordergrund", "O widget permanece sempre visível" } },
+                    { "HistoryOpen", new[] { "Historique réseau", "Historial de conexión", "Cronologia connessione", "Verbindungsverlauf", "Histórico da ligação" } },
+                    { "HistoryTitle", new[] { "Historique de la connexion", "Historial de conexión", "Cronologia della connessione", "Verbindungsverlauf", "Histórico da ligação" } },
+                    { "HistorySubtitle", new[] { "Épisodes reconstitués à partir des mesures locales enregistrées.", "Incidencias reconstruidas a partir de las mediciones locales guardadas.", "Eventi ricostruiti dalle misurazioni locali salvate.", "Episoden aus lokal gespeicherten Messungen rekonstruiert.", "Ocorrências reconstruídas a partir das medições locais guardadas." } },
+                    { "HistoryBack", new[] { "Retour au réseau", "Volver a Red", "Torna a Rete", "Zurück zu Netzwerk", "Voltar à Rede" } },
+                    { "HistoryRefresh", new[] { "Actualiser", "Actualizar", "Aggiorna", "Aktualisieren", "Atualizar" } },
+                    { "HistoryLoading", new[] { "Lecture des journaux locaux…", "Leyendo registros locales…", "Lettura dei registri locali…", "Lokale Protokolle werden gelesen…", "A ler os registos locais…" } },
+                    { "HistorySummary", new[] { "{0} épisodes · {1} mesures lues", "{0} episodios · {1} mediciones leídas", "{0} episodi · {1} misurazioni lette", "{0} Vorfälle · {1} Messungen gelesen", "{0} ocorrências · {1} medições lidas" } },
+                    { "HistorySkippedFiles", new[] { "Impossible de lire {0} fichiers journaux. Les autres données restent disponibles.", "No se pudieron leer {0} archivos de registro. Los demás datos siguen disponibles.", "Impossibile leggere {0} file di registro. Gli altri dati restano disponibili.", "{0} Protokolldateien konnten nicht gelesen werden. Andere Daten bleiben verfügbar.", "Não foi possível ler {0} ficheiros de registo. Os restantes dados continuam disponíveis." } },
+                    { "HistoryFolderUnavailable", new[] { "Le dossier des journaux locaux est indisponible ou l’accès a été refusé.", "La carpeta de registros locales no está disponible o se denegó el acceso.", "La cartella dei registri locali non è disponibile o l’accesso è stato negato.", "Der lokale Protokollordner ist nicht verfügbar oder der Zugriff wurde verweigert.", "A pasta dos registos locais não está disponível ou o acesso foi negado." } },
+                    { "HistoryEmpty", new[] { "Aucune mesure enregistrée. Lancez la surveillance dans Réseau pour commencer.", "Aún no hay mediciones guardadas. Inicia la monitorización en Red para empezar.", "Nessuna misurazione salvata. Avvia il monitoraggio in Rete per iniziare.", "Noch keine Messungen gespeichert. Starten Sie die Überwachung unter Netzwerk.", "Ainda não existem medições guardadas. Inicie a monitorização em Rede." } },
+                    { "HistoryCoverage", new[] { "Les mesures sont enregistrées uniquement pendant la surveillance. L’historique reste local et suit la rotation actuelle des journaux.", "Las mediciones solo se guardan mientras la monitorización está activa. El historial es local y respeta la rotación actual de registros.", "Le misurazioni vengono registrate solo durante il monitoraggio. La cronologia resta locale e segue la rotazione attuale dei registri.", "Messungen werden nur während der Überwachung gespeichert. Der Verlauf bleibt lokal und folgt der aktuellen Protokollrotation.", "As medições só são guardadas durante a monitorização. O histórico é local e segue a rotação atual dos registos." } },
+                    { "HistoryAll", new[] { "Tout l’historique conservé", "Todo el historial guardado", "Tutta la cronologia conservata", "Gesamter gespeicherter Verlauf", "Todo o histórico guardado" } },
+                    { "History24Hours", new[] { "Dernières 24 heures", "Últimas 24 horas", "Ultime 24 ore", "Letzte 24 Stunden", "Últimas 24 horas" } },
+                    { "History7Days", new[] { "7 derniers jours", "Últimos 7 días", "Ultimi 7 giorni", "Letzte 7 Tage", "Últimos 7 dias" } },
+                    { "History30Days", new[] { "30 derniers jours", "Últimos 30 días", "Ultimi 30 giorni", "Letzte 30 Tage", "Últimos 30 dias" } },
+                    { "HistoryDetails", new[] { "Détails de l’épisode sélectionné", "Detalles del episodio seleccionado", "Dettagli dell’episodio selezionato", "Details zum ausgewählten Vorfall", "Detalhes da ocorrência selecionada" } },
+                    { "HistoryStart", new[] { "Première observation", "Primera observación", "Prima osservazione", "Zuerst beobachtet", "Primeira observação" } },
+                    { "HistoryDuration", new[] { "Durée estimée", "Duración estimada", "Durata stimata", "Geschätzte Dauer", "Duração estimada" } },
+                    { "HistoryType", new[] { "Catégorie", "Categoría", "Categoria", "Kategorie", "Categoria" } },
+                    { "HistoryStatus", new[] { "État", "Estado", "Stato", "Status", "Estado" } },
+                    { "HistorySamples", new[] { "Mesures", "Muestras", "Misurazioni", "Messungen", "Amostras" } },
+                    { "HistoryOutage", new[] { "Interruption suspectée", "Interrupción sospechada", "Interruzione sospetta", "Verdächtige Unterbrechung", "Interrupção suspeita" } },
+                    { "HistoryDegraded", new[] { "Connexion dégradée", "Conexión degradada", "Connessione degradata", "Verbindung beeinträchtigt", "Ligação degradada" } },
+                    { "HistoryPartial", new[] { "Résultats de sondes divergents", "Resultados de pruebas discrepantes", "Risultati delle sonde discordanti", "Widersprüchliche Prüfergebnisse", "Resultados das sondas divergentes" } },
+                    { "HistoryRecovered", new[] { "Rétablissement observé", "Recuperación observada", "Ripristino osservato", "Wiederherstellung beobachtet", "Recuperação observada" } },
+                    { "HistoryUnconfirmed", new[] { "Aucun rétablissement observé", "Sin recuperación observada", "Nessun ripristino osservato", "Keine Wiederherstellung beobachtet", "Sem recuperação observada" } },
+                    { "HistoryGap", new[] { "Interruption des mesures", "Pausa de mediciones", "Interruzione delle misurazioni", "Messlücke", "Pausa nas medições" } },
+                    { "HistorySelect", new[] { "Sélectionnez un épisode pour afficher les mesures et événements associés.", "Selecciona un episodio para ver las mediciones y los eventos relacionados.", "Seleziona un episodio per vedere le misurazioni e gli eventi associati.", "Wählen Sie einen Vorfall, um Messungen und zugehörige Ereignisse anzuzeigen.", "Selecione uma ocorrência para ver as medições e os eventos associados." } },
+                    { "HistoryNoSelection", new[] { "Aucun épisode pour la période sélectionnée.", "No hay episodios en el periodo seleccionado.", "Nessun episodio nel periodo selezionato.", "Keine Vorfälle im ausgewählten Zeitraum.", "Não há ocorrências no período selecionado." } },
+                    { "HistoryObservedAt", new[] { "Première mesure affectée : {0}", "Primera medición afectada: {0}", "Prima misurazione interessata: {0}", "Erste betroffene Messung: {0}", "Primeira medição afetada: {0}" } },
+                    { "HistoryGateway", new[] { "Latence maximale de la passerelle : {0} ms", "Latencia máxima de la puerta de enlace: {0} ms", "Latenza massima del gateway: {0} ms", "Höchste Gateway-Latenz: {0} ms", "Latência máxima do gateway: {0} ms" } },
+                    { "HistoryInternet", new[] { "Latence Internet maximale : {0} ms", "Latencia máxima de Internet: {0} ms", "Latenza Internet massima: {0} ms", "Höchste Internet-Latenz: {0} ms", "Latência máxima da Internet: {0} ms" } },
+                    { "HistoryDns", new[] { "Dernier état DNS enregistré : {0}", "Último estado DNS registrado: {0}", "Ultimo stato DNS registrato: {0}", "Zuletzt aufgezeichneter DNS-Status: {0}", "Último estado DNS registado: {0}" } },
+                    { "HistoryWifi", new[] { "État Wi-Fi : {0}", "Estado de Wi-Fi: {0}", "Stato Wi-Fi: {0}", "WLAN-Status: {0}", "Estado do Wi-Fi: {0}" } },
+                    { "HistoryEvents", new[] { "Indices enregistrés : {0}", "Indicadores registrados: {0}", "Indizi registrati: {0}", "Aufgezeichnete Hinweise: {0}", "Indícios registados: {0}" } },
+                    { "HistoryGapNote", new[] { "Une pause de plus de 30 secondes sépare des mesures. La durée exclut cette pause et le rétablissement n’est pas confirmé.", "Hay una pausa superior a 30 segundos entre mediciones. La duración excluye esa pausa y no se confirma la recuperación.", "Tra le misurazioni c’è una pausa superiore a 30 secondi. La durata esclude la pausa e il ripristino non è confermato.", "Zwischen Messungen liegt eine Pause von über 30 Sekunden. Die Dauer schließt sie aus; eine Wiederherstellung ist unbestätigt.", "Existe uma pausa superior a 30 segundos entre medições. A duração exclui essa pausa e a recuperação não está confirmada." } },
+                    { "HistoryRecoveredNote", new[] { "Le moniteur a ensuite observé une mesure normale. Cela ne prouve pas la cause du problème.", "El monitor observó después una medición normal. Esto no demuestra la causa del problema.", "Il monitor ha poi osservato una misurazione normale. Ciò non dimostra la causa del problema.", "Der Monitor beobachtete später einen normalen Messwert. Das beweist nicht die Ursache.", "O monitor observou posteriormente uma medição normal. Isto não prova a causa do problema." } },
+                    { "HistoryUnconfirmedNote", new[] { "Aucune mesure normale ultérieure n’apparaît dans les journaux conservés ; le problème a pu continuer ou la surveillance s’arrêter.", "No aparece una medición normal posterior en los registros guardados; el problema pudo continuar o detenerse la monitorización.", "Nei registri conservati non compare una misurazione normale successiva; il problema potrebbe essere continuato o il monitoraggio essersi fermato.", "In den gespeicherten Protokollen folgt kein normaler Messwert; das Problem kann fortbestanden oder die Überwachung geendet haben.", "Não aparece uma medição normal posterior nos registos guardados; o problema pode ter continuado ou a monitorização parado." } },
+                    { "HistoryMinutes", new[] { "~{0} min", "~{0} min", "~{0} min", "~{0} Min.", "~{0} min" } },
+                    { "HistorySeconds", new[] { "~{0} s", "~{0} s", "~{0} s", "~{0} Sek.", "~{0} s" } },
                     { "SystemProcessor", new[] { "PROCESSEUR", "PROCESADOR", "PROCESSORE", "PROZESSOR", "PROCESSADOR" } },
                     { "SystemGraphics", new[] { "GRAPHIQUES", "GRÁFICOS", "GRAFICA", "GRAFIK", "GRÁFICOS" } },
                     { "SystemStorage", new[] { "Stockage", "Almacenamiento", "Archiviazione", "Speicher", "Armazenamento" } },

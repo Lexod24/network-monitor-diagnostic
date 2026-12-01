@@ -1,6295 +1,1743 @@
-using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.Diagnostics.Eventing.Reader;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Globalization;
-using System.IO;
-using System.Linq;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
-using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.RegularExpressions;
-using System.Web.Script.Serialization;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Forms;
-using Microsoft.Win32;
-
-namespace NetworkMonitorApp
-{
-    internal sealed class ProbeResult
-    {
-        public string Status;
-        public double? LatencyMs;
-        public bool UsedProxy;
-    }
-
-    internal sealed class InternetTargetObservation
-    {
-        public string Name;
-        public string Status;
-        public double? LatencyMs;
-    }
-
-    internal sealed class InternetTargetDefinition
-    {
-        public string Name;
-        public string Address;
-    }
-
-    internal sealed class Sample
-    {
-        public DateTimeOffset Timestamp;
-        public string WifiState;
-        public int? WifiSignalPercent;
-        public int? WifiChannel;
-        public string WifiBand;
-        public string WifiRadioType;
-        public double? WifiReceiveRateMbps;
-        public double? WifiTransmitRateMbps;
-        public string WifiSignalSource;
-        public string WifiSignalPrecision;
-        public string WifiChannelSource;
-        public string WifiChannelPrecision;
-        public string WifiBandSource;
-        public string WifiBandPrecision;
-        public string WifiRadioSource;
-        public string WifiRadioPrecision;
-        public string WifiRateSource;
-        public string WifiRatePrecision;
-        public string WifiSsid; // memory only; excluded from CSV and AI
-        public string WifiBssid; // memory only; excluded from CSV and AI
-        public string GatewayPingStatus;
-        public double? GatewayLatencyMs;
-        public double? GatewayLossPct;
-        public string InternetPingStatus;
-        public double? InternetLatencyMs;
-        public double? InternetLossPct;
-        public List<InternetTargetObservation> InternetTargetResults;
-        public double? Ipv6LatencyMs;
-        public List<InternetTargetObservation> Ipv6TargetResults;
-        public int? InternetTargetSucceeded;
-        public int? InternetTargetAttempted;
-        public string ActiveInterfaceType;
-        public bool ActiveInterfaceChanged;
-        public bool WifiRelevant;
-        public bool HttpsUsedProxy;
-        public bool CaptivePortalSuspected;
-        public long? NetworkBytesReceived;
-        public long? NetworkBytesSent;
-        public double? DownloadMbps;
-        public double? UploadMbps;
-        public string NetworkInterfaceId; // retained only in memory to detect adapter switches; never written to logs or sent to AI
-        public string HttpsStatus;
-        public double? HttpsLatencyMs;
-        public string HttpsEndpointResults;
-        public int? HttpsSucceeded;
-        public int? HttpsAttempted;
-        public string DnsStatus;
-        public double? DnsLatencyMs;
-        public string DnsEndpointResults;
-        public int? DnsSucceeded;
-        public int? DnsAttempted;
-        public string Connectivity;
-        public string Events;
-        public List<WindowsEventObservation> WindowsEventMarkers = new List<WindowsEventObservation>();
-        public string WindowsEventAccess;
-    }
-
-    internal sealed class WindowsEventObservation
-    {
-        public DateTimeOffset Timestamp;
-        public string Category;
-        public string ChannelCategory;
-        public int EventId;
-    }
-
-    internal sealed class WifiTelemetry
-    {
-        public int? SignalPercent;
-        public int? Channel;
-        public string Band;
-        public string RadioType;
-        public double? ReceiveRateMbps;
-        public double? TransmitRateMbps;
-        public string SignalSource;
-        public string SignalPrecision;
-        public string ChannelSource;
-        public string ChannelPrecision;
-        public string BandSource;
-        public string BandPrecision;
-        public string RadioSource;
-        public string RadioPrecision;
-        public string RateSource;
-        public string RatePrecision;
-        public string Ssid;
-        public string Bssid;
-        public bool AccessPointChanged;
-    }
-
-    internal static class WifiTelemetryReader
-    {
-        private static readonly object Gate = new object();
-        private static string lastBssid;
-
-        internal static void BeginSession()
-        {
-            lock (Gate) lastBssid = null;
-            NativeWifiReader.BeginSession();
-        }
-
-        internal static WifiTelemetry Parse(string output)
-        {
-            return Parse(output, null);
-        }
-
-        internal static WifiTelemetry Parse(string output, string interfaceName)
-        {
-            WifiTelemetry result = new WifiTelemetry();
-            if (String.IsNullOrWhiteSpace(output)) return result;
-            output = SelectInterfaceBlock(output, interfaceName);
-            if (String.IsNullOrWhiteSpace(output)) return result;
-            Match match = Regex.Match(output, @"(?im)^\s*(?:Signal|Semnal)\s*:\s*(\d{1,3})\s*%");
-            int integer;
-            if (match.Success && Int32.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out integer) && integer <= 100)
-                result.SignalPercent = integer;
-            match = Regex.Match(output, @"(?im)^\s*(?:Channel|Canal)\s*:\s*(\d{1,3})\s*$");
-            if (match.Success && Int32.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out integer) && integer > 0 && integer <= 233)
-                result.Channel = integer;
-            match = Regex.Match(output, @"(?im)^\s*(?:Band|Banda)\s*:\s*(2\.4|5|6)\s*GHz\s*$");
-            if (match.Success) result.Band = match.Groups[1].Value + " GHz";
-            else
-            {
-                match = Regex.Match(output, @"(?im)^\s*(?:Frequency|Frecven(?:c|È›)Äƒ)\s*:\s*(\d{4,5})\s*MHz\s*$");
-                double frequency;
-                if (match.Success && Double.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out frequency))
-                    result.Band = frequency < 2500 ? "2.4 GHz" : (frequency < 5925 ? "5 GHz" : (frequency <= 7125 ? "6 GHz" : null));
-            }
-            match = Regex.Match(output, @"(?im)^\s*(?:Radio type|Tip radio|Tip de radio)\s*:\s*(.*?)\s*$");
-            if (match.Success && Regex.IsMatch(match.Groups[1].Value.Trim(), @"^802\.11[a-z0-9. -]{0,16}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) result.RadioType = match.Groups[1].Value.Trim();
-            result.ReceiveRateMbps = ParseRate(output, @"(?:Receive rate|Rata de primire|Rata de recep(?:t|È›)ie)\s*\(Mbps\)");
-            result.TransmitRateMbps = ParseRate(output, @"(?:Transmit rate|Rata de transmitere|Rata de transmisie)\s*\(Mbps\)");
-            return result;
-        }
-
-        internal static WifiTelemetry Read(string interfaceId, string interfaceName)
-        {
-            NativeWifiSnapshot native = NativeWifiReader.Read(interfaceId);
-            WifiTelemetry result = new WifiTelemetry
-            {
-                SignalPercent = native.SignalPercent,
-                Channel = native.Channel,
-                Band = native.Band,
-                RadioType = native.RadioType,
-                SignalSource = native.SignalSource,
-                SignalPrecision = native.SignalPrecision,
-                ChannelSource = native.ChannelSource,
-                ChannelPrecision = native.ChannelPrecision,
-                BandSource = native.BandSource,
-                BandPrecision = native.BandPrecision,
-                RadioSource = native.RadioSource,
-                RadioPrecision = native.RadioPrecision,
-                RateSource = null,
-                RatePrecision = null,
-                Ssid = native.Ssid,
-                Bssid = native.Bssid,
-                AccessPointChanged = native.AccessPointChanged
-            };
-            try
-            {
-                string netsh = Path.Combine(Environment.SystemDirectory, "netsh.exe");
-                if (!File.Exists(netsh)) return result;
-                ProcessStartInfo info = new ProcessStartInfo(netsh, "wlan show interfaces");
-                info.UseShellExecute = false;
-                info.CreateNoWindow = true;
-                info.RedirectStandardOutput = true;
-                info.RedirectStandardError = true;
-                using (Process process = Process.Start(info))
-                {
-                    if (!process.WaitForExit(1500)) { try { process.Kill(); } catch { } return result; }
-                    string output = SelectInterfaceBlock(process.StandardOutput.ReadToEnd(), interfaceName);
-                    WifiTelemetry fallback = Parse(output);
-                    if (!result.SignalPercent.HasValue && fallback.SignalPercent.HasValue)
-                    {
-                        result.SignalPercent = fallback.SignalPercent;
-                        result.SignalSource = "Windows netsh fallback (wlan show interfaces)";
-                        result.SignalPrecision = "Whole-number percentage reported by the Windows WLAN driver; not a direct measure of interference.";
-                    }
-                    if (!result.Channel.HasValue && fallback.Channel.HasValue)
-                    {
-                        result.Channel = fallback.Channel;
-                        result.ChannelSource = "Windows netsh fallback (wlan show interfaces)";
-                        result.ChannelPrecision = "Whole-number channel reported by Windows; band is not inferred from channel.";
-                    }
-                    if (String.IsNullOrEmpty(result.Band) && !String.IsNullOrEmpty(fallback.Band))
-                    {
-                        result.Band = fallback.Band;
-                        result.BandSource = "Windows netsh fallback (explicit band/frequency field)";
-                        result.BandPrecision = "Band is used only when Windows explicitly reports it or reports frequency.";
-                    }
-                    if (String.IsNullOrEmpty(result.RadioType) && !String.IsNullOrEmpty(fallback.RadioType))
-                    {
-                        result.RadioType = fallback.RadioType;
-                        result.RadioSource = "Windows netsh fallback (wlan show interfaces)";
-                        result.RadioPrecision = "Radio type reported by the Windows WLAN driver.";
-                    }
-                    if (!result.ReceiveRateMbps.HasValue && fallback.ReceiveRateMbps.HasValue) result.ReceiveRateMbps = fallback.ReceiveRateMbps;
-                    if (!result.TransmitRateMbps.HasValue && fallback.TransmitRateMbps.HasValue) result.TransmitRateMbps = fallback.TransmitRateMbps;
-                    if (fallback.ReceiveRateMbps.HasValue || fallback.TransmitRateMbps.HasValue)
-                    {
-                        result.RateSource = "Windows netsh (explicit Mbps field)";
-                        result.RatePrecision = "Rounded Mbps value reported by Windows/driver; link rate, not measured Internet throughput.";
-                    }
-                    Match bssid = Regex.Match(output ?? "", @"(?im)^\s*BSSID\s*:\s*([0-9a-f]{2}(?:-[0-9a-f]{2}){5})\s*$");
-                    if (String.IsNullOrEmpty(result.Bssid) && bssid.Success)
-                    {
-                        result.Bssid = bssid.Groups[1].Value.ToUpperInvariant();
-                        Match ssid = Regex.Match(output ?? "", @"(?im)^\s*SSID\s*:\s*(?:\d+\s*)?(.*?)\s*$");
-                        if (ssid.Success) result.Ssid = ssid.Groups[1].Value.Trim();
-                        string current;
-                        using (SHA256 sha = SHA256.Create())
-                            current = Convert.ToBase64String(sha.ComputeHash(Encoding.ASCII.GetBytes(result.Bssid)));
-                        lock (Gate)
-                        {
-                            result.AccessPointChanged = result.AccessPointChanged || (!String.IsNullOrEmpty(lastBssid) && !String.Equals(lastBssid, current, StringComparison.Ordinal));
-                            lastBssid = current;
-                        }
-                    }
-                    return result;
-                }
-            }
-            catch { return result; }
-        }
-
-        private static double? ParseRate(string output, string labelPattern)
-        {
-            Match match = Regex.Match(output, @"(?im)^\s*" + labelPattern + @"\s*:\s*(\d+(?:[.,]\d+)?)");
-            double value;
-            if (!match.Success || !Double.TryParse(match.Groups[1].Value.Replace(',', '.'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value) || value < 0 || value > 100000)
-                return null;
-            return value;
-        }
-
-        private static string SelectInterfaceBlock(string output, string interfaceName)
-        {
-            if (String.IsNullOrWhiteSpace(output)) return "";
-            MatchCollection names = Regex.Matches(output, @"(?im)^\s*(?:Name|Nume)\s*:\s*(.*?)\s*$");
-            if (names.Count == 0) return output;
-            if (!String.IsNullOrWhiteSpace(interfaceName))
-            {
-                for (int i = 0; i < names.Count; i++)
-                {
-                    int start = names[i].Index;
-                    int end = i + 1 < names.Count ? names[i + 1].Index : output.Length;
-                    if (String.Equals(names[i].Groups[1].Value.Trim(), interfaceName.Trim(), StringComparison.OrdinalIgnoreCase))
-                        return output.Substring(start, end - start);
-                }
-            }
-            if (names.Count == 1) return output.Substring(names[0].Index);
-            return "";
-        }
-    }
-
-    internal static class WindowsNetworkEvents
-    {
-        private static readonly object Gate = new object();
-        private static readonly HashSet<string> SeenRecords = new HashSet<string>(StringComparer.Ordinal);
-        private static readonly Queue<string> SeenOrder = new Queue<string>();
-        private static DateTimeOffset nextPoll = DateTimeOffset.MinValue;
-        private static DateTimeOffset sessionStarted = DateTimeOffset.MinValue;
-        private static bool readableThisSession;
-        private static bool accessDeniedThisSession;
-        private static bool enabledThisSession;
-
-        internal static bool ReadableThisSession { get { lock (Gate) return readableThisSession; } }
-        internal static bool AccessDeniedThisSession { get { lock (Gate) return accessDeniedThisSession; } }
-        internal static bool EnabledThisSession { get { lock (Gate) return enabledThisSession; } }
-
-        internal static string AccessStatusKey(bool enabled, bool denied, bool readable)
-        {
-            return !enabled ? "WindowsEventAccessNotConsented" : denied ? "WindowsEventAccessDenied" : readable ? "WindowsEventAccessReadable" : "WindowsEventAccessUnavailable";
-        }
-
-        internal static void BeginSession(DateTimeOffset start, bool enabled = true)
-        {
-            lock (Gate)
-            {
-                sessionStarted = start;
-                nextPoll = DateTimeOffset.MinValue;
-                readableThisSession = false;
-                accessDeniedThisSession = false;
-                enabledThisSession = enabled;
-                SeenRecords.Clear();
-                SeenOrder.Clear();
-            }
-        }
-
-        internal static string Classify(string channel, string provider, int id, byte? level)
-        {
-            string source = (channel ?? "") + " " + (provider ?? "");
-            if (source.IndexOf("WLAN-AutoConfig", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                if (id == 8001) return "WindowsWifiConnected";
-                if (id == 8002) return "WindowsWifiConnectFailed";
-                if (id == 8003) return "WindowsWifiDisconnected";
-            }
-            if (source.IndexOf("DNS-Client", StringComparison.OrdinalIgnoreCase) >= 0 && id == 1014) return "WindowsDnsTimeout";
-            if (source.IndexOf("Dhcp-Client", StringComparison.OrdinalIgnoreCase) >= 0 && level.HasValue && (level.Value == 2 || level.Value == 3)) return "WindowsDhcpIssue";
-            if (source.IndexOf("Tcpip", StringComparison.OrdinalIgnoreCase) >= 0 && id == 4202) return "WindowsInterfaceDisconnected";
-            if (source.IndexOf("Tcpip", StringComparison.OrdinalIgnoreCase) >= 0 && id == 4201) return "WindowsInterfaceConnected";
-            if (source.IndexOf("NDIS", StringComparison.OrdinalIgnoreCase) >= 0 && (id == 10400 || id == 10401)) return "WindowsAdapterReset";
-            return null;
-        }
-
-        internal static string Classify(string channel, string provider, int id)
-        {
-            return Classify(channel, provider, id, null);
-        }
-
-        internal static List<string> Capture(DateTimeOffset timestamp)
-        {
-            List<WindowsEventObservation> ignored;
-            return Capture(timestamp, out ignored);
-        }
-
-        internal static List<string> Capture(DateTimeOffset timestamp, out List<WindowsEventObservation> observations)
-        {
-            observations = new List<WindowsEventObservation>();
-            lock (Gate) if (!enabledThisSession) return new List<string>();
-            lock (Gate)
-            {
-                if (timestamp < nextPoll) return new List<string>();
-                nextPoll = timestamp.AddSeconds(15);
-            }
-            Dictionary<string, int> counts = new Dictionary<string, int>(StringComparer.Ordinal);
-            ReadChannel("Microsoft-Windows-WLAN-AutoConfig/Operational", counts, observations, timestamp);
-            ReadChannel("Microsoft-Windows-Dhcp-Client/Operational", counts, observations, timestamp);
-            ReadChannel("Microsoft-Windows-Dhcp-Client/Admin", counts, observations, timestamp);
-            ReadChannel("Microsoft-Windows-DNS-Client/Operational", counts, observations, timestamp);
-            ReadChannel("System", counts, observations, timestamp);
-            return counts.OrderBy(delegate(KeyValuePair<string, int> item) { return item.Key; })
-                .Select(delegate(KeyValuePair<string, int> item) { return item.Key + ":" + item.Value.ToString(CultureInfo.InvariantCulture); }).ToList();
-        }
-
-        private static void ReadChannel(string channel, Dictionary<string, int> counts, List<WindowsEventObservation> observations, DateTimeOffset sessionEnd)
-        {
-            try
-            {
-                string started = sessionStarted.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture);
-                string filter = "*[System[TimeCreated[@SystemTime >= '" + started + "']]]";
-                EventLogQuery query = new EventLogQuery(channel, PathType.LogName, filter) { ReverseDirection = true };
-                using (EventLogReader reader = new EventLogReader(query))
-                {
-                    lock (Gate) readableThisSession = true;
-                    for (int i = 0; i < 128; i++)
-                    {
-                        using (EventRecord record = reader.ReadEvent())
-                        {
-                            if (record == null) break;
-                            string category = Classify(channel, record.ProviderName, record.Id, record.Level);
-                            if (category == null || !record.RecordId.HasValue) continue;
-                            DateTime createdLocal = record.TimeCreated.HasValue ? record.TimeCreated.Value : sessionStarted.LocalDateTime;
-                            DateTimeOffset created = new DateTimeOffset(createdLocal).ToUniversalTime();
-                            if (created < sessionStarted.ToUniversalTime() || created > sessionEnd.ToUniversalTime()) continue;
-                            string key = channel + "|" + record.RecordId.Value.ToString(CultureInfo.InvariantCulture);
-                            bool fresh;
-                            lock (Gate)
-                            {
-                                fresh = SeenRecords.Add(key);
-                                if (fresh) { SeenOrder.Enqueue(key); while (SeenOrder.Count > 4096) SeenRecords.Remove(SeenOrder.Dequeue()); }
-                            }
-                            if (!fresh) continue;
-                            if (!counts.ContainsKey(category)) counts[category] = 0;
-                            counts[category]++;
-                            observations.Add(new WindowsEventObservation
-                            {
-                                Timestamp = created,
-                                Category = category,
-                                ChannelCategory = EventChannelCategory(channel),
-                                EventId = record.Id
-                            });
-                        }
-                    }
-                }
-            }
-            catch (UnauthorizedAccessException) { lock (Gate) accessDeniedThisSession = true; }
-            catch (EventLogException ex)
-            {
-                if ((ex.HResult & 0xFFFF) == 5) lock (Gate) accessDeniedThisSession = true;
-            }
-            catch (System.Security.SecurityException) { lock (Gate) accessDeniedThisSession = true; }
-            catch { /* Disabled, missing, malformed, or unreadable channels never stop active monitoring. */ }
-        }
-
-        private static string EventChannelCategory(string channel)
-        {
-            if ((channel ?? "").IndexOf("WLAN", StringComparison.OrdinalIgnoreCase) >= 0) return "Wi-Fi";
-            if ((channel ?? "").IndexOf("DHCP", StringComparison.OrdinalIgnoreCase) >= 0) return "DHCP";
-            if ((channel ?? "").IndexOf("DNS", StringComparison.OrdinalIgnoreCase) >= 0) return "DNS";
-            return "Adapter/System";
-        }
-    }
-
-    internal static class NetworkProbe
-    {
-        private const int PingTimeoutMs = 900;
-        private const int HttpsTimeoutMs = 3000;
-        private const int DnsTimeoutMs = 2500;
-        private const int LatencySpikeMinimumMs = 150;
-        private const int LatencySpikeMinimumSamples = 3;
-        private const int LatencySpikeHistorySamples = 12;
-        private const int LatencySpikeDeltaMs = 50;
-        private const double LatencySpikeRelativeIncrease = 0.5;
-        [DllImport("iphlpapi.dll", ExactSpelling = true)]
-        private static extern int GetBestInterface(uint destinationAddress, out uint interfaceIndex);
-        [DllImport("iphlpapi.dll", ExactSpelling = true)]
-        private static extern int GetBestInterfaceEx(ref SockAddrIn6 destinationAddress, out uint interfaceIndex);
-        [StructLayout(LayoutKind.Sequential)]
-        private struct SockAddrIn6
-        {
-            public ushort Family;
-            public ushort Port;
-            public uint FlowInfo;
-            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
-            public byte[] Address;
-            public uint ScopeId;
-        }
-        private static readonly InternetTargetDefinition[] InternetPingTargets = new InternetTargetDefinition[]
-        {
-            new InternetTargetDefinition { Name = "Cloudflare", Address = "1.1.1.1" },
-            new InternetTargetDefinition { Name = "Google", Address = "8.8.8.8" },
-            new InternetTargetDefinition { Name = "Quad9", Address = "9.9.9.9" }
-        };
-        private static readonly InternetTargetDefinition[] InternetIpv6Targets = new InternetTargetDefinition[]
-        {
-            new InternetTargetDefinition { Name = "Cloudflare IPv6", Address = "2606:4700:4700::1111" },
-            new InternetTargetDefinition { Name = "Google IPv6", Address = "2001:4860:4860::8888" },
-            new InternetTargetDefinition { Name = "Quad9 IPv6", Address = "2620:fe::fe" }
-        };
-        private static readonly string[] DnsProbeHosts = new string[] { "www.microsoft.com", "www.google.com", "www.cloudflare.com" };
-        private static readonly string[] HttpsProbeUrls = new string[]
-        {
-            "https://www.msftconnecttest.com/connecttest.txt",
-            "https://www.google.com/generate_204",
-            "https://cp.cloudflare.com/generate_204"
-        };
-
-        public static Sample Capture(List<Sample> previousSamples, DateTimeOffset timestamp, bool checkDns)
-        {
-            int? signal;
-            WifiTelemetry wifiTelemetry;
-            string gateway;
-            string activeInterfaceType;
-            string wifiState = GetNetworkSnapshot(out signal, out wifiTelemetry, out gateway, out activeInterfaceType);
-            long? bytesReceived;
-            long? bytesSent;
-            string interfaceId;
-            GetTrafficCounters(gateway, out bytesReceived, out bytesSent, out interfaceId);
-            Sample lastSample = previousSamples == null ? null : previousSamples.LastOrDefault();
-            double elapsedSeconds = lastSample == null ? 0 : (timestamp - lastSample.Timestamp).TotalSeconds;
-            bool sameInterface = lastSample != null && !String.IsNullOrEmpty(interfaceId) && String.Equals(interfaceId, lastSample.NetworkInterfaceId, StringComparison.Ordinal);
-            Task<ProbeResult> gatewayTask = gateway == null ? null : Task.Factory.StartNew(delegate { return PingTarget(gateway); });
-            Task<ProbeResult>[] internetTasks = InternetPingTargets.Select(delegate(InternetTargetDefinition target)
-            {
-                return Task.Factory.StartNew(delegate { return PingTarget(target.Address); });
-            }).ToArray();
-            Task<ProbeResult>[] ipv6Tasks = InternetIpv6Targets.Select(delegate(InternetTargetDefinition target)
-            {
-                return Task.Factory.StartNew(delegate { return PingTarget(target.Address); });
-            }).ToArray();
-            Task<List<ProbeResult>> dnsTask = checkDns ? Task.Factory.StartNew(delegate { return ProbeDnsHosts(); }) : null;
-            try
-            {
-                List<Task> pingTaskList = internetTasks.Cast<Task>().ToList();
-                pingTaskList.AddRange(ipv6Tasks.Cast<Task>());
-                if (gatewayTask != null) pingTaskList.Add(gatewayTask);
-                Task[] pingTasks = pingTaskList.ToArray();
-                Task.WaitAll(pingTasks, PingTimeoutMs + 250);
-            }
-            catch { }
-            ProbeResult gatewayProbe = gateway == null ? new ProbeResult { Status = "NoGateway", LatencyMs = null }
-                : (gatewayTask.IsCompleted && !gatewayTask.IsFaulted ? gatewayTask.Result : new ProbeResult { Status = "Timeout", LatencyMs = PingTimeoutMs });
-            List<InternetTargetObservation> targetResults = new List<InternetTargetObservation>();
-            for (int i = 0; i < internetTasks.Length; i++)
-            {
-                ProbeResult result = internetTasks[i].IsCompleted && !internetTasks[i].IsFaulted
-                    ? internetTasks[i].Result : new ProbeResult { Status = "Timeout", LatencyMs = PingTimeoutMs };
-                targetResults.Add(new InternetTargetObservation { Name = InternetPingTargets[i].Name, Status = result.Status, LatencyMs = result.LatencyMs });
-            }
-            ProbeResult internetProbe = AggregateInternetTargets(targetResults);
-            List<InternetTargetObservation> ipv6TargetResults = new List<InternetTargetObservation>();
-            for (int i = 0; i < ipv6Tasks.Length; i++)
-            {
-                ProbeResult result = ipv6Tasks[i].IsCompleted && !ipv6Tasks[i].IsFaulted
-                    ? ipv6Tasks[i].Result : new ProbeResult { Status = "Timeout", LatencyMs = PingTimeoutMs };
-                ipv6TargetResults.Add(new InternetTargetObservation { Name = InternetIpv6Targets[i].Name, Status = result.Status, LatencyMs = result.LatencyMs });
-            }
-            ProbeResult ipv6Probe = AggregateInternetTargets(ipv6TargetResults);
-
-            List<ProbeResult> httpsResults = new List<ProbeResult>();
-            int totalTargetSuccesses = targetResults.Count(delegate(InternetTargetObservation result) { return result.Status == "Success"; }) +
-                ipv6TargetResults.Count(delegate(InternetTargetObservation result) { return result.Status == "Success"; });
-            if (ShouldCheckHttps(checkDns, totalTargetSuccesses))
-            {
-                Task<ProbeResult>[] requests = HttpsProbeUrls.Select(delegate(string url)
-                {
-                    return Task.Factory.StartNew(delegate { return HttpsProbe(url); });
-                }).ToArray();
-                try { Task.WaitAll(requests, HttpsTimeoutMs + 1000); } catch { }
-                foreach (Task<ProbeResult> task in requests)
-                    httpsResults.Add(task.IsCompleted && !task.IsFaulted ? task.Result : new ProbeResult { Status = "Timeout", LatencyMs = HttpsTimeoutMs });
-            }
-            int httpsSucceeded = httpsResults.Count(delegate(ProbeResult p) { return p.Status == "Success"; });
-            ProbeResult https = new ProbeResult
-            {
-                Status = httpsResults.Count == 0 ? "NotNeeded" : (httpsSucceeded > 0 ? "Success" : "AllFailed"),
-                LatencyMs = httpsResults.Where(delegate(ProbeResult p) { return p.Status == "Success" && p.LatencyMs.HasValue; })
-                    .Select(delegate(ProbeResult p) { return p.LatencyMs.Value; }).DefaultIfEmpty().Min()
-            };
-
-            if (dnsTask != null && !dnsTask.IsCompleted) dnsTask.Wait(DnsTimeoutMs + 250);
-            List<ProbeResult> dnsResults = dnsTask != null && dnsTask.IsCompleted && !dnsTask.IsFaulted ? dnsTask.Result : new List<ProbeResult>();
-            int dnsSucceeded = dnsResults.Count(delegate(ProbeResult p) { return p.Status == "Success"; });
-            ProbeResult dns = !checkDns ? new ProbeResult { Status = "NotChecked", LatencyMs = null }
-                : new ProbeResult { Status = dnsSucceeded > 0 ? "Success" : "AllFailed", LatencyMs = dnsResults.Select(delegate(ProbeResult p) { return p.LatencyMs ?? 0; }).DefaultIfEmpty().Max() };
-
-            Sample sample = new Sample();
-            sample.Timestamp = timestamp;
-            sample.WifiState = wifiState;
-            sample.WifiSignalPercent = signal;
-            sample.WifiChannel = wifiTelemetry.Channel;
-            sample.WifiBand = wifiTelemetry.Band;
-            sample.WifiRadioType = wifiTelemetry.RadioType;
-            sample.WifiReceiveRateMbps = wifiTelemetry.ReceiveRateMbps;
-            sample.WifiTransmitRateMbps = wifiTelemetry.TransmitRateMbps;
-            sample.WifiSignalSource = wifiTelemetry.SignalSource;
-            sample.WifiSignalPrecision = wifiTelemetry.SignalPrecision;
-            sample.WifiChannelSource = wifiTelemetry.ChannelSource;
-            sample.WifiChannelPrecision = wifiTelemetry.ChannelPrecision;
-            sample.WifiBandSource = wifiTelemetry.BandSource;
-            sample.WifiBandPrecision = wifiTelemetry.BandPrecision;
-            sample.WifiRadioSource = wifiTelemetry.RadioSource;
-            sample.WifiRadioPrecision = wifiTelemetry.RadioPrecision;
-            sample.WifiRateSource = wifiTelemetry.RateSource;
-            sample.WifiRatePrecision = wifiTelemetry.RatePrecision;
-            sample.WifiSsid = wifiTelemetry.Ssid;
-            sample.WifiBssid = wifiTelemetry.Bssid;
-            sample.GatewayPingStatus = gatewayProbe.Status;
-            sample.GatewayLatencyMs = gatewayProbe.LatencyMs;
-            sample.InternetPingStatus = internetProbe.Status;
-            sample.InternetLatencyMs = internetProbe.LatencyMs;
-            sample.InternetTargetResults = targetResults;
-            sample.Ipv6LatencyMs = ipv6Probe.LatencyMs;
-            sample.Ipv6TargetResults = ipv6TargetResults;
-            sample.InternetTargetSucceeded = targetResults.Count(delegate(InternetTargetObservation result) { return result.Status == "Success"; });
-            sample.InternetTargetAttempted = targetResults.Count;
-            sample.ActiveInterfaceType = activeInterfaceType;
-            sample.WifiRelevant = activeInterfaceType == "Wi-Fi" ||
-                (activeInterfaceType == "Unavailable" && lastSample != null && (lastSample.ActiveInterfaceType == "Wi-Fi" || lastSample.WifiRelevant));
-            sample.ActiveInterfaceChanged = lastSample != null && !String.IsNullOrEmpty(interfaceId) && !String.IsNullOrEmpty(lastSample.NetworkInterfaceId) && !String.Equals(interfaceId, lastSample.NetworkInterfaceId, StringComparison.Ordinal);
-            sample.NetworkBytesReceived = bytesReceived;
-            sample.NetworkBytesSent = bytesSent;
-            sample.NetworkInterfaceId = interfaceId;
-            sample.DownloadMbps = CalculateMegabitsPerSecond(bytesReceived, sameInterface ? lastSample.NetworkBytesReceived : (long?)null, elapsedSeconds);
-            sample.UploadMbps = CalculateMegabitsPerSecond(bytesSent, sameInterface ? lastSample.NetworkBytesSent : (long?)null, elapsedSeconds);
-            sample.HttpsStatus = https.Status;
-            sample.HttpsLatencyMs = httpsResults.Any(delegate(ProbeResult p) { return p.Status == "Success"; }) ? https.LatencyMs : (double?)null;
-            sample.HttpsSucceeded = httpsResults.Count == 0 ? (int?)null : httpsSucceeded;
-            sample.HttpsAttempted = httpsResults.Count == 0 ? (int?)null : httpsResults.Count;
-            sample.HttpsUsedProxy = httpsResults.Any(delegate(ProbeResult result) { return result.UsedProxy; });
-            sample.CaptivePortalSuspected = IsCaptivePortalSuspected(httpsResults);
-            sample.HttpsEndpointResults = httpsResults.Count == 0 ? "NotNeeded" : String.Join(";", httpsResults.Select(delegate(ProbeResult p, int i)
-            {
-                return new Uri(HttpsProbeUrls[i]).Host + "=" + p.Status + (p.LatencyMs.HasValue ? "@" + p.LatencyMs.Value.ToString("0", CultureInfo.InvariantCulture) + "ms" : "");
-            }).ToArray());
-            sample.DnsStatus = dns.Status;
-            sample.DnsLatencyMs = dns.LatencyMs;
-            sample.DnsSucceeded = checkDns ? dnsSucceeded : (int?)null;
-            sample.DnsAttempted = checkDns ? dnsResults.Count : (int?)null;
-            sample.DnsEndpointResults = !checkDns ? "NotChecked" : String.Join(";", dnsResults.Select(delegate(ProbeResult p, int i) { return DnsProbeHosts[i] + "=" + p.Status; }).ToArray());
-
-            List<Sample> window = previousSamples.Skip(Math.Max(0, previousSamples.Count - LatencySpikeHistorySamples)).ToList();
-            window.Add(sample);
-            sample.GatewayLossPct = RollingLoss(window, delegate(Sample s) { return s.GatewayPingStatus; });
-            sample.InternetLossPct = RollingTargetLoss(window);
-            sample.Events = String.Join(";", FindSampleEvents(sample, window.Take(window.Count - 1).ToList()));
-            if (wifiTelemetry.AccessPointChanged)
-                sample.Events = String.Join(";", new[] { sample.Events, "WifiAccessPointChanged" }.Where(delegate(string value) { return !String.IsNullOrEmpty(value); }).ToArray());
-            List<WindowsEventObservation> eventMarkers;
-            List<string> windowsEvents = WindowsNetworkEvents.Capture(timestamp, out eventMarkers);
-            sample.WindowsEventMarkers = eventMarkers;
-            if (windowsEvents.Count > 0)
-                sample.Events = String.Join(";", new[] { sample.Events }.Concat(windowsEvents).Where(delegate(string value) { return !String.IsNullOrEmpty(value); }).ToArray());
-            sample.WindowsEventAccess = WindowsNetworkEvents.AccessStatusKey(WindowsNetworkEvents.EnabledThisSession,
-                WindowsNetworkEvents.AccessDeniedThisSession, WindowsNetworkEvents.ReadableThisSession);
-
-            sample.Connectivity = DetermineConnectivity(sample);
-
-            return sample;
-        }
-
-        internal static double? CalculateMegabitsPerSecond(long? currentBytes, long? previousBytes, double elapsedSeconds)
-        {
-            if (!currentBytes.HasValue || !previousBytes.HasValue || elapsedSeconds <= 0 || currentBytes.Value < previousBytes.Value) return null;
-            return (currentBytes.Value - previousBytes.Value) * 8.0 / elapsedSeconds / 1000000.0;
-        }
-
-        internal static ProbeResult AggregateInternetTargets(IList<InternetTargetObservation> results)
-        {
-            if (results == null || results.Count == 0) return new ProbeResult { Status = "Unavailable", LatencyMs = null };
-            List<double> successfulLatencies = results.Where(delegate(InternetTargetObservation result) { return result != null && result.Status == "Success" && result.LatencyMs.HasValue; })
-                .Select(delegate(InternetTargetObservation result) { return result.LatencyMs.Value; }).OrderBy(delegate(double value) { return value; }).ToList();
-            int successes = results.Count(delegate(InternetTargetObservation result) { return result != null && result.Status == "Success"; });
-            string status = successes == 0 ? "AllFailed" : (successes == results.Count ? "Success" : (successes >= 2 ? "Success" : "Partial"));
-            double? latency = null;
-            if (successfulLatencies.Count > 0)
-                latency = successfulLatencies.Count % 2 == 0
-                    ? (successfulLatencies[successfulLatencies.Count / 2 - 1] + successfulLatencies[successfulLatencies.Count / 2]) / 2.0
-                    : successfulLatencies[successfulLatencies.Count / 2];
-            return new ProbeResult { Status = status, LatencyMs = latency };
-        }
-
-        private static double? RollingTargetLoss(IList<Sample> samples)
-        {
-            int attempted = 0;
-            int failed = 0;
-            foreach (Sample sample in samples)
-            {
-                if (sample.InternetTargetResults != null && sample.InternetTargetResults.Count > 0)
-                {
-                    attempted += sample.InternetTargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status != "Unavailable"; });
-                    failed += sample.InternetTargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status != "Unavailable" && result.Status != "Success"; });
-                }
-                else if (sample.InternetPingStatus != "Unavailable" && sample.InternetPingStatus != "NoGateway" && sample.InternetPingStatus != "NotChecked")
-                {
-                    attempted++;
-                    if (sample.InternetPingStatus != "Success") failed++;
-                }
-            }
-            return attempted == 0 ? (double?)null : Math.Round(100.0 * failed / attempted, 1);
-        }
-
-        internal static string FormatInternetTargets(IList<InternetTargetObservation> results, AppLanguage language)
-        {
-            if (results == null || results.Count == 0) return Localization.Get(language, "Unavailable");
-            return String.Join("; ", results.Select(delegate(InternetTargetObservation result)
-            {
-                string state = result.Status == "Success" && result.LatencyMs.HasValue
-                    ? result.LatencyMs.Value.ToString("0", CultureInfo.InvariantCulture) + " ms"
-                    : Localization.Status(language, result.Status);
-                return result.Name + " " + state;
-            }).ToArray());
-        }
-
-        internal static string FormatInternetTargets(IList<InternetTargetObservation> ipv4, IList<InternetTargetObservation> ipv6, AppLanguage language)
-        {
-            string v4 = FormatInternetTargets(ipv4, language);
-            string v6 = FormatInternetTargets(ipv6, language);
-            if (ipv4 == null || ipv4.Count == 0) return "IPv6: " + v6;
-            if (ipv6 == null || ipv6.Count == 0) return "IPv4: " + v4;
-            return "IPv4: " + v4 + "; IPv6: " + v6;
-        }
-
-        internal static string DetermineConnectivity(Sample sample)
-        {
-            int targetSuccesses = CountExternalSuccesses(sample);
-            bool internetReachable = targetSuccesses > 0 || sample.HttpsStatus == "Success" || sample.CaptivePortalSuspected;
-            if (!internetReachable) return "OutageSuspected";
-            string[] events = (sample.Events ?? "").Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
-            bool actionableEvent = events.Any(delegate(string code)
-            {
-                return code == "WiFiDisconnected" || code == "DNSFailure" || code == "GatewayLatencySpike" ||
-                    code == "InternetLatencySpike" || code == "HTTPSLatencySpike" || code == "CaptivePortalSuspected";
-            });
-            if (actionableEvent || sample.DnsStatus == "AllFailed") return "Degraded";
-            if (events.Any(delegate(string code)
-            {
-                return code == "InternetTargetDisagreement" || code == "IPv6TargetDisagreement" ||
-                    code == "HTTPSProbeDisagreement" || code == "DNSProbeDisagreement" ||
-                    code == "ICMPUnavailableHTTPSOk";
-            })) return "Partial";
-            return "OK";
-        }
-
-        internal static int CountExternalSuccesses(Sample sample)
-        {
-            if (sample == null) return 0;
-            int ipv4 = sample.InternetTargetResults == null ? (sample.InternetPingStatus == "Success" ? 1 : 0) :
-                sample.InternetTargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status == "Success"; });
-            int ipv6 = sample.Ipv6TargetResults == null ? 0 :
-                sample.Ipv6TargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status == "Success"; });
-            return ipv4 + ipv6;
-        }
-
-        internal static int? GetBestInterfaceIndex(string destination)
-        {
-            try
-            {
-                IPAddress address = IPAddress.Parse(destination);
-                uint index;
-                if (address.AddressFamily == AddressFamily.InterNetwork)
-                {
-                    byte[] bytes = address.GetAddressBytes();
-                    if (GetBestInterface(BitConverter.ToUInt32(bytes, 0), out index) != 0 || index == 0) return null;
-                }
-                else if (address.AddressFamily == AddressFamily.InterNetworkV6)
-                {
-                    SockAddrIn6 socketAddress = new SockAddrIn6
-                    {
-                        Family = (ushort)AddressFamily.InterNetworkV6,
-                        Port = 0,
-                        FlowInfo = 0,
-                        Address = address.GetAddressBytes(),
-                        ScopeId = (uint)address.ScopeId
-                    };
-                    if (GetBestInterfaceEx(ref socketAddress, out index) != 0 || index == 0) return null;
-                }
-                else return null;
-                return checked((int)index);
-            }
-            catch { return null; }
-        }
-
-        internal static string DescribeInterfaceType(NetworkInterfaceType type)
-        {
-            if (type == NetworkInterfaceType.Wireless80211) return "Wi-Fi";
-            if (type == NetworkInterfaceType.Ethernet || type == NetworkInterfaceType.GigabitEthernet) return "Ethernet";
-            if (type == NetworkInterfaceType.Tunnel) return "Tunnel";
-            return "Other";
-        }
-
-        private static void GetTrafficCounters(string gateway, out long? bytesReceived, out long? bytesSent, out string interfaceId)
-        {
-            bytesReceived = null;
-            bytesSent = null;
-            interfaceId = null;
-            if (String.IsNullOrEmpty(gateway)) return;
-            try
-            {
-                NetworkInterface[] interfaces = NetworkInterface.GetAllNetworkInterfaces();
-                int? bestIndex = GetBestInterfaceIndex(gateway) ?? GetBestInterfaceIndex("1.1.1.1") ?? GetBestInterfaceIndex("2606:4700:4700::1111");
-                NetworkInterface selected = bestIndex.HasValue ? interfaces.FirstOrDefault(delegate(NetworkInterface ni)
-                {
-                    try { return ni.OperationalStatus == OperationalStatus.Up && ni.GetIPProperties().GetIPv4Properties().Index == bestIndex.Value; }
-                    catch { return false; }
-                }) : null;
-                if (selected == null)
-                    selected = interfaces.FirstOrDefault(delegate(NetworkInterface ni)
-                    {
-                        if (ni.OperationalStatus != OperationalStatus.Up) return false;
-                        try
-                        {
-                            return ni.GetIPProperties().GatewayAddresses.Any(delegate(GatewayIPAddressInformation address)
-                            {
-                                return address.Address.AddressFamily == IPAddress.Parse(gateway).AddressFamily && String.Equals(address.Address.ToString(), gateway, StringComparison.OrdinalIgnoreCase);
-                            });
-                        }
-                        catch { return false; }
-                    });
-                if (selected != null)
-                {
-                    IPv4InterfaceStatistics counters = selected.GetIPv4Statistics();
-                    bytesReceived = counters.BytesReceived;
-                    bytesSent = counters.BytesSent;
-                    interfaceId = selected.Id;
-                }
-            }
-            catch { bytesReceived = null; bytesSent = null; interfaceId = null; }
-        }
-
-        private static string GetNetworkSnapshot(out int? signalPercent, out WifiTelemetry wifiTelemetry, out string gateway, out string activeInterfaceType)
-        {
-            signalPercent = null;
-            wifiTelemetry = new WifiTelemetry();
-            gateway = null;
-            activeInterfaceType = "Unavailable";
-            NetworkInterface[] interfaces;
-            try { interfaces = NetworkInterface.GetAllNetworkInterfaces(); }
-            catch { return "Unavailable"; }
-
-            NetworkInterface[] wifi = interfaces.Where(delegate(NetworkInterface ni)
-            {
-                return ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211;
-            }).ToArray();
-
-            NetworkInterface wifiUp = wifi.FirstOrDefault(delegate(NetworkInterface ni)
-            {
-                return ni.OperationalStatus == OperationalStatus.Up;
-            });
-
-            string state;
-            if (wifi.Length == 0)
-                state = "Unavailable";
-            else if (wifiUp != null)
-                state = "Connected";
-            else
-                state = "Disconnected";
-
-            int? ipv4RouteIndex = GetBestInterfaceIndex("1.1.1.1");
-            bool ipv6Route = !ipv4RouteIndex.HasValue && GetBestInterfaceIndex("2606:4700:4700::1111").HasValue;
-            int? bestIndex = ipv4RouteIndex ?? (ipv6Route ? GetBestInterfaceIndex("2606:4700:4700::1111") : (int?)null);
-            NetworkInterface activeInterface = bestIndex.HasValue ? interfaces.FirstOrDefault(delegate(NetworkInterface ni)
-            {
-                try { return ni.OperationalStatus == OperationalStatus.Up && ni.GetIPProperties().GetIPv4Properties().Index == bestIndex.Value; }
-                catch { return false; }
-            }) : null;
-            if (activeInterface == null) activeInterface = wifiUp;
-            if (activeInterface != null)
-            {
-                activeInterfaceType = DescribeInterfaceType(activeInterface.NetworkInterfaceType);
-                gateway = GetGateway(activeInterface, ipv6Route ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork);
-                if (activeInterface.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)
-                {
-                    wifiTelemetry = WifiTelemetryReader.Read(activeInterface.Id, activeInterface.Name);
-                    signalPercent = wifiTelemetry.SignalPercent;
-                }
-            }
-
-            bool routeInterfaceKnown = bestIndex.HasValue && activeInterface != null;
-            if (gateway == null && !routeInterfaceKnown)
-            {
-                NetworkInterface fallback = interfaces.FirstOrDefault(delegate(NetworkInterface ni)
-                {
-                    return ni.OperationalStatus == OperationalStatus.Up && GetGateway(ni, AddressFamily.InterNetwork) != null;
-                });
-                if (fallback != null)
-                {
-                    gateway = GetGateway(fallback, AddressFamily.InterNetwork);
-                    activeInterfaceType = DescribeInterfaceType(fallback.NetworkInterfaceType);
-                }
-            }
-            return state;
-        }
-
-        private static string GetGateway(NetworkInterface networkInterface, AddressFamily preferredFamily)
-        {
-            try
-            {
-                foreach (GatewayIPAddressInformation item in networkInterface.GetIPProperties().GatewayAddresses)
-                {
-                    IPAddress address = item.Address;
-                    if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any)) continue;
-                    if (address.AddressFamily == preferredFamily) return address.ToString();
-                }
-            }
-            catch { }
-            return null;
-        }
-
-        private static ProbeResult PingTarget(string address)
-        {
-            try
-            {
-                using (Ping ping = new Ping())
-                {
-                    PingReply reply = ping.Send(address, PingTimeoutMs);
-                    if (reply.Status == IPStatus.Success)
-                        return new ProbeResult { Status = "Success", LatencyMs = reply.RoundtripTime };
-                    return new ProbeResult { Status = reply.Status.ToString(), LatencyMs = null };
-                }
-            }
-            catch
-            {
-                return new ProbeResult { Status = "Unavailable", LatencyMs = null };
-            }
-        }
-
-        private static List<ProbeResult> ProbeDnsHosts()
-        {
-            Task<ProbeResult>[] tasks = DnsProbeHosts.Select(delegate(string host)
-            {
-                return Task.Factory.StartNew(delegate
-                {
-                    Stopwatch watch = Stopwatch.StartNew();
-                    try
-                    {
-                        IPAddress[] addresses = Dns.GetHostAddresses(host);
-                        return new ProbeResult { Status = addresses != null && addresses.Length > 0 ? "Success" : "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds };
-                    }
-                    catch { return new ProbeResult { Status = "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds }; }
-                });
-            }).ToArray();
-            try { Task.WaitAll(tasks, DnsTimeoutMs); } catch { }
-            List<ProbeResult> results = new List<ProbeResult>();
-            foreach (Task<ProbeResult> task in tasks)
-                results.Add(task.IsCompleted && !task.IsFaulted ? task.Result : new ProbeResult { Status = "Timeout", LatencyMs = DnsTimeoutMs });
-            return results;
-        }
-
-        private static ProbeResult HttpsProbe(string url)
-        {
-            Stopwatch watch = Stopwatch.StartNew();
-            HttpWebRequest request = null;
-            bool usedProxy = false;
-            try
-            {
-                request = (HttpWebRequest)WebRequest.Create(url);
-                request.Method = "GET";
-                request.Timeout = HttpsTimeoutMs;
-                request.ReadWriteTimeout = HttpsTimeoutMs;
-                request.AllowAutoRedirect = false;
-                request.UserAgent = "Windows-Network-Monitor/1.0";
-                usedProxy = IsUsingProxy(request.Proxy, new Uri(url));
-                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                {
-                    string status = ClassifyHttpsResponse(url, response);
-                    watch.Stop();
-                    return new ProbeResult { Status = status, LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy };
-                }
-            }
-            catch (WebException exception)
-            {
-                HttpWebResponse response = exception.Response as HttpWebResponse;
-                if (response != null)
-                {
-                    string status = ClassifyHttpsResponse(url, response);
-                    response.Close();
-                    watch.Stop();
-                    return new ProbeResult { Status = status, LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy };
-                }
-                return new ProbeResult { Status = "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy };
-            }
-            catch
-            {
-                return new ProbeResult { Status = "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy };
-            }
-            finally
-            {
-                if (request != null) request.Abort();
-            }
-        }
-
-        internal static bool IsUsingProxy(IWebProxy proxy, Uri destination)
-        {
-            if (proxy == null || destination == null) return false;
-            try { return !proxy.IsBypassed(destination); }
-            catch { return false; }
-        }
-
-        internal static bool ShouldCheckHttps(bool checkDns, int successfulIpTargets)
-        {
-            return checkDns || successfulIpTargets < 2;
-        }
-
-        internal static bool IsCaptivePortalSuspected(IList<ProbeResult> results)
-        {
-            return results != null && results.Count(delegate(ProbeResult result) { return result != null && result.Status == "PortalOrIntercept"; }) >= 2;
-        }
-
-        internal static int Ipv6SockAddrSize()
-        {
-            return Marshal.SizeOf(typeof(SockAddrIn6));
-        }
-
-        internal static string ClassifyUnexpectedHttpsResponse(int statusCode, string contentType, bool expectedResponse)
-        {
-            if (expectedResponse) return "Success";
-            if ((statusCode >= 300 && statusCode < 400) ||
-                (statusCode == 200 && (contentType ?? "").IndexOf("text/html", StringComparison.OrdinalIgnoreCase) >= 0))
-                return "PortalOrIntercept";
-            return "HTTP_" + statusCode.ToString(CultureInfo.InvariantCulture);
-        }
-
-        internal static string ClassifyHttpsResponse(string url, HttpWebResponse response)
-        {
-            if (response == null) return "Failed";
-            int code = (int)response.StatusCode;
-            return ClassifyUnexpectedHttpsResponse(code, response.ContentType, IsExpectedHttpsResponse(url, response));
-        }
-
-        private static bool IsExpectedHttpsResponse(string url, HttpWebResponse response)
-        {
-            string host = new Uri(url).Host;
-            if (host == "www.google.com" || host == "cp.cloudflare.com")
-                return (int)response.StatusCode == 204;
-            if (host == "www.msftconnecttest.com" && (int)response.StatusCode == 200)
-            {
-                using (StreamReader reader = new StreamReader(response.GetResponseStream()))
-                    return String.Equals(reader.ReadToEnd().Trim(), "Microsoft Connect Test", StringComparison.Ordinal);
-            }
-            return false;
-        }
-
-        private static double? RollingLoss(List<Sample> samples, Func<Sample, string> status)
-        {
-            List<string> attempted = samples.Select(status).Where(delegate(string value)
-            {
-                return value != "Unavailable" && value != "NoGateway" && value != "NotChecked";
-            }).ToList();
-            if (attempted.Count == 0) return null;
-            int failed = attempted.Count(delegate(string value) { return value != "Success"; });
-            return Math.Round(100.0 * failed / attempted.Count, 1);
-        }
-
-        internal static bool IsLatencySpike(double? currentMs, IEnumerable<double?> history)
-        {
-            if (!currentMs.HasValue || currentMs.Value < LatencySpikeMinimumMs) return false;
-            List<double> baseline = (history ?? Enumerable.Empty<double?>()).Where(delegate(double? value) { return value.HasValue; })
-                .Select(delegate(double? value) { return value.Value; }).OrderBy(delegate(double value) { return value; }).ToList();
-            if (baseline.Count < LatencySpikeMinimumSamples) return false;
-            double median = baseline.Count % 2 == 0
-                ? (baseline[baseline.Count / 2 - 1] + baseline[baseline.Count / 2]) / 2.0
-                : baseline[baseline.Count / 2];
-            double requiredIncrease = Math.Max(LatencySpikeDeltaMs, median * LatencySpikeRelativeIncrease);
-            return currentMs.Value >= median + requiredIncrease;
-        }
-
-        internal static bool HasWifiIssue(Sample sample)
-        {
-            return sample != null && (sample.WifiRelevant || String.Equals(sample.ActiveInterfaceType, "Wi-Fi", StringComparison.OrdinalIgnoreCase)) &&
-                sample.WifiState == "Disconnected";
-        }
-
-        internal static List<string> FindSampleEvents(Sample sample, IList<Sample> previousSamples)
-        {
-            List<string> events = new List<string>();
-            int targetSuccesses = sample.InternetTargetResults == null ? (sample.InternetPingStatus == "Success" ? 1 : 0) : sample.InternetTargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status == "Success"; });
-            int targetAttempts = sample.InternetTargetResults == null ? (sample.InternetPingStatus == "Unavailable" || sample.InternetPingStatus == "NotChecked" ? 0 : 1) :
-                sample.InternetTargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status != "Unavailable"; });
-            int ipv6Successes = sample.Ipv6TargetResults == null ? 0 : sample.Ipv6TargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status == "Success"; });
-            int ipv6Attempts = sample.Ipv6TargetResults == null ? 0 : sample.Ipv6TargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status != "Unavailable"; });
-            if (HasWifiIssue(sample)) events.Add("WiFiDisconnected");
-            if (sample.WifiRelevant && sample.WifiSignalPercent.HasValue && sample.WifiSignalPercent.Value < 35) events.Add("WeakWiFiSignal");
-            if (sample.ActiveInterfaceChanged) events.Add("ActiveRouteChanged");
-            if (sample.GatewayPingStatus != "Success" && sample.GatewayPingStatus != "Unavailable" && sample.GatewayPingStatus != "NoGateway")
-                events.Add("GatewayUnreachable");
-            if (targetAttempts > 1 && targetSuccesses > 0 && targetSuccesses < targetAttempts) events.Add("InternetTargetDisagreement");
-            if (ipv6Attempts > 1 && ipv6Successes > 0 && ipv6Successes < ipv6Attempts) events.Add("IPv6TargetDisagreement");
-            if (targetSuccesses == 0 && ipv6Successes > 0) events.Add("IPv6OnlyReachable");
-            if (targetSuccesses == 0 && ipv6Successes == 0 && sample.HttpsStatus == "Success") events.Add("ICMPUnavailableHTTPSOk");
-            if (targetSuccesses == 0 && ipv6Successes == 0 && sample.HttpsStatus == "AllFailed") events.Add("InternetOutageSuspected");
-            if (sample.HttpsSucceeded.HasValue && sample.HttpsSucceeded.Value > 0 && sample.HttpsAttempted.HasValue && sample.HttpsSucceeded.Value < sample.HttpsAttempted.Value)
-                events.Add("HTTPSProbeDisagreement");
-            if (sample.DnsStatus == "AllFailed") events.Add("DNSFailure");
-            if (sample.DnsSucceeded.HasValue && sample.DnsSucceeded.Value > 0 && sample.DnsAttempted.HasValue && sample.DnsSucceeded.Value < sample.DnsAttempted.Value)
-                events.Add("DNSProbeDisagreement");
-            if (sample.CaptivePortalSuspected) events.Add("CaptivePortalSuspected");
-            if (IsLatencySpike(sample.GatewayLatencyMs, previousSamples.Select(delegate(Sample item) { return item.GatewayLatencyMs; }))) events.Add("GatewayLatencySpike");
-            if (IsLatencySpike(sample.InternetLatencyMs, previousSamples.Select(delegate(Sample item) { return item.InternetLatencyMs; }))) events.Add("InternetLatencySpike");
-            if (sample.HttpsStatus == "Success" && IsLatencySpike(sample.HttpsLatencyMs, previousSamples.Select(delegate(Sample item) { return item.HttpsLatencyMs; })))
-                events.Add("HTTPSLatencySpike");
-            return events;
-        }
-    }
-
-    internal sealed class RouteTraceHop
-    {
-        public int Number;
-        public string Probe1;
-        public string Probe2;
-        public string Probe3;
-        public string Address;
-        public bool Responded;
-    }
-
-    internal static class RouteTrace
-    {
-        internal const string Target = "1.1.1.1";
-        internal const string Ipv6Target = "2606:4700:4700::1111";
-        private static readonly Regex HopLineRegex = new Regex(
-            @"^\s*(?<hop>\d+)\s+(?<p1>\*|\d+(?:[\.,]\d+)?\s*\p{L}+)\s+(?<p2>\*|\d+(?:[\.,]\d+)?\s*\p{L}+)\s+(?<p3>\*|\d+(?:[\.,]\d+)?\s*\p{L}+)\s*(?<address>.*?)\s*$",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
-        internal static string BuildArguments()
-        {
-            return BuildArguments(false);
-        }
-
-        internal static string BuildArguments(bool ipv6)
-        {
-            return "/d " + (ipv6 ? "/6" : "/4") + " /h 8 /w 350 " + (ipv6 ? Ipv6Target : Target);
-        }
-
-        internal static bool SelectIpv6Route(bool ipv4RouteAvailable, bool ipv6RouteAvailable)
-        {
-            return !ipv4RouteAvailable && ipv6RouteAvailable;
-        }
-
-        internal static List<RouteTraceHop> ParseHops(string output)
-        {
-            List<RouteTraceHop> hops = new List<RouteTraceHop>();
-            if (String.IsNullOrWhiteSpace(output)) return hops;
-            foreach (string line in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                Match match = HopLineRegex.Match(line);
-                if (!match.Success) continue;
-                int number;
-                if (!Int32.TryParse(match.Groups["hop"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out number)) continue;
-                string probe1 = match.Groups["p1"].Value.Trim();
-                string probe2 = match.Groups["p2"].Value.Trim();
-                string probe3 = match.Groups["p3"].Value.Trim();
-                bool responded = probe1 != "*" || probe2 != "*" || probe3 != "*";
-                string address = match.Groups["address"].Value.Trim();
-                if (!responded || address == "*") address = "";
-                hops.Add(new RouteTraceHop { Number = number, Probe1 = probe1, Probe2 = probe2, Probe3 = probe3, Address = address, Responded = responded });
-            }
-            return hops;
-        }
-
-        internal static string Summarize(IList<RouteTraceHop> hops, string target, AppLanguage language)
-        {
-            if (hops == null || hops.Count == 0) return Localization.Get(language, "RouteTraceSummaryUnavailable");
-            RouteTraceHop last = hops[hops.Count - 1];
-            if (last.Responded && !String.IsNullOrWhiteSpace(last.Address) &&
-                last.Address.IndexOf(target ?? "", StringComparison.OrdinalIgnoreCase) >= 0)
-                return Localization.Get(language, "RouteTraceSummaryReached");
-            if (!hops.Any(delegate(RouteTraceHop hop) { return hop.Responded; }))
-                return Localization.Get(language, "RouteTraceSummaryNoReplies");
-            return Localization.Get(language, "RouteTraceSummaryPartial");
-        }
-
-        internal static string SelectedTarget
-        {
-            get
-            {
-                bool ipv6 = SelectIpv6Route(NetworkProbe.GetBestInterfaceIndex(Target).HasValue, NetworkProbe.GetBestInterfaceIndex(Ipv6Target).HasValue);
-                return ipv6 ? Ipv6Target : Target;
-            }
-        }
-
-        internal static string Run(AppLanguage language)
-        {
-            string executable = Path.Combine(Environment.SystemDirectory, "tracert.exe");
-            if (!File.Exists(executable)) return Localization.Get(language, "WindowsTraceUnavailable");
-            bool ipv6 = SelectIpv6Route(NetworkProbe.GetBestInterfaceIndex(Target).HasValue, NetworkProbe.GetBestInterfaceIndex(Ipv6Target).HasValue);
-            ProcessStartInfo info = new ProcessStartInfo(executable, BuildArguments(ipv6));
-            info.UseShellExecute = false;
-            info.CreateNoWindow = true;
-            info.RedirectStandardOutput = true;
-            info.RedirectStandardError = true;
-            info.StandardOutputEncoding = Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
-            info.StandardErrorEncoding = info.StandardOutputEncoding;
-            using (Process process = Process.Start(info))
-            {
-                if (!process.WaitForExit(12000))
-                {
-                    try { process.Kill(); } catch { }
-                    try { process.WaitForExit(1000); } catch { }
-                    return Localization.Get(language, "WindowsTraceTimeout");
-                }
-                string output = process.StandardOutput.ReadToEnd();
-                string error = process.StandardError.ReadToEnd();
-                if (String.IsNullOrWhiteSpace(output)) output = error;
-                return String.IsNullOrWhiteSpace(output) ? Localization.Get(language, "WindowsTraceEmpty") : output.Trim();
-            }
-        }
-    }
-
-    internal sealed class LoadLatencyComparison
-    {
-        public int QuietSamples;
-        public int ActiveSamples;
-        public double? QuietMedianMs;
-        public double? ActiveMedianMs;
-        public double? GatewayQuietMedianMs;
-        public double? GatewayActiveMedianMs;
-    }
-
-    internal static class LoadLatencyAnalysis
-    {
-        internal static LoadLatencyComparison Compare(IList<Sample> samples)
-        {
-            List<Sample> quiet = (samples ?? new List<Sample>()).Where(delegate(Sample s)
-            {
-                return s.InternetLatencyMs.HasValue && s.DownloadMbps.HasValue && s.UploadMbps.HasValue && s.DownloadMbps.Value < 0.25 && s.UploadMbps.Value < 0.25;
-            }).ToList();
-            List<Sample> active = (samples ?? new List<Sample>()).Where(delegate(Sample s)
-            {
-                return s.InternetLatencyMs.HasValue && s.DownloadMbps.HasValue && s.UploadMbps.HasValue && (s.DownloadMbps.Value >= 1.0 || s.UploadMbps.Value >= 1.0);
-            }).ToList();
-            return new LoadLatencyComparison
-            {
-                QuietSamples = quiet.Count,
-                ActiveSamples = active.Count,
-                QuietMedianMs = quiet.Count < 3 ? (double?)null : Median(quiet.Select(delegate(Sample s) { return s.InternetLatencyMs.Value; })),
-                ActiveMedianMs = active.Count < 3 ? (double?)null : Median(active.Select(delegate(Sample s) { return s.InternetLatencyMs.Value; })),
-                GatewayQuietMedianMs = quiet.Count(delegate(Sample s) { return s.GatewayLatencyMs.HasValue; }) < 3 ? (double?)null : Median(quiet.Where(delegate(Sample s) { return s.GatewayLatencyMs.HasValue; }).Select(delegate(Sample s) { return s.GatewayLatencyMs.Value; })),
-                GatewayActiveMedianMs = active.Count(delegate(Sample s) { return s.GatewayLatencyMs.HasValue; }) < 3 ? (double?)null : Median(active.Where(delegate(Sample s) { return s.GatewayLatencyMs.HasValue; }).Select(delegate(Sample s) { return s.GatewayLatencyMs.Value; }))
-            };
-        }
-
-        private static double Median(IEnumerable<double> values)
-        {
-            List<double> ordered = values.OrderBy(delegate(double value) { return value; }).ToList();
-            if (ordered.Count == 0) return 0;
-            return ordered.Count % 2 == 0 ? (ordered[ordered.Count / 2 - 1] + ordered[ordered.Count / 2]) / 2.0 : ordered[ordered.Count / 2];
-        }
-    }
-
-    internal sealed class LatencyStatistics
-    {
-        public int Count;
-        public double? Minimum;
-        public double? Median;
-        public double? P95;
-        public double? Maximum;
-        public double? Jitter;
-
-        public static LatencyStatistics Calculate(IEnumerable<double?> values)
-        {
-            List<double?> sequence = values.ToList();
-            List<double> samples = sequence.Where(delegate(double? value) { return value.HasValue && !Double.IsNaN(value.Value) && !Double.IsInfinity(value.Value) && value.Value >= 0; })
-                .Select(delegate(double? value) { return value.Value; }).ToList();
-            if (samples.Count == 0) return new LatencyStatistics();
-            List<double> ordered = samples.OrderBy(delegate(double value) { return value; }).ToList();
-            double jitterTotal = 0;
-            int jitterIntervals = 0;
-            double? previous = null;
-            foreach (double? value in sequence)
-            {
-                if (!value.HasValue || Double.IsNaN(value.Value) || Double.IsInfinity(value.Value) || value.Value < 0) { previous = null; continue; }
-                if (previous.HasValue) { jitterTotal += Math.Abs(value.Value - previous.Value); jitterIntervals++; }
-                previous = value;
-            }
-            double median = ordered.Count % 2 == 0 ? (ordered[ordered.Count / 2 - 1] + ordered[ordered.Count / 2]) / 2.0 : ordered[ordered.Count / 2];
-            int p95Index = Math.Max(0, (int)Math.Ceiling(0.95 * ordered.Count) - 1);
-            return new LatencyStatistics
-            {
-                Count = samples.Count,
-                Minimum = ordered[0],
-                Median = median,
-                P95 = ordered[p95Index],
-                Maximum = ordered[ordered.Count - 1],
-                Jitter = jitterIntervals > 0 ? (double?)(jitterTotal / jitterIntervals) : null
-            };
-        }
-    }
-
-    internal static class LiquidGlassTheme
-    {
-        internal static readonly Color Window = Color.FromArgb(11, 16, 28);
-        internal static readonly Color WindowRaised = Color.FromArgb(18, 27, 44);
-        internal static readonly Color GlassTop = Color.FromArgb(244, 42, 57, 82);
-        internal static readonly Color GlassBottom = Color.FromArgb(238, 23, 34, 53);
-        internal static readonly Color GlassInset = Color.FromArgb(240, 31, 44, 66);
-        internal static readonly Color Stroke = Color.FromArgb(104, 135, 163, 214);
-        internal static readonly Color Highlight = Color.FromArgb(62, 233, 240, 255);
-        internal static readonly Color Text = Color.FromArgb(246, 247, 252);
-        internal static readonly Color SecondaryText = Color.FromArgb(197, 207, 226);
-        internal static readonly Color MutedText = Color.FromArgb(148, 163, 190);
-        internal static readonly Color Sapphire = Color.FromArgb(131, 158, 255);
-        internal static readonly Color SapphireHover = Color.FromArgb(168, 186, 255);
-        internal static readonly Color Good = Color.FromArgb(113, 220, 190);
-        internal static readonly Color Warning = Color.FromArgb(255, 195, 112);
-        internal static readonly Color Danger = Color.FromArgb(255, 139, 158);
-        internal static readonly Color NavigationActive = Color.FromArgb(255, 45, 61, 96);
-        internal static readonly Color NavigationInactive = Color.FromArgb(255, 13, 21, 36);
-        internal static readonly Color ChartViolet = Color.FromArgb(195, 164, 255);
-        internal static Color Opaque(Color color) { return Color.FromArgb(255, color.R, color.G, color.B); }
-
-        internal static void ApplyTree(Control root, GlassButton primaryButton)
-        {
-            foreach (Control control in root.Controls)
-            {
-                if (control is Label)
-                {
-                    control.ForeColor = control.Font.Size <= 9.5F ? MutedText : Text;
-                    control.BackColor = Color.Transparent;
-                }
-                else if (control is GlassButton)
-                {
-                    GlassButton button = (GlassButton)control;
-                    if (Object.ReferenceEquals(button, primaryButton))
-                    {
-                        button.BackColor = Sapphire;
-                        button.ForeColor = Color.FromArgb(9, 15, 24);
-                    }
-                    else
-                    {
-                        button.BackColor = GlassInset;
-                        button.ForeColor = Text;
-                    }
-                }
-                else if (control is ComboBox || control is TextBox)
-                {
-                    control.BackColor = Color.FromArgb(255, 20, 26, 36);
-                    control.ForeColor = Text;
-                }
-                else if (control is DataGridView)
-                {
-                    DataGridView data = (DataGridView)control;
-                    data.BackgroundColor = WindowRaised;
-                    data.GridColor = Color.FromArgb(48, 62, 88);
-                    data.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(255, 28, 40, 60);
-                    data.ColumnHeadersDefaultCellStyle.ForeColor = SecondaryText;
-                    data.DefaultCellStyle.BackColor = Color.FromArgb(255, 17, 25, 39);
-                    data.DefaultCellStyle.ForeColor = Text;
-                    data.DefaultCellStyle.SelectionBackColor = Color.FromArgb(255, 46, 65, 101);
-                    data.DefaultCellStyle.SelectionForeColor = Text;
-                    data.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(255, 21, 30, 46);
-                    data.RowHeadersDefaultCellStyle.BackColor = WindowRaised;
-                    data.RowHeadersDefaultCellStyle.ForeColor = MutedText;
-                }
-                else if (control is TableLayoutPanel)
-                {
-                    control.BackColor = Color.Transparent;
-                }
-                else if (String.Equals(control.Name, "AppSidebarDivider", StringComparison.Ordinal))
-                    control.BackColor = Stroke;
-                else if (String.Equals(control.Name, "AppNavigationSidebar", StringComparison.Ordinal) || (control is Panel && control.Dock == DockStyle.Top) || control is FlowLayoutPanel)
-                {
-                    control.BackColor = WindowRaised;
-                }
-                else if (!(control is SoftSurfacePanel) && !(control is LiquidBackdropPanel))
-                {
-                    if (control.BackColor.A != 0) control.BackColor = Window;
-                }
-                ApplyTree(control, primaryButton);
-            }
-        }
-    }
-
-    internal static class GlassWindowEffects
-    {
-        private const int DwmwaUseImmersiveDarkMode = 20;
-        private const int DwmwaWindowCornerPreference = 33;
-        private const int DwmwaSystemBackdropType = 38;
-        private const int DwmwcpRound = 2;
-        private const int DwmsbtMainWindow = 2;
-        private const int DwmsbtTransientWindow = 3;
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct NativeRect { public int Left; public int Top; public int Right; public int Bottom; }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct ComboBoxInfo
-        {
-            public int Size;
-            public NativeRect ItemRect;
-            public NativeRect ButtonRect;
-            public uint ButtonState;
-            public IntPtr ComboHandle;
-            public IntPtr ItemHandle;
-            public IntPtr ListHandle;
-        }
-
-        [DllImport("dwmapi.dll", PreserveSig = true)]
-        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int valueSize);
-
-        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
-        private static extern int SetWindowTheme(IntPtr hwnd, string appName, string idList);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool GetComboBoxInfo(IntPtr hwndCombo, ref ComboBoxInfo info);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
-
-        [DllImport("gdi32.dll", SetLastError = true)]
-        private static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
-
-        [DllImport("gdi32.dll", SetLastError = true)]
-        private static extern bool DeleteObject(IntPtr handle);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool ReleaseCapture();
-
-        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
-        private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
-
-        private const int WmNcLButtonDown = 0x00A1;
-        private static readonly IntPtr HtCaption = new IntPtr(2);
-
-        internal static void Attach(Form form, bool transient)
-        {
-            if (transient)
-            {
-                form.SizeChanged += delegate { ApplyRoundedFormRegion(form, 18); };
-                form.Shown += delegate { ApplyRoundedFormRegion(form, 18); };
-            }
-            form.Shown += delegate { Apply(form.Handle, transient); };
-        }
-
-        internal static void BeginWindowDrag(Form form)
-        {
-            if (form == null || !form.IsHandleCreated) return;
-            ReleaseCapture();
-            SendMessage(form.Handle, WmNcLButtonDown, HtCaption, IntPtr.Zero);
-        }
-
-        private static void ApplyRoundedFormRegion(Form form, int radius)
-        {
-            if (form == null || form.ClientSize.Width < 2 || form.ClientSize.Height < 2) return;
-            try
-            {
-                Rectangle bounds = new Rectangle(0, 0, form.ClientSize.Width, form.ClientSize.Height);
-                using (GraphicsPath path = RoundedPath(bounds, radius))
-                {
-                    Region old = form.Region;
-                    form.Region = new Region(path);
-                    if (old != null) old.Dispose();
-                }
-            }
-            catch { /* Native window corners remain a fallback on Windows versions that reject a custom region. */ }
-        }
-
-        private static GraphicsPath RoundedPath(Rectangle rect, int radius)
-        {
-            GraphicsPath path = new GraphicsPath();
-            int d = Math.Max(2, Math.Min(radius * 2, Math.Min(rect.Width, rect.Height)));
-            path.AddArc(rect.Left, rect.Top, d, d, 180, 90);
-            path.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
-            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-            path.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
-        private static void Apply(IntPtr handle, bool transient)
-        {
-            try
-            {
-                int dark = 1;
-                int corners = DwmwcpRound;
-                int backdrop = transient ? DwmsbtTransientWindow : DwmsbtMainWindow;
-                DwmSetWindowAttribute(handle, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
-                DwmSetWindowAttribute(handle, DwmwaWindowCornerPreference, ref corners, sizeof(int));
-                DwmSetWindowAttribute(handle, DwmwaSystemBackdropType, ref backdrop, sizeof(int));
-            }
-            catch { /* DWM materials are optional; the painted glass theme remains available. */ }
-        }
-
-        internal static void ApplyRoundedComboPopup(IntPtr comboHandle)
-        {
-            try
-            {
-                ComboBoxInfo info = new ComboBoxInfo();
-                info.Size = Marshal.SizeOf(typeof(ComboBoxInfo));
-                if (!GetComboBoxInfo(comboHandle, ref info) || info.ListHandle == IntPtr.Zero) return;
-                int corners = DwmwcpRound;
-                DwmSetWindowAttribute(info.ListHandle, DwmwaWindowCornerPreference, ref corners, sizeof(int));
-                NativeRect rect;
-                if (!GetWindowRect(info.ListHandle, out rect)) return;
-                int width = Math.Max(1, rect.Right - rect.Left);
-                int height = Math.Max(1, rect.Bottom - rect.Top);
-                IntPtr region = CreateRoundRectRgn(0, 0, width + 1, height + 1, 20, 20);
-                if (region == IntPtr.Zero) return;
-                if (SetWindowRgn(info.ListHandle, region, true) == 0) DeleteObject(region);
-            }
-            catch { /* Rounded popup corners are cosmetic; keep the native list usable on older Windows. */ }
-        }
-
-        internal static void ApplyDarkScrollbars(Control root)
-        {
-            if (root == null) return;
-            ScrollableControl scrollable = root as ScrollableControl;
-            if (scrollable != null && scrollable.AutoScroll)
-            {
-                try { SetWindowTheme(scrollable.Handle, "DarkMode_Explorer", null); }
-                catch { /* The painted interface remains usable if Windows ignores dark scrollbar themes. */ }
-            }
-            TextBox textBox = root as TextBox;
-            if (textBox != null && textBox.Multiline && textBox.ScrollBars != ScrollBars.None)
-            {
-                try { SetWindowTheme(textBox.Handle, "DarkMode_Explorer", null); }
-                catch { /* Older Windows versions keep the native scrollbar if the theme is unavailable. */ }
-            }
-            DataGridView grid = root as DataGridView;
-            if (grid != null && grid.ScrollBars != ScrollBars.None)
-            {
-                try { SetWindowTheme(grid.Handle, "DarkMode_Explorer", null); }
-                catch { /* Keep the native grid scrollbar if this Windows version ignores dark theming. */ }
-            }
-            foreach (Control child in root.Controls) ApplyDarkScrollbars(child);
-        }
-    }
-
-    internal sealed class GlassButton : Control, IButtonControl
-    {
-        private bool hovering;
-        private bool pressed;
-        private bool isDefault;
-        private DialogResult dialogResult;
-        private int cornerRadius;
-        internal bool TextLeftAligned;
-
-        internal int CornerRadius
-        {
-            get { return cornerRadius; }
-            set { cornerRadius = Math.Max(0, value); UpdateRoundedRegion(); Invalidate(); }
-        }
-
-        public DialogResult DialogResult { get { return dialogResult; } set { dialogResult = value; } }
-
-        public GlassButton()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable | ControlStyles.UserMouse | ControlStyles.SupportsTransparentBackColor, true);
-            TabStop = true;
-            AccessibleRole = AccessibleRole.PushButton;
-            Font = new Font("Segoe UI", 9F);
-            Cursor = Cursors.Hand;
-        }
-
-        protected override void OnMouseEnter(EventArgs e) { hovering = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovering = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left && Enabled) { pressed = true; Focus(); Invalidate(); } base.OnMouseDown(e); }
-        protected override void OnMouseUp(MouseEventArgs e) { bool click = pressed && e.Button == MouseButtons.Left && ClientRectangle.Contains(e.Location); pressed = false; Invalidate(); base.OnMouseUp(e); if (click) PerformClick(); }
-        protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
-        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
-        protected override void OnBackColorChanged(EventArgs e) { Invalidate(); base.OnBackColorChanged(e); }
-        protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); UpdateRoundedRegion(); }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            if (Enabled && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)) { pressed = true; Invalidate(); e.Handled = true; e.SuppressKeyPress = true; }
-            base.OnKeyDown(e);
-        }
-
-        protected override void OnKeyUp(KeyEventArgs e)
-        {
-            bool click = pressed && Enabled && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter);
-            pressed = false;
-            Invalidate();
-            base.OnKeyUp(e);
-            if (click) PerformClick();
-        }
-
-        protected override void OnClick(EventArgs e)
-        {
-            base.OnClick(e);
-            Form form = FindForm();
-            if (form != null && DialogResult != DialogResult.None) form.DialogResult = DialogResult;
-        }
-
-        public void NotifyDefault(bool value) { isDefault = value; Invalidate(); }
-        public void PerformClick() { if (Enabled && CanSelect) { Focus(); OnClick(EventArgs.Empty); } }
-
-        private void UpdateRoundedRegion()
-        {
-            if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
-            int radius = cornerRadius > 0 ? cornerRadius : Math.Max(8, ClientSize.Height / 2);
-            using (GraphicsPath path = RoundedPath(new Rectangle(0, 0, ClientSize.Width, ClientSize.Height), radius))
-            {
-                Region old = Region;
-                Region = new Region(path);
-                if (old != null) old.Dispose();
-            }
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e)
-        {
-            SoftSurfacePanel glassParent = Parent as SoftSurfacePanel;
-            if (glassParent != null)
-            {
-                glassParent.PaintBackgroundForChild(e.Graphics, this);
-                return;
-            }
-
-            Control ancestor = Parent;
-            while (ancestor != null && ancestor.BackColor.A == 0) ancestor = ancestor.Parent;
-            Color surface = ancestor == null ? LiquidGlassTheme.Window : ancestor.BackColor;
-            using (SolidBrush brush = new SolidBrush(surface)) e.Graphics.FillRectangle(brush, ClientRectangle);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle bounds = new Rectangle(1, 1, ClientSize.Width - 3, ClientSize.Height - 3);
-            int radius = cornerRadius > 0 ? Math.Min(cornerRadius, bounds.Height / 2) : Math.Min(15, Math.Max(8, bounds.Height / 2));
-            using (GraphicsPath path = RoundedPath(bounds, radius))
-            using (LinearGradientBrush fill = new LinearGradientBrush(bounds,
-                Enabled ? (pressed ? Darken(BackColor, 12) : (hovering ? Lighten(BackColor, 12) : BackColor)) : Color.FromArgb(255, 33, 37, 45),
-                Enabled ? (hovering && !pressed ? BackColor : Darken(BackColor, 8)) : Color.FromArgb(255, 25, 29, 36), 90F))
-            using (Pen glow = new Pen(Color.FromArgb(30, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B), 4F))
-            using (Pen edge = new Pen(Enabled ? (BackColor == LiquidGlassTheme.Sapphire || BackColor == LiquidGlassTheme.SapphireHover ? Color.FromArgb(190, 198, 216, 255) : (BackColor == LiquidGlassTheme.NavigationActive ? Color.FromArgb(175, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B) : LiquidGlassTheme.Stroke)) : Color.FromArgb(50, 160, 170, 185), isDefault ? 1.5F : 1F))
-            using (Pen sheen = new Pen(Color.FromArgb(34, 255, 255, 255)))
-            {
-                e.Graphics.FillPath(fill, path);
-                if (Enabled && (BackColor == LiquidGlassTheme.Sapphire || BackColor == LiquidGlassTheme.NavigationActive)) e.Graphics.DrawPath(glow, path);
-                e.Graphics.DrawPath(edge, path);
-                e.Graphics.DrawLine(sheen, bounds.Left + radius, bounds.Top + 1, bounds.Right - radius, bounds.Top + 1);
-            }
-            Color textColor = Enabled ? ForeColor : LiquidGlassTheme.MutedText;
-            TextFormatFlags alignment = TextLeftAligned ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter;
-            Rectangle textBounds = TextLeftAligned ? new Rectangle(bounds.Left + 20, bounds.Top, Math.Max(0, bounds.Width - 28), bounds.Height) : bounds;
-            TextRenderer.DrawText(e.Graphics, Text, Font, textBounds, textColor,
-                alignment | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-            if (Focused || isDefault)
-            {
-                Rectangle focusBounds = Rectangle.Inflate(bounds, -2, -2);
-                using (GraphicsPath focusPath = RoundedPath(focusBounds, Math.Max(7, focusBounds.Height / 2)))
-                using (Pen focusRing = new Pen(Color.FromArgb(210, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B), 1.4F))
-                    e.Graphics.DrawPath(focusRing, focusPath);
-            }
-        }
-
-        private static Color Lighten(Color color, int amount)
-        {
-            return Color.FromArgb(color.A, Math.Min(255, color.R + amount), Math.Min(255, color.G + amount), Math.Min(255, color.B + amount));
-        }
-
-        private static Color Darken(Color color, int amount)
-        {
-            return Color.FromArgb(color.A, Math.Max(0, color.R - amount), Math.Max(0, color.G - amount), Math.Max(0, color.B - amount));
-        }
-
-        private static GraphicsPath RoundedPath(Rectangle rect, int radius)
-        {
-            GraphicsPath path = new GraphicsPath();
-            int d = Math.Max(2, Math.Min(radius * 2, Math.Min(rect.Width, rect.Height)));
-            path.AddArc(rect.Left, rect.Top, d, d, 180, 90);
-            path.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
-            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-            path.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-    }
-
-    internal sealed class LatencyChartPanel : Panel
-    {
-        private List<Sample> samples = new List<Sample>();
-        private AppLanguage language = AppLanguage.English;
-        public AppLanguage Language
-        {
-            get { return language; }
-            set { if (language != value) { language = value; Invalidate(); } }
-        }
-
-        public LatencyChartPanel()
-        {
-            DoubleBuffered = true;
-            BackColor = Color.FromArgb(255, 17, 22, 31);
-            BorderStyle = BorderStyle.None;
-        }
-
-        public void SetSamples(IList<Sample> values)
-        {
-            samples = values == null ? new List<Sample>() : values.Skip(Math.Max(0, values.Count - 60)).ToList();
-            Invalidate();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            Rectangle plot = new Rectangle(48, 23, Math.Max(1, ClientSize.Width - 62), Math.Max(1, ClientSize.Height - 49));
-            TextRenderer.DrawText(e.Graphics, Localization.Get(Language, "LatencyChartTitle"), Font, new Point(8, 4), LiquidGlassTheme.SecondaryText);
-            double maximum = samples.SelectMany(delegate(Sample s) { return new double?[] { s.GatewayLatencyMs, s.InternetLatencyMs, s.Ipv6LatencyMs }; })
-                .Where(delegate(double? v) { return v.HasValue; }).Select(delegate(double? v) { return v.Value; }).DefaultIfEmpty(50).Max();
-            maximum = Math.Max(25, Math.Ceiling(maximum / 25.0) * 25.0);
-            using (Pen gridPen = new Pen(Color.FromArgb(46, 57, 73)))
-            using (Pen gatewayPen = new Pen(LiquidGlassTheme.Sapphire, 2F))
-            using (Pen internetPen = new Pen(LiquidGlassTheme.ChartViolet, 2F))
-            using (Pen ipv6Pen = new Pen(LiquidGlassTheme.Good, 2F))
-            using (Brush pointGateway = new SolidBrush(gatewayPen.Color))
-            using (Brush pointInternet = new SolidBrush(internetPen.Color))
-            using (Brush pointIpv6 = new SolidBrush(ipv6Pen.Color))
-            {
-                for (int i = 0; i <= 4; i++)
-                {
-                    float y = plot.Bottom - plot.Height * i / 4F;
-                    e.Graphics.DrawLine(gridPen, plot.Left, y, plot.Right, y);
-                    TextRenderer.DrawText(e.Graphics, (maximum * i / 4.0).ToString("0", CultureInfo.InvariantCulture), Font, new Point(5, (int)y - 7), LiquidGlassTheme.MutedText);
-                }
-                DrawSeries(e.Graphics, plot, maximum, gatewayPen, pointGateway, delegate(Sample s) { return s.GatewayLatencyMs; });
-                DrawSeries(e.Graphics, plot, maximum, internetPen, pointInternet, delegate(Sample s) { return s.InternetLatencyMs; });
-                DrawSeries(e.Graphics, plot, maximum, ipv6Pen, pointIpv6, delegate(Sample s) { return s.Ipv6LatencyMs; });
-                int legend = Math.Max(55, ClientSize.Width - 230);
-                TextRenderer.DrawText(e.Graphics, Localization.Get(Language, "LatencyChartGateway"), Font, new Point(legend, 4), gatewayPen.Color);
-                TextRenderer.DrawText(e.Graphics, "IPv4", Font, new Point(legend + 80, 4), internetPen.Color);
-                TextRenderer.DrawText(e.Graphics, "IPv6", Font, new Point(legend + 135, 4), ipv6Pen.Color);
-            }
-            if (samples.Count == 0) TextRenderer.DrawText(e.Graphics, Localization.Get(Language, "LatencyChartEmpty"), Font, plot, LiquidGlassTheme.MutedText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-        }
-
-        private void DrawSeries(Graphics graphics, Rectangle plot, double maximum, Pen pen, Brush brush, Func<Sample, double?> selector)
-        {
-            PointF? previous = null;
-            for (int i = 0; i < samples.Count; i++)
-            {
-                double? value = selector(samples[i]);
-                if (!value.HasValue) { previous = null; continue; }
-                float x = samples.Count == 1 ? plot.Left : plot.Left + plot.Width * i / (float)(samples.Count - 1);
-                float y = plot.Bottom - (float)Math.Min(maximum, value.Value) / (float)maximum * plot.Height;
-                PointF current = new PointF(x, y);
-                if (previous.HasValue) graphics.DrawLine(pen, previous.Value, current);
-                graphics.FillEllipse(brush, x - 2.5F, y - 2.5F, 5F, 5F);
-                previous = current;
-            }
-        }
-    }
-
-    internal sealed class ConnectionRoutePanel : Control
-    {
-        private Sample sample;
-        private AppLanguage language;
-
-        internal ConnectionRoutePanel()
-        {
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-            Font = new Font("Segoe UI", 8F);
-        }
-
-        internal void SetSample(Sample value, AppLanguage selectedLanguage)
-        {
-            sample = value;
-            language = selectedLanguage;
-            Invalidate();
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e)
-        {
-            SoftSurfacePanel parent = Parent as SoftSurfacePanel;
-            if (parent != null) parent.PaintBackgroundForChild(e.Graphics, this);
-            else base.OnPaintBackground(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            bool ro = language == AppLanguage.Romanian;
-            TextRenderer.DrawText(e.Graphics, ro ? "TRASEUL CONEXIUNII" : "CONNECTION PATH", Font, new Rectangle(14, 5, ClientSize.Width - 28, 16), LiquidGlassTheme.MutedText,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-            string[] names = ro ? new[] { "Acest PC", "Gateway", "Internet", "DNS" } : new[] { "This PC", "Gateway", "Internet", "DNS" };
-            string[] values =
-            {
-                sample == null ? "â€”" : Localization.Status(language, sample.WifiState),
-                sample == null || !sample.GatewayLatencyMs.HasValue ? "â€”" : sample.GatewayLatencyMs.Value.ToString("0.0", CultureInfo.CurrentCulture) + " ms",
-                sample == null || !sample.InternetLatencyMs.HasValue ? "â€”" : sample.InternetLatencyMs.Value.ToString("0.0", CultureInfo.CurrentCulture) + " ms",
-                sample == null || !sample.DnsLatencyMs.HasValue ? "â€”" : sample.DnsLatencyMs.Value.ToString("0.0", CultureInfo.CurrentCulture) + " ms"
-            };
-            Color[] nodeColors =
-            {
-                sample == null ? LiquidGlassTheme.MutedText : LiquidGlassTheme.Sapphire,
-                sample != null && sample.GatewayLatencyMs.HasValue ? LiquidGlassTheme.Good : LiquidGlassTheme.MutedText,
-                sample != null && sample.InternetLatencyMs.HasValue ? LiquidGlassTheme.Good : LiquidGlassTheme.MutedText,
-                sample != null && String.Equals(sample.DnsStatus, "Success", StringComparison.OrdinalIgnoreCase) ? LiquidGlassTheme.Good : LiquidGlassTheme.MutedText
-            };
-            int left = 72;
-            int right = Math.Max(left + 1, ClientSize.Width - 72);
-            int step = (right - left) / 3;
-            int nodeY = 45;
-            using (Pen route = new Pen(Color.FromArgb(115, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B), 2F))
-            using (Pen halo = new Pen(Color.FromArgb(34, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B), 8F))
-            using (Font nodeFont = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold))
-            {
-                e.Graphics.DrawLine(halo, left, nodeY, right, nodeY);
-                e.Graphics.DrawLine(route, left, nodeY, right, nodeY);
-                for (int i = 0; i < names.Length; i++)
-                {
-                    int x = left + step * i;
-                    Rectangle nameBounds = new Rectangle(x - 72, 20, 144, 18);
-                    Rectangle valueBounds = new Rectangle(x - 84, 55, 168, 18);
-                    using (Brush outer = new SolidBrush(Color.FromArgb(30, nodeColors[i].R, nodeColors[i].G, nodeColors[i].B)))
-                    using (Brush inner = new SolidBrush(nodeColors[i]))
-                    using (Pen rim = new Pen(LiquidGlassTheme.WindowRaised, 2F))
-                    {
-                        e.Graphics.FillEllipse(outer, x - 12, nodeY - 12, 24, 24);
-                        e.Graphics.FillEllipse(inner, x - 6, nodeY - 6, 12, 12);
-                        e.Graphics.DrawEllipse(rim, x - 7, nodeY - 7, 14, 14);
-                    }
-                    TextRenderer.DrawText(e.Graphics, names[i], nodeFont, nameBounds, LiquidGlassTheme.Text,
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-                    TextRenderer.DrawText(e.Graphics, values[i], Font, valueBounds, LiquidGlassTheme.SecondaryText,
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-                }
-            }
-        }
-    }
-
-    internal sealed class GlassComboBox : UserControl
-    {
-        private readonly ComboBox combo;
-        private const int CornerRadius = 10;
-
-        public GlassComboBox()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-            SetStyle(ControlStyles.Selectable, true);
-            TabStop = true;
-            AccessibleRole = AccessibleRole.ComboBox;
-            AccessibleName = "Language";
-            BackColor = Color.FromArgb(255, 20, 26, 36);
-            ForeColor = LiquidGlassTheme.Text;
-            combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, DrawMode = DrawMode.OwnerDrawFixed, FlatStyle = FlatStyle.Flat, IntegralHeight = false, ItemHeight = 22, BackColor = BackColor, ForeColor = ForeColor };
-            combo.DrawItem += DrawGlassItem;
-            combo.Visible = false;
-            combo.DropDown += delegate
-            {
-                combo.Region = null;
-                try { BeginInvoke(new MethodInvoker(delegate { GlassWindowEffects.ApplyRoundedComboPopup(combo.Handle); })); }
-                catch { /* A native popup still opens even if Windows cannot apply its optional corner region. */ }
-            };
-            combo.DropDownClosed += delegate { combo.Visible = false; Focus(); Invalidate(); };
-            combo.SelectedIndexChanged += delegate { Invalidate(); };
-            Controls.Add(combo);
-            LayoutChildren();
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e)
-        {
-            Control ancestor = Parent;
-            while (ancestor != null && ancestor.BackColor.A == 0) ancestor = ancestor.Parent;
-            Color surface = ancestor == null ? LiquidGlassTheme.Window : ancestor.BackColor;
-            using (SolidBrush brush = new SolidBrush(surface)) e.Graphics.FillRectangle(brush, ClientRectangle);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle bounds = new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
-            using (GraphicsPath path = RoundedPath(bounds, CornerRadius))
-            using (SolidBrush fill = new SolidBrush(BackColor))
-            using (Pen edge = new Pen(LiquidGlassTheme.Stroke))
-            using (Pen sheen = new Pen(LiquidGlassTheme.Highlight))
-            using (Pen divider = new Pen(Color.FromArgb(48, 221, 233, 249)))
-            using (Pen chevron = new Pen(Enabled ? LiquidGlassTheme.SecondaryText : LiquidGlassTheme.MutedText, 1.6F))
-            {
-                e.Graphics.FillPath(fill, path);
-                e.Graphics.DrawPath(edge, path);
-                e.Graphics.DrawLine(sheen, bounds.Left + CornerRadius, bounds.Top + 1, bounds.Right - CornerRadius, bounds.Top + 1);
-                int arrowX = bounds.Right - 30;
-                int centerY = bounds.Height / 2;
-                e.Graphics.DrawLine(divider, arrowX, 6, arrowX, bounds.Bottom - 6);
-                e.Graphics.DrawLine(chevron, arrowX + 11, centerY - 2, arrowX + 15, centerY + 2);
-                e.Graphics.DrawLine(chevron, arrowX + 15, centerY + 2, arrowX + 19, centerY - 2);
-            }
-            string selectedText = combo.SelectedIndex >= 0 ? combo.GetItemText(combo.SelectedItem) : Text;
-            Rectangle textBounds = new Rectangle(13, 1, Math.Max(1, ClientSize.Width - 49), ClientSize.Height - 2);
-            TextRenderer.DrawText(e.Graphics, selectedText, Font, textBounds,
-                Enabled ? ForeColor : LiquidGlassTheme.MutedText,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-        }
-
-        protected override void OnClick(EventArgs e)
-        {
-            base.OnClick(e);
-            OpenDropDown();
-        }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter || e.KeyCode == Keys.Down)
-            {
-                OpenDropDown();
-                e.Handled = true;
-                e.SuppressKeyPress = true;
-            }
-            base.OnKeyDown(e);
-        }
-
-        protected override bool IsInputKey(Keys keyData)
-        {
-            if (keyData == Keys.Space || keyData == Keys.Enter || keyData == Keys.Down) return true;
-            return base.IsInputKey(keyData);
-        }
-
-        private void OpenDropDown()
-        {
-            if (!Enabled || combo.Items.Count == 0 || combo.DroppedDown) return;
-            combo.Bounds = ClientRectangle;
-            combo.Visible = true;
-            combo.BringToFront();
-            combo.Focus();
-            combo.DroppedDown = true;
-        }
-
-        private static void DrawGlassItem(object sender, DrawItemEventArgs e)
-        {
-            if (e.Bounds.Width < 1 || e.Bounds.Height < 1) return;
-            ComboBox combo = (ComboBox)sender;
-            bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
-            Color fill = selected ? Color.FromArgb(255, 35, 54, 78) : Color.FromArgb(255, 18, 23, 32);
-            using (SolidBrush brush = new SolidBrush(fill)) e.Graphics.FillRectangle(brush, e.Bounds);
-            string label = e.Index >= 0 ? combo.GetItemText(combo.Items[e.Index]) : combo.Text;
-            TextRenderer.DrawText(e.Graphics, label, combo.Font,
-                Rectangle.Inflate(e.Bounds, -8, 0), LiquidGlassTheme.Text,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-            if ((e.State & DrawItemState.Focus) == DrawItemState.Focus) e.DrawFocusRectangle();
-        }
-
-        private void LayoutChildren()
-        {
-            if (combo == null) return;
-            combo.Bounds = ClientRectangle;
-            combo.Visible = false;
-            UpdateRoundedRegion();
-        }
-
-        private static GraphicsPath RoundedPath(Rectangle rect, int radius)
-        {
-            GraphicsPath path = new GraphicsPath();
-            int diameter = Math.Max(2, Math.Min(radius * 2, Math.Min(rect.Width, rect.Height)));
-            path.AddArc(rect.Left, rect.Top, diameter, diameter, 180, 90);
-            path.AddArc(rect.Right - diameter, rect.Top, diameter, diameter, 270, 90);
-            path.AddArc(rect.Right - diameter, rect.Bottom - diameter, diameter, diameter, 0, 90);
-            path.AddArc(rect.Left, rect.Bottom - diameter, diameter, diameter, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
-        protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); LayoutChildren(); }
-        protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); if (combo != null) combo.Font = Font; }
-        protected override void OnForeColorChanged(EventArgs e) { base.OnForeColorChanged(e); if (combo != null) combo.ForeColor = ForeColor; }
-        protected override void OnBackColorChanged(EventArgs e) { base.OnBackColorChanged(e); if (combo != null) combo.BackColor = BackColor; }
-        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
-
-        private void UpdateRoundedRegion()
-        {
-            if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
-            using (GraphicsPath path = RoundedPath(new Rectangle(0, 0, ClientSize.Width, ClientSize.Height), CornerRadius))
-            {
-                Region old = Region;
-                Region = new Region(path);
-                if (old != null) old.Dispose();
-            }
-        }
-
-        public ComboBox.ObjectCollection Items { get { return combo.Items; } }
-        public int SelectedIndex { get { return combo.SelectedIndex; } set { combo.SelectedIndex = value; Invalidate(); } }
-        public int MaxLength { get { return combo.MaxLength; } set { combo.MaxLength = value; } }
-        public object SelectedItem { get { return combo.SelectedItem; } }
-        public ComboBoxStyle DropDownStyle { get { return combo.DropDownStyle; } set { combo.DropDownStyle = value; } }
-        public FlatStyle FlatStyle { get { return combo.FlatStyle; } set { combo.FlatStyle = value; } }
-        public bool IntegralHeight { get { return combo.IntegralHeight; } set { combo.IntegralHeight = value; } }
-        public int ItemHeight { get { return combo.ItemHeight; } set { combo.ItemHeight = value; } }
-        public event EventHandler SelectedIndexChanged { add { combo.SelectedIndexChanged += value; } remove { combo.SelectedIndexChanged -= value; } }
-
-        public override string Text { get { return combo == null || combo.SelectedIndex < 0 ? base.Text : combo.GetItemText(combo.SelectedItem); } set { if (combo == null) base.Text = value; else { combo.Text = value; Invalidate(); } } }
-    }
-
-    internal sealed class GlassTextBox : UserControl
-    {
-        private readonly TextBox input;
-        private const int CornerRadius = 11;
-
-        public GlassTextBox()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.FromArgb(255, 16, 21, 30);
-            ForeColor = LiquidGlassTheme.Text;
-            Height = 36;
-            TabStop = false;
-            AccessibleRole = AccessibleRole.Text;
-            input = new TextBox
-            {
-                BorderStyle = BorderStyle.None,
-                BackColor = BackColor,
-                ForeColor = ForeColor,
-                Font = Font,
-                Location = new Point(12, 7),
-                Width = Math.Max(20, Width - 24),
-                Height = Math.Max(20, Height - 14),
-                AutoSize = false
-            };
-            input.GotFocus += delegate { Invalidate(); };
-            input.LostFocus += delegate { Invalidate(); };
-            Controls.Add(input);
-            LayoutInput();
-        }
-
-        public override string Text { get { return input == null ? base.Text : input.Text; } set { if (input == null) base.Text = value; else input.Text = value; } }
-        public bool UseSystemPasswordChar { get { return input.UseSystemPasswordChar; } set { input.UseSystemPasswordChar = value; } }
-
-        protected override void OnPaintBackground(PaintEventArgs e)
-        {
-            SoftSurfacePanel parent = Parent as SoftSurfacePanel;
-            if (parent != null) parent.PaintBackgroundForChild(e.Graphics, this);
-            else base.OnPaintBackground(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle bounds = new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
-            using (GraphicsPath path = RoundedPath(bounds, CornerRadius))
-            using (LinearGradientBrush fill = new LinearGradientBrush(bounds, LiquidGlassTheme.GlassTop, BackColor, 90F))
-            using (Pen edge = new Pen(input.Focused ? Color.FromArgb(220, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B) : LiquidGlassTheme.Stroke, input.Focused ? 1.5F : 1F))
-            using (Pen sheen = new Pen(Color.FromArgb(30, 255, 255, 255)))
-            {
-                e.Graphics.FillPath(fill, path);
-                e.Graphics.DrawPath(edge, path);
-                e.Graphics.DrawLine(sheen, bounds.Left + CornerRadius, bounds.Top + 1, bounds.Right - CornerRadius, bounds.Top + 1);
-            }
-        }
-
-        protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); LayoutInput(); }
-        protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); if (input != null) { input.Font = Font; LayoutInput(); } }
-        protected override void OnForeColorChanged(EventArgs e) { base.OnForeColorChanged(e); if (input != null) input.ForeColor = ForeColor; }
-        protected override void OnBackColorChanged(EventArgs e) { base.OnBackColorChanged(e); if (input != null) input.BackColor = BackColor; }
-        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); if (input != null) input.Enabled = Enabled; Invalidate(); }
-
-        private void LayoutInput()
-        {
-            if (input == null) return;
-            input.Bounds = new Rectangle(12, 6, Math.Max(20, ClientSize.Width - 24), Math.Max(20, ClientSize.Height - 12));
-        }
-
-        private static GraphicsPath RoundedPath(Rectangle rect, int radius)
-        {
-            GraphicsPath path = new GraphicsPath();
-            int d = Math.Max(2, Math.Min(radius * 2, Math.Min(rect.Width, rect.Height)));
-            path.AddArc(rect.Left, rect.Top, d, d, 180, 90);
-            path.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
-            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-            path.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-    }
-
-    internal static class GlassMessageDialog
-    {
-        private static AppLanguage language = AppLanguage.English;
-
-        internal static void SetLanguage(AppLanguage value) { language = value; }
-
-        internal static DialogResult Show(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
-        {
-            return Show(null, text, caption, buttons, icon);
-        }
-
-        internal static DialogResult Show(IWin32Window owner, string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
-        {
-            using (GlassMessageForm dialog = new GlassMessageForm(text, caption, buttons, icon, language))
-                return owner == null ? dialog.ShowDialog() : dialog.ShowDialog(owner);
-        }
-
-        private sealed class GlassMessageForm : Form
-        {
-            private readonly AppLanguage language;
-            private readonly DialogResult closeResult;
-
-            internal GlassMessageForm(string message, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, AppLanguage selectedLanguage)
-            {
-                language = selectedLanguage;
-                string safeCaption = String.IsNullOrWhiteSpace(caption) ? Localization.Get(language, "AppTitle") : caption;
-                string safeMessage = message ?? String.Empty;
-                Text = safeCaption;
-                StartPosition = FormStartPosition.CenterParent;
-                FormBorderStyle = FormBorderStyle.None;
-                ShowInTaskbar = false;
-                ShowIcon = false;
-                ControlBox = false;
-                MinimizeBox = false;
-                MaximizeBox = false;
-                BackColor = LiquidGlassTheme.Window;
-                ForeColor = LiquidGlassTheme.Text;
-                Font = new Font("Segoe UI", 9F);
-
-                DialogResult safeClose = SafeCloseResult(buttons);
-                closeResult = safeClose;
-                Size working = GetWorkingAreaSize(Owner);
-                int width = Math.Min(580, Math.Max(420, working.Width - 48));
-                int messageWidth = width - 104;
-                using (Font messageFont = new Font("Segoe UI", 9.5F))
-                {
-                    Size measured = TextRenderer.MeasureText(safeMessage, messageFont, new Size(messageWidth, Int32.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-                    int messageHeight = Math.Max(34, measured.Height + 2);
-                    int desiredHeight = 44 + Math.Max(88, messageHeight + 38) + 72;
-                    int height = Math.Min(desiredHeight, Math.Max(220, working.Height - 48));
-                    ClientSize = new Size(width, height);
-                    BuildContents(safeCaption, safeMessage, messageFont, messageWidth, messageHeight, buttons, icon, safeClose);
-                }
-
-                FormClosing += delegate { if (DialogResult == DialogResult.None) DialogResult = closeResult; };
-                GlassWindowEffects.Attach(this, true);
-            }
-
-            private void BuildContents(string caption, string message, Font messageFont, int messageWidth, int messageHeight, MessageBoxButtons buttons, MessageBoxIcon icon, DialogResult safeClose)
-            {
-                TableLayoutPanel shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = LiquidGlassTheme.Window, Margin = Padding.Empty };
-                shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-                shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 44F));
-                shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-                shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 72F));
-
-                Panel titleBar = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.WindowRaised, Padding = new Padding(18, 0, 8, 0), Margin = Padding.Empty };
-                Label title = new Label { Text = caption, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = LiquidGlassTheme.WindowRaised, AutoEllipsis = true };
-                GlassButton close = new GlassButton { Text = "Ã—", Size = new Size(34, 30), Dock = DockStyle.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 15F), Cursor = Cursors.Hand, AccessibleName = Localization.Pair(language, "Close", "ÃŽnchide") };
-                close.Click += delegate { DialogResult = safeClose; Close(); };
-                titleBar.Controls.Add(title);
-                titleBar.Controls.Add(close);
-                titleBar.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(this); };
-                title.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(this); };
-                shell.Controls.Add(titleBar, 0, 0);
-
-                Panel body = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window, AutoScroll = true, Margin = Padding.Empty };
-                Label glyph = new Label { Text = IconGlyph(icon), Location = new Point(22, 20), Size = new Size(38, 38), TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI Semibold", 19F, FontStyle.Bold), ForeColor = IconColor(icon), BackColor = LiquidGlassTheme.Window, AccessibleName = IconName(icon, language) };
-                Label text = new Label { Text = message, Location = new Point(74, 22), Size = new Size(messageWidth, messageHeight), Font = messageFont, ForeColor = LiquidGlassTheme.SecondaryText, BackColor = LiquidGlassTheme.Window, UseMnemonic = false, AutoEllipsis = false, AccessibleRole = AccessibleRole.StaticText };
-                body.Controls.Add(glyph);
-                body.Controls.Add(text);
-                shell.Controls.Add(body, 0, 1);
-
-                Panel footer = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 14, 18, 14), BackColor = LiquidGlassTheme.WindowRaised, Margin = Padding.Empty };
-                FlowLayoutPanel actions = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.RightToLeft, BackColor = LiquidGlassTheme.WindowRaised, Margin = Padding.Empty };
-                List<GlassButton> created = CreateButtons(buttons, language);
-                foreach (GlassButton button in created)
-                {
-                    button.Margin = new Padding(7, 0, 0, 0);
-                    actions.Controls.Add(button);
-                    if (button.DialogResult == PrimaryResult(buttons)) AcceptButton = button;
-                    if (button.DialogResult == safeClose) CancelButton = button;
-                }
-                footer.Controls.Add(actions);
-                shell.Controls.Add(footer, 0, 2);
-                Controls.Add(shell);
-            }
-
-            private static List<GlassButton> CreateButtons(MessageBoxButtons buttons, AppLanguage language)
-            {
-                List<GlassButton> result = new List<GlassButton>();
-                DialogResult[] values;
-                switch (buttons)
-                {
-                    case MessageBoxButtons.OKCancel: values = new[] { DialogResult.OK, DialogResult.Cancel }; break;
-                    case MessageBoxButtons.YesNo: values = new[] { DialogResult.Yes, DialogResult.No }; break;
-                    case MessageBoxButtons.YesNoCancel: values = new[] { DialogResult.Yes, DialogResult.No, DialogResult.Cancel }; break;
-                    case MessageBoxButtons.RetryCancel: values = new[] { DialogResult.Retry, DialogResult.Cancel }; break;
-                    case MessageBoxButtons.AbortRetryIgnore: values = new[] { DialogResult.Abort, DialogResult.Retry, DialogResult.Ignore }; break;
-                    default: values = new[] { DialogResult.OK }; break;
-                }
-                DialogResult primary = PrimaryResult(buttons);
-                foreach (DialogResult value in values)
-                {
-                    bool isPrimary = value == primary;
-                    GlassButton button = new GlassButton
-                    {
-                        Name = "message" + value + "Button",
-                        Text = ButtonText(value, language),
-                        Size = new Size(value == DialogResult.Cancel ? 108 : 96, 38),
-                        DialogResult = value,
-                        BackColor = isPrimary ? LiquidGlassTheme.Sapphire : LiquidGlassTheme.GlassInset,
-                        ForeColor = isPrimary ? Color.FromArgb(9, 15, 24) : LiquidGlassTheme.Text,
-                        Font = new Font("Segoe UI Semibold", 9F, isPrimary ? FontStyle.Bold : FontStyle.Regular),
-                        Cursor = Cursors.Hand,
-                        AccessibleName = ButtonText(value, language)
-                    };
-                    result.Add(button);
-                }
-                return result;
-            }
-
-            private static DialogResult PrimaryResult(MessageBoxButtons buttons)
-            {
-                switch (buttons)
-                {
-                    case MessageBoxButtons.YesNo:
-                    case MessageBoxButtons.YesNoCancel: return DialogResult.Yes;
-                    case MessageBoxButtons.RetryCancel: return DialogResult.Retry;
-                    case MessageBoxButtons.AbortRetryIgnore: return DialogResult.Retry;
-                    default: return DialogResult.OK;
-                }
-            }
-
-            private static DialogResult SafeCloseResult(MessageBoxButtons buttons)
-            {
-                switch (buttons)
-                {
-                    case MessageBoxButtons.YesNo: return DialogResult.No;
-                    case MessageBoxButtons.YesNoCancel:
-                    case MessageBoxButtons.OKCancel:
-                    case MessageBoxButtons.RetryCancel: return DialogResult.Cancel;
-                    case MessageBoxButtons.AbortRetryIgnore: return DialogResult.Abort;
-                    default: return DialogResult.OK;
-                }
-            }
-
-            private static string ButtonText(DialogResult result, AppLanguage language)
-            {
-                bool ro = language == AppLanguage.Romanian;
-                switch (result)
-                {
-                    case DialogResult.Yes: return Localization.Pair(language, "Yes", "Da");
-                    case DialogResult.No: return Localization.Pair(language, "No", "Nu");
-                    case DialogResult.Cancel: return Localization.Get(language, "Cancel");
-                    case DialogResult.Retry: return Localization.Pair(language, "Retry", "ReÃ®ncearcÄƒ");
-                    case DialogResult.Abort: return Localization.Pair(language, "Abort", "AbandoneazÄƒ");
-                    case DialogResult.Ignore: return Localization.Pair(language, "Ignore", "IgnorÄƒ");
-                    default: return ro ? "OK" : "OK";
-                }
-            }
-
-            private static string IconGlyph(MessageBoxIcon icon)
-            {
-                if (icon == MessageBoxIcon.Warning || icon == MessageBoxIcon.Exclamation) return "!";
-                if (icon == MessageBoxIcon.Error || icon == MessageBoxIcon.Hand || icon == MessageBoxIcon.Stop) return "Ã—";
-                if (icon == MessageBoxIcon.Question) return "?";
-                return "i";
-            }
-
-            private static Color IconColor(MessageBoxIcon icon)
-            {
-                if (icon == MessageBoxIcon.Warning || icon == MessageBoxIcon.Exclamation) return LiquidGlassTheme.Warning;
-                if (icon == MessageBoxIcon.Error || icon == MessageBoxIcon.Hand || icon == MessageBoxIcon.Stop) return LiquidGlassTheme.Danger;
-                if (icon == MessageBoxIcon.Question) return LiquidGlassTheme.Sapphire;
-                return LiquidGlassTheme.Good;
-            }
-
-            private static string IconName(MessageBoxIcon icon, AppLanguage language)
-            {
-                bool ro = language == AppLanguage.Romanian;
-                if (icon == MessageBoxIcon.Warning || icon == MessageBoxIcon.Exclamation) return Localization.Pair(language, "Warning", "Avertisment");
-                if (icon == MessageBoxIcon.Error || icon == MessageBoxIcon.Hand || icon == MessageBoxIcon.Stop) return Localization.Pair(language, "Error", "Eroare");
-                if (icon == MessageBoxIcon.Question) return Localization.Pair(language, "Question", "ÃŽntrebare");
-                return Localization.Pair(language, "Information", "InformaÈ›ie");
-            }
-
-            private static Size GetWorkingAreaSize(IWin32Window owner)
-            {
-                Control control = owner as Control;
-                Screen screen = control != null && control.IsHandleCreated ? Screen.FromControl(control) : Screen.PrimaryScreen;
-                return screen == null ? new Size(1024, 768) : screen.WorkingArea.Size;
-            }
-        }
-    }
-
-    internal sealed class AutoScrollWheelFilter : IMessageFilter
-    {
-        private const int WmMouseWheel = 0x020A;
-        private readonly Dictionary<ScrollableControl, int> wheelRemainders = new Dictionary<ScrollableControl, int>();
-
-        public bool PreFilterMessage(ref Message message)
-        {
-            if (message.Msg != WmMouseWheel) return false;
-            Point pointer = Control.MousePosition;
-            Form active = Form.ActiveForm;
-            DataGridView grid = active != null && active.Visible ? FindDataGridViewAt(active, pointer) : null;
-            if (grid == null)
-            {
-                for (int i = Application.OpenForms.Count - 1; i >= 0 && grid == null; i--)
-                {
-                    Form form = Application.OpenForms[i];
-                    if (form != active && form.Visible) grid = FindDataGridViewAt(form, pointer);
-                }
-            }
-
-            // DataGridView owns a separate native scrollbar. Route wheel input to it
-            // before the outer AutoScroll page gets a chance to consume the message.
-            if (grid != null && grid.Rows.Count > grid.DisplayedRowCount(false))
-            {
-                int gridDelta = unchecked((short)((message.WParam.ToInt64() >> 16) & 0xffff));
-                int wheelDelta = Math.Max(1, SystemInformation.MouseWheelScrollDelta);
-                int notches = gridDelta / wheelDelta;
-                if (notches == 0) return false;
-                int gridLines = SystemInformation.MouseWheelScrollLines;
-                if (gridLines <= 0) gridLines = 3;
-                int current = Math.Max(0, grid.FirstDisplayedScrollingRowIndex);
-                int visibleRows = Math.Max(1, grid.DisplayedRowCount(false));
-                int maximum = Math.Max(0, grid.Rows.Count - visibleRows);
-                int next = Math.Max(0, Math.Min(maximum, current - notches * gridLines));
-                if (next != current)
-                {
-                    try { grid.FirstDisplayedScrollingRowIndex = next; return true; }
-                    catch (InvalidOperationException) { return false; }
-                }
-            }
-
-            ScrollableControl scrollable = null;
-            if (active != null && active.Visible) scrollable = FindScrollableAt(active, pointer);
-            if (scrollable == null)
-            {
-                for (int i = Application.OpenForms.Count - 1; i >= 0 && scrollable == null; i--)
-                {
-                    Form form = Application.OpenForms[i];
-                    if (form != active && form.Visible) scrollable = FindScrollableAt(form, pointer);
-                }
-            }
-            if (scrollable == null) return false;
-
-            int delta = unchecked((short)((message.WParam.ToInt64() >> 16) & 0xffff));
-            if (delta == 0) return false;
-            int lines = SystemInformation.MouseWheelScrollLines;
-            if (lines == 0) return false;
-            if (lines < 0) lines = Math.Max(1, scrollable.ClientSize.Height / 20);
-            int remainder;
-            wheelRemainders.TryGetValue(scrollable, out remainder);
-            int currentY = Math.Max(0, -scrollable.AutoScrollPosition.Y);
-            int maximumY = Math.Max(0, scrollable.DisplayRectangle.Height - scrollable.ClientSize.Height);
-            int nextY = CalculateNextVerticalOffset(currentY, maximumY, delta, lines,
-                Math.Max(1, SystemInformation.MouseWheelScrollDelta), ref remainder);
-            wheelRemainders[scrollable] = remainder;
-            if (nextY == currentY) return false;
-            int currentX = Math.Max(0, -scrollable.AutoScrollPosition.X);
-            scrollable.AutoScrollPosition = new Point(currentX, nextY);
-            return true;
-        }
-
-        internal static int CalculateNextVerticalOffset(int current, int maximum, int delta, int lines, int wheelDelta, ref int remainder)
-        {
-            if (delta == 0 || lines <= 0) return Math.Max(0, Math.Min(Math.Max(0, maximum), current));
-            wheelDelta = Math.Max(1, wheelDelta);
-            long scaledDelta = (long)delta * lines * 20 + remainder;
-            int pixelDelta = (int)(scaledDelta / wheelDelta);
-            remainder = (int)(scaledDelta % wheelDelta);
-            return Math.Max(0, Math.Min(Math.Max(0, maximum), current - pixelDelta));
-        }
-
-        private static ScrollableControl FindScrollableAt(Control control, Point pointer)
-        {
-            if (control == null || control.IsDisposed || !control.Visible ||
-                !control.RectangleToScreen(control.ClientRectangle).Contains(pointer)) return null;
-
-            ScrollableControl candidate = control as ScrollableControl;
-            if (candidate != null && (!candidate.AutoScroll ||
-                (!candidate.VerticalScroll.Visible && candidate.DisplayRectangle.Height <= candidate.ClientSize.Height))) candidate = null;
-            foreach (Control child in control.Controls)
-            {
-                ScrollableControl nested = FindScrollableAt(child, pointer);
-                if (nested != null) candidate = nested;
-            }
-            return candidate;
-        }
-
-        private static DataGridView FindDataGridViewAt(Control control, Point pointer)
-        {
-            if (control == null || control.IsDisposed || !control.Visible ||
-                !control.RectangleToScreen(control.ClientRectangle).Contains(pointer)) return null;
-            DataGridView candidate = control as DataGridView;
-            foreach (Control child in control.Controls)
-            {
-                DataGridView nested = FindDataGridViewAt(child, pointer);
-                if (nested != null) candidate = nested;
-            }
-            return candidate;
-        }
-    }
-
-    internal sealed class LiquidBackdropPanel : Panel
-    {
-        public LiquidBackdropPanel()
-        {
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            BackColor = LiquidGlassTheme.Window;
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e)
-        {
-            if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
-            e.Graphics.SmoothingMode = SmoothingMode.HighQuality;
-            Rectangle bounds = ClientRectangle;
-            using (LinearGradientBrush baseLayer = new LinearGradientBrush(bounds, Color.FromArgb(11, 16, 28), Color.FromArgb(14, 21, 36), 25F))
-                e.Graphics.FillRectangle(baseLayer, bounds);
-            PaintGlow(e.Graphics, new Rectangle((int)(bounds.Width * .48), -(int)(bounds.Height * .18), (int)(bounds.Width * .62), (int)(bounds.Height * .70)), Color.FromArgb(58, 76, 110, 205));
-            PaintGlow(e.Graphics, new Rectangle(-(int)(bounds.Width * .28), (int)(bounds.Height * .52), (int)(bounds.Width * .62), (int)(bounds.Height * .62)), Color.FromArgb(42, 71, 100, 188));
-        }
-
-        private static void PaintGlow(Graphics graphics, Rectangle rect, Color center)
-        {
-            if (rect.Width < 2 || rect.Height < 2) return;
-            using (GraphicsPath path = new GraphicsPath())
-            {
-                path.AddEllipse(rect);
-                using (PathGradientBrush glow = new PathGradientBrush(path))
-                {
-                    glow.CenterColor = center;
-                    glow.SurroundColors = new Color[] { Color.FromArgb(0, center.R, center.G, center.B) };
-                    graphics.FillEllipse(glow, rect);
-                }
-            }
-        }
-    }
-
-    internal sealed class NetworkBrandMark : Control
-    {
-        internal NetworkBrandMark()
-        {
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            float cx = ClientSize.Width * .5F;
-            float top = ClientSize.Height * .22F;
-            PointF a = new PointF(cx, top);
-            PointF b = new PointF(cx - ClientSize.Width * .30F, ClientSize.Height * .67F);
-            PointF c = new PointF(cx + ClientSize.Width * .30F, ClientSize.Height * .67F);
-            using (Pen glow = new Pen(Color.FromArgb(48, 113, 185, 255), 8F))
-            using (Pen lines = new Pen(Color.FromArgb(190, 123, 194, 255), 2.2F))
-            {
-                g.DrawLine(glow, a, b); g.DrawLine(glow, a, c); g.DrawLine(glow, b, c);
-                g.DrawLine(lines, a, b); g.DrawLine(lines, a, c); g.DrawLine(lines, b, c);
-            }
-            DrawNode(g, a, Color.FromArgb(111, 178, 255));
-            DrawNode(g, b, Color.FromArgb(95, 231, 211));
-            DrawNode(g, c, Color.FromArgb(173, 151, 255));
-        }
-
-        private static void DrawNode(Graphics g, PointF p, Color color)
-        {
-            using (SolidBrush halo = new SolidBrush(Color.FromArgb(24, color)))
-            using (SolidBrush node = new SolidBrush(color))
-            using (Pen edge = new Pen(Color.FromArgb(220, 226, 239, 255), 1.2F))
-            {
-                g.FillEllipse(halo, p.X - 20, p.Y - 20, 40, 40);
-                g.FillEllipse(node, p.X - 12, p.Y - 12, 24, 24);
-                g.DrawEllipse(edge, p.X - 12, p.Y - 12, 24, 24);
-            }
-        }
-    }
-
-    internal sealed class StatusDotControl : Control
-    {
-        internal Color Color = LiquidGlassTheme.Good;
-
-        internal StatusDotControl()
-        {
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle bounds = new Rectangle(2, 2, Math.Max(1, ClientSize.Width - 5), Math.Max(1, ClientSize.Height - 5));
-            using (SolidBrush glow = new SolidBrush(Color.FromArgb(42, Color)))
-            using (SolidBrush dot = new SolidBrush(Color))
-            using (Pen edge = new Pen(Color.FromArgb(210, Color), 1F))
-            {
-                e.Graphics.FillEllipse(glow, bounds);
-                Rectangle core = new Rectangle(bounds.X + bounds.Width / 4, bounds.Y + bounds.Height / 4, Math.Max(1, bounds.Width / 2), Math.Max(1, bounds.Height / 2));
-                e.Graphics.FillEllipse(dot, core);
-                e.Graphics.DrawEllipse(edge, core);
-            }
-        }
-    }
-
-    internal sealed class ConnectionStatusGlow : Control
-    {
-        private bool connected;
-        internal bool Connected { get { return connected; } set { connected = value; Invalidate(); } }
-
-        internal ConnectionStatusGlow()
-        {
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            float side = Math.Min(ClientSize.Width, ClientSize.Height) * .68F;
-            float x = (ClientSize.Width - side) / 2F, y = (ClientSize.Height - side) / 2F;
-            Color c = connected ? LiquidGlassTheme.Good : LiquidGlassTheme.Sapphire;
-            using (SolidBrush outer = new SolidBrush(Color.FromArgb(15, c)))
-            using (Pen halo = new Pen(Color.FromArgb(22, c), 13F))
-            using (Pen ring = new Pen(Color.FromArgb(205, c), 2F))
-            using (SolidBrush core = new SolidBrush(Color.FromArgb(38, c)))
-            using (Pen check = new Pen(Color.FromArgb(236, connected ? 174 : 211, connected ? 255 : 231, 255), 4F))
-            {
-                e.Graphics.FillEllipse(outer, x - 12, y - 12, side + 24, side + 24);
-                e.Graphics.DrawEllipse(halo, x + 5, y + 5, side - 10, side - 10);
-                e.Graphics.FillEllipse(core, x + 8, y + 8, side - 16, side - 16);
-                e.Graphics.DrawEllipse(ring, x + 5, y + 5, side - 10, side - 10);
-                if (connected)
-                {
-                    PointF p1 = new PointF(x + side * .30F, y + side * .52F);
-                    PointF p2 = new PointF(x + side * .45F, y + side * .66F);
-                    PointF p3 = new PointF(x + side * .73F, y + side * .36F);
-                    e.Graphics.DrawLines(check, new[] { p1, p2, p3 });
-                }
-                else
-                {
-                    using (Pen dash = new Pen(Color.FromArgb(220, c), 3F))
-                        e.Graphics.DrawArc(dash, x + side * .29F, y + side * .29F, side * .42F, side * .42F, 205, 250);
-                }
-            }
-        }
-    }
-
-    internal sealed class SidebarWaveControl : Control
-    {
-        internal SidebarWaveControl()
-        {
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-            Enabled = false;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle bounds = ClientRectangle;
-            using (GraphicsPath glowPath = CreateGlowEllipse(bounds))
-            using (PathGradientBrush glow = new PathGradientBrush(glowPath))
-            using (Pen distant = new Pen(Color.FromArgb(42, 94, 127, 244), 2F))
-            using (Pen near = new Pen(Color.FromArgb(108, 110, 151, 255), 1.4F))
-            {
-                glow.CenterColor = Color.FromArgb(27, 86, 124, 255);
-                glow.SurroundColors = new[] { Color.FromArgb(0, 40, 72, 170) };
-                e.Graphics.FillRectangle(glow, bounds);
-                e.Graphics.DrawBezier(distant, -20, bounds.Height - 28, bounds.Width * .22F, bounds.Height - 44, bounds.Width * .38F, bounds.Height - 12, bounds.Width + 10, bounds.Height - 138);
-                e.Graphics.DrawBezier(near, -20, bounds.Height - 22, bounds.Width * .18F, bounds.Height - 42, bounds.Width * .42F, bounds.Height - 8, bounds.Width + 10, bounds.Height - 120);
-            }
-        }
-
-        private static GraphicsPath CreateGlowEllipse(Rectangle bounds)
-        {
-            GraphicsPath path = new GraphicsPath();
-            path.AddEllipse(bounds.Left - bounds.Width / 2, bounds.Top + bounds.Height / 4, bounds.Width * 2, bounds.Height * 2);
-            return path;
-        }
-    }
-
-    internal sealed class SoftSurfacePanel : Panel
-    {
-        public Color BorderColor = LiquidGlassTheme.Stroke;
-        public Color? FillTopColor;
-        public Color? FillBottomColor;
-        public Color? HighlightColor;
-        public int CornerRadius = 22;
-
-        public SoftSurfacePanel()
-        {
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            PaintSurface(e.Graphics);
-        }
-
-        internal void PaintBackgroundForChild(Graphics graphics, Control child)
-        {
-            GraphicsState state = graphics.Save();
-            try
-            {
-                graphics.TranslateTransform(-child.Left, -child.Top);
-                using (SolidBrush baseLayer = new SolidBrush(LiquidGlassTheme.Window))
-                    graphics.FillRectangle(baseLayer, ClientRectangle);
-                PaintSurface(graphics);
-            }
-            finally { graphics.Restore(state); }
-        }
-
-        private void PaintSurface(Graphics graphics)
-        {
-            if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle bounds = new Rectangle(2, 2, ClientSize.Width - 5, ClientSize.Height - 6);
-            Rectangle shadowBounds = new Rectangle(bounds.Left, bounds.Top + 3, bounds.Width, bounds.Height);
-            using (System.Drawing.Drawing2D.GraphicsPath shadowPath = CreateSurfacePath(shadowBounds, CornerRadius))
-            using (SolidBrush shadow = new SolidBrush(Color.FromArgb(46, 1, 5, 16)))
-            using (System.Drawing.Drawing2D.GraphicsPath path = CreateSurfacePath(bounds, CornerRadius))
-            using (LinearGradientBrush fill = new LinearGradientBrush(bounds, FillTopColor ?? LiquidGlassTheme.GlassTop, FillBottomColor ?? LiquidGlassTheme.GlassBottom, 90F))
-            using (LinearGradientBrush sheen = new LinearGradientBrush(new Rectangle(bounds.Left, bounds.Top, bounds.Width, Math.Max(2, bounds.Height / 2)), Color.FromArgb(28, 210, 230, 255), Color.FromArgb(0, 210, 230, 255), 90F))
-            using (Pen pen = new Pen(BorderColor, 1F))
-            using (Pen highlight = new Pen(HighlightColor ?? LiquidGlassTheme.Highlight, 1F))
-            {
-                graphics.FillPath(shadow, shadowPath);
-                graphics.FillPath(fill, path);
-                System.Drawing.Drawing2D.GraphicsState state = graphics.Save();
-                graphics.SetClip(path);
-                graphics.FillRectangle(sheen, bounds.Left, bounds.Top, bounds.Width, Math.Max(2, bounds.Height / 2));
-                graphics.Restore(state);
-                graphics.DrawPath(pen, path);
-                graphics.DrawLine(highlight, bounds.Left + CornerRadius, bounds.Top + 1, bounds.Right - CornerRadius, bounds.Top + 1);
-            }
-        }
-
-        private static System.Drawing.Drawing2D.GraphicsPath CreateSurfacePath(Rectangle bounds, int radius)
-        {
-            System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath();
-            int diameter = Math.Min(Math.Max(2, radius * 2), Math.Min(bounds.Width, bounds.Height));
-            path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
-            path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
-            path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
-            path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-    }
-
-    internal static class DiagnosticEngine
-    {
-        public static string Analyze(IList<Sample> samples, AppLanguage language)
-        {
-            if (language == AppLanguage.Romanian) return Analyze(samples);
-            if (samples == null || samples.Count == 0) return Localization.Get(language, "NoSamples");
-            int wifiDrops = samples.Count(NetworkProbe.HasWifiIssue);
-            int weakSignal = samples.Count(delegate(Sample s) { return IsWifiRelevantSample(s) && s.WifiSignalPercent.HasValue && s.WifiSignalPercent.Value < 35; });
-            int dnsFailures = samples.Count(delegate(Sample s) { return s.DnsStatus == "AllFailed" || s.DnsStatus == "Failed" || s.DnsStatus == "Timeout"; });
-            int dnsDisagreements = samples.Count(delegate(Sample s) { return s.DnsSucceeded.HasValue && s.DnsAttempted.HasValue && s.DnsSucceeded.Value > 0 && s.DnsSucceeded.Value < s.DnsAttempted.Value; });
-            int gatewayFailures = samples.Count(delegate(Sample s) { return s.GatewayPingStatus != "Success" && s.GatewayPingStatus != "Unavailable" && s.GatewayPingStatus != "NoGateway"; });
-            int gatewayAttempts = samples.Count(delegate(Sample s) { return s.GatewayPingStatus != "Unavailable" && s.GatewayPingStatus != "NoGateway"; });
-            int outages = samples.Count(delegate(Sample s) { return ExternalSuccesses(s) == 0 && s.HttpsStatus == "AllFailed" && !s.CaptivePortalSuspected; });
-            int portalSuspicions = samples.Count(delegate(Sample s) { return s.CaptivePortalSuspected; });
-            int proxySamples = samples.Count(delegate(Sample s) { return s.HttpsUsedProxy; });
-            int gatewaySpikes = samples.Count(delegate(Sample s) { return HasEvent(s, "GatewayLatencySpike"); });
-            int internetSpikes = samples.Count(delegate(Sample s) { return HasEvent(s, "InternetLatencySpike"); });
-            int httpsSuccess = samples.Sum(delegate(Sample s) { return s.HttpsSucceeded.HasValue ? s.HttpsSucceeded.Value : 0; });
-            int httpsAttempts = samples.Sum(delegate(Sample s) { return s.HttpsAttempted.HasValue ? s.HttpsAttempted.Value : 0; });
-            double? signal = Average(samples.Where(delegate(Sample s) { return s.WifiSignalPercent.HasValue; }).Select(delegate(Sample s) { return (double)s.WifiSignalPercent.Value; }));
-            double? gateway = Average(samples.Where(delegate(Sample s) { return s.GatewayLatencyMs.HasValue; }).Select(delegate(Sample s) { return s.GatewayLatencyMs.Value; }));
-            double? internet = Average(samples.Where(delegate(Sample s) { return s.InternetLatencyMs.HasValue; }).Select(delegate(Sample s) { return s.InternetLatencyMs.Value; }));
-            double? download = Average(samples.Where(delegate(Sample s) { return s.DownloadMbps.HasValue; }).Select(delegate(Sample s) { return s.DownloadMbps.Value; }));
-            double? upload = Average(samples.Where(delegate(Sample s) { return s.UploadMbps.HasValue; }).Select(delegate(Sample s) { return s.UploadMbps.Value; }));
-            StringBuilder b = new StringBuilder();
-            b.AppendLine("NETWORK SESSION DIAGNOSIS - measured locally; transparent rules");
-            b.AppendLine("Likely affected segment: " + AssessLikelySegment(samples, AppLanguage.English));
-            b.AppendLine(String.Format(CultureInfo.InvariantCulture, "Period: {0} to {1}", samples[0].Timestamp.ToString("yyyy-MM-dd HH:mm:ss zzz"), samples[samples.Count - 1].Timestamp.ToString("yyyy-MM-dd HH:mm:ss zzz")));
-            b.AppendLine(String.Format(CultureInfo.InvariantCulture, "Samples: {0}; nominal interval: 5 seconds", samples.Count));
-            b.AppendLine("Measured average sample gap: " + Format(AverageIntervalSeconds(samples), " seconds"));
-            b.AppendLine(String.Format(CultureInfo.InvariantCulture, "Measured averages: active Wi-Fi signal {0}; gateway ICMP {1}; IPv4 ICMP {2}.", Format(signal, "%"), Format(gateway, " ms"), Format(internet, " ms")));
-            b.AppendLine(FormatWifiTelemetry(samples, AppLanguage.English));
-            b.AppendLine(FormatWindowsEventSummary(samples, AppLanguage.English));
-            b.AppendLine("Active Windows route interface: " + FormatInterfaceStats(samples, AppLanguage.English) + ". Tunnel identifies an OS tunnel-type interface; VPN products may also appear as another type. Interface indices are used only in memory.");
-            b.AppendLine("Internet targets: " + FormatInternetTargetStats(samples, AppLanguage.English) + ". These independent public IP probes are logged by service name; target IPs are not stored.");
-            b.AppendLine("Passive traffic on the active gateway interface: average download " + Format(download, " Mbps") + "; upload " + Format(upload, " Mbps") + ". This is current device traffic, not the connection's maximum speed.");
-            b.AppendLine("Successful ICMP latency statistics: gateway " + FormatLatencyStatistics(samples.Select(delegate(Sample s) { return s.GatewayLatencyMs; }), AppLanguage.English) + "; IPv4 " + FormatLatencyStatistics(samples.Select(delegate(Sample s) { return s.InternetLatencyMs; }), AppLanguage.English) + "; IPv6 " + FormatLatencyStatistics(samples.Select(delegate(Sample s) { return s.Ipv6LatencyMs; }), AppLanguage.English) + ". Jitter is mean absolute change between consecutive successful samples.");
-            b.AppendLine(FormatLoadComparison(samples, AppLanguage.English));
-            b.AppendLine(); b.AppendLine("FINDINGS AND INTERPRETATION");
-            int findings = 0;
-            if (wifiDrops > 0) { b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- Wi-Fi disconnected in {0} sample(s). Windows reported the wireless interface as disconnected. This confirms a disconnect during the capture, but not its physical cause.", wifiDrops)); findings++; }
-            if (weakSignal >= 3) { b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- Weak Wi-Fi signal: {0} samples were below 35%. Low signal can contribute to local packet loss; it does not measure radio interference.", weakSignal)); findings++; }
-            if (gatewaySpikes > 0) { b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- Relative gateway latency spike: {0} sample(s) rose at least 50 ms or 50% above the recent baseline. A high but stable RTT is not called a spike.", gatewaySpikes)); findings++; }
-            if (internetSpikes > 0) { b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- Relative IPv4 latency spike: {0} sample(s) rose at least 50 ms or 50% above the recent baseline. This does not identify the responsible network or server.", internetSpikes)); findings++; }
-            if (gatewayAttempts >= 4 && 100.0 * gatewayFailures / gatewayAttempts >= 20.0) { b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- Gateway ICMP non-response: {0:0.0}% ({1}/{2} probes). This is not proof of packet loss: some routers filter or deprioritize ping replies.", 100.0 * gatewayFailures / gatewayAttempts, gatewayFailures, gatewayAttempts)); findings++; }
-            if (dnsFailures > 0) { b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- All three test names failed to resolve in {0} DNS check(s). If IP connectivity worked at the same time, DNS becomes a stronger suspect. Windows' resolver is used, once per minute.", dnsFailures)); findings++; }
-            if (dnsDisagreements > 0) { b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- DNS results differed across Microsoft, Google, and Cloudflare domains in {0} check(s). This may be a domain-specific issue; it does not confirm a general DNS failure.", dnsDisagreements)); findings++; }
-            if (outages > 0) { b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- Internet interruption suspected in {0} sample(s): all IPv4/IPv6 ICMP targets and all three HTTPS endpoint checks failed together. This is evidence of broad reachability trouble, not proof of an ISP fault; firewall, proxy, captive portal, or filtering may also affect probes.", outages)); findings++; }
-            int icmpOnly = samples.Count(delegate(Sample s) { return ExternalSuccesses(s) == 0 && s.HttpsStatus == "Success"; });
-            if (icmpOnly > 0) { b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- No IPv4/IPv6 ICMP target replied in {0} sample(s), while HTTPS did. Internet access was still available; ICMP may be filtered, or the working HTTPS path may use IPv6 or a proxy.", icmpOnly)); findings++; }
-            int partialHttps = samples.Count(delegate(Sample s) { return s.HttpsSucceeded.HasValue && s.HttpsAttempted.HasValue && s.HttpsSucceeded.Value > 0 && s.HttpsSucceeded.Value < s.HttpsAttempted.Value; });
-            if (partialHttps > 0) { b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- HTTPS endpoint difference: {0} sample(s) had a mix of successful and unsuccessful endpoints. The responding endpoints confirm some HTTPS access; one failed endpoint does not mean the whole connection is degraded.", partialHttps)); findings++; }
-            if (portalSuspicions > 0) { b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- Captive portal or HTTPS interception suspected in {0} sample(s). Multiple endpoints returned redirects or unexpected HTML; a proxy/security gateway can cause the same result, so this is not confirmation.", portalSuspicions)); findings++; }
-            if (proxySamples > 0) b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- HTTPS checks used the Windows-configured proxy in {0} sample(s); this may differ from direct game traffic.", proxySamples));
-            if (portalSuspicions > 0) { b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- Captive portal or HTTPS interception suspected in {0} sample(s). Multiple endpoints returned redirects or unexpected HTML; a portal is not confirmed because a proxy/security gateway can do the same.", portalSuspicions)); findings++; }
-            if (proxySamples > 0) b.AppendLine(String.Format(CultureInfo.InvariantCulture, "- HTTPS checks used the Windows-configured proxy in {0} sample(s); this may differ from direct game traffic.", proxySamples));
-            if (findings == 0) b.AppendLine("- No interruption or threshold-level anomaly was detected in the captured period. This cannot rule out problems outside the session.");
-            b.AppendLine(); b.AppendLine("WHAT TO DO NEXT");
-            if (gatewayFailures > 0 || weakSignal > 0 || wifiDrops > 0) b.AppendLine("- If the issue repeats, test near the router and compare another device on the same Wi-Fi. If both are affected, restart the router once and check its status lights.");
-            if (outages > 0 && gatewayFailures == 0) b.AppendLine("- If the gateway stays reachable while all external checks fail, compare a second device and check the router/modem WAN status. Contact the ISP with the time window if multiple devices are affected.");
-            if (dnsFailures > 0) b.AppendLine("- If websites fail by name while other Internet checks work, retry DNS and compare another device before changing DNS settings.");
-            if (findings == 0) b.AppendLine("- If the problem returns, run the monitor during the issue and keep the generated CSV for comparison.");
-            b.AppendLine();
-            b.AppendLine(String.Format(CultureInfo.InvariantCulture, "Independent HTTPS checks: {0}/{1} successful. Microsoft, Google, and Cloudflare are checked at least once per minute and sooner when fewer than two IP targets reply.", httpsSuccess, httpsAttempts));
-            b.AppendLine("HTTPS by endpoint: " + FormatEndpointStats(samples, true, AppLanguage.English));
-            b.AppendLine("DNS by domain: " + FormatEndpointStats(samples, false, AppLanguage.English));
-            b.AppendLine("Limits: ICMP may be filtered; Windows may not expose Wi-Fi signal; a firewall or proxy may block multiple endpoints. The evidence narrows the likely area but cannot by itself prove hardware failure or ISP responsibility.");
-            return b.ToString();
-        }
-
-        public static string Analyze(IList<Sample> samples)
-        {
-            if (samples == null || samples.Count == 0)
-                return "Nu exista masuratori suficiente pentru diagnostic.";
-
-            List<string> findings = new List<string>();
-            int wifiDrops = samples.Count(NetworkProbe.HasWifiIssue);
-            int weakSignal = samples.Count(delegate(Sample s) { return IsWifiRelevantSample(s) && s.WifiSignalPercent.HasValue && s.WifiSignalPercent.Value < 35; });
-            int dnsFailures = samples.Count(delegate(Sample s) { return s.DnsStatus == "AllFailed" || s.DnsStatus == "Failed" || s.DnsStatus == "Timeout"; });
-            int dnsDisagreements = samples.Count(delegate(Sample s) { return s.DnsSucceeded.HasValue && s.DnsAttempted.HasValue && s.DnsSucceeded.Value > 0 && s.DnsSucceeded.Value < s.DnsAttempted.Value; });
-            int gatewayFailures = samples.Count(delegate(Sample s)
-            {
-                return s.GatewayPingStatus != "Success" && s.GatewayPingStatus != "Unavailable" && s.GatewayPingStatus != "NoGateway";
-            });
-            int gatewayAttempts = samples.Count(delegate(Sample s)
-            {
-                return s.GatewayPingStatus != "Unavailable" && s.GatewayPingStatus != "NoGateway";
-            });
-            int internetOutages = samples.Count(delegate(Sample s)
-            {
-                return ExternalSuccesses(s) == 0 && s.HttpsStatus == "AllFailed" && !s.CaptivePortalSuspected;
-            });
-            int portalSuspicions = samples.Count(delegate(Sample s) { return s.CaptivePortalSuspected; });
-            int proxySamples = samples.Count(delegate(Sample s) { return s.HttpsUsedProxy; });
-            int httpsOnly = samples.Count(delegate(Sample s)
-            {
-                return ExternalSuccesses(s) == 0 && s.HttpsStatus == "Success";
-            });
-            int gatewaySpikes = samples.Count(delegate(Sample s) { return HasEvent(s, "GatewayLatencySpike"); });
-            int internetSpikes = samples.Count(delegate(Sample s) { return HasEvent(s, "InternetLatencySpike"); });
-            int httpsDisagreements = samples.Count(delegate(Sample s) { return s.HttpsSucceeded.HasValue && s.HttpsAttempted.HasValue && s.HttpsSucceeded.Value > 0 && s.HttpsSucceeded.Value < s.HttpsAttempted.Value; });
-            int httpsSuccesses = samples.Sum(delegate(Sample s) { return s.HttpsSucceeded.HasValue ? s.HttpsSucceeded.Value : 0; });
-            int httpsAttempts = samples.Sum(delegate(Sample s) { return s.HttpsAttempted.HasValue ? s.HttpsAttempted.Value : 0; });
-            double gatewayLoss = gatewayAttempts == 0 ? 0 : 100.0 * gatewayFailures / gatewayAttempts;
-
-            if (wifiDrops > 0)
-                findings.Add(String.Format(CultureInfo.InvariantCulture,
-                    "Wi-Fi: au fost observate {0} esantion(e) cu adaptorul deconectat. Dovada: starea interfetei Wi-Fi raportata de Windows. Incredere: ridicata pentru deconectare; cauza fizica nu poate fi stabilita doar din jurnal.", wifiDrops));
-
-            if (weakSignal >= 3)
-                findings.Add(String.Format(CultureInfo.InvariantCulture,
-                    "Semnal Wi-Fi: {0} esantioane au fost sub 35%. Dovada: procentul raportat de Windows prin netsh. Incredere: medie; semnalul nu masoara interferentele radio.", weakSignal));
-
-            if (gatewayAttempts >= 4 && gatewayLoss >= 20.0)
-                findings.Add(String.Format(CultureInfo.InvariantCulture,
-                    "Router: {0:0.0}% dintre probele ICMP nu au primit rÄƒspuns ({1}/{2}). Nu este dovadÄƒ directÄƒ de pierdere a traficului; unele routere filtreazÄƒ ping-ul.", gatewayLoss, gatewayFailures, gatewayAttempts));
-
-            if (gatewaySpikes > 0)
-                findings.Add(String.Format(CultureInfo.InvariantCulture,
-                    "CreÈ™tere bruscÄƒ a latenÈ›ei locale: {0} mÄƒsurÄƒtori cÄƒtre router au depÄƒÈ™it mediana recentÄƒ cu cel puÈ›in 50 ms sau 50%. ÃŽncredere medie; conteazÄƒ corelarea cu semnalul È™i evenimentele externe.", gatewaySpikes));
-
-            if (internetSpikes > 0 && gatewaySpikes == 0)
-                findings.Add(String.Format(CultureInfo.InvariantCulture,
-                    "CreÈ™tere bruscÄƒ a latenÈ›ei IPv4: {0} mÄƒsurÄƒtori au depÄƒÈ™it mediana recentÄƒ cu cel puÈ›in 50 ms sau 50%, fÄƒrÄƒ o creÈ™tere simultanÄƒ cÄƒtre router. Indiciul nu identificÄƒ singur furnizorul. ÃŽncredere medie.", internetSpikes));
-
-            if (dnsDisagreements > 0)
-                findings.Add(String.Format(CultureInfo.InvariantCulture, "DNS: raspunsuri diferite intre domeniile Microsoft, Google si Cloudflare in {0} verificare(i). O singura zona DNS poate avea o problema punctuala; nu confirma o defectiune generala DNS.", dnsDisagreements));
-
-            if (dnsFailures > 0)
-                findings.Add(String.Format(CultureInfo.InvariantCulture,
-                    "DNS: toate cele trei nume de test nu s-au rezolvat in {0} verificare(i). Daca ping-ul catre IP functiona in acelasi interval, problema DNS devine mai probabila. Incredere: medie; verificarea foloseste resolverul Windows si are loc o data pe minut.", dnsFailures));
-
-            if (httpsOnly > 0)
-                findings.Add(String.Format(CultureInfo.InvariantCulture,
-                    "ICMP: ping-ul catre Internet a esuat in {0} esantion(e), dar HTTPS a reusit. Aceasta nu confirma o cadere de Internet; poate fi filtrare ICMP sau diferenta de traseu.", httpsOnly));
-
-            if (httpsDisagreements > 0)
-                findings.Add(String.Format(CultureInfo.InvariantCulture,
-                    "Verificari HTTPS: {0} esantion(e) au avut raspunsuri diferite intre endpointurile Microsoft, Google si Cloudflare ({1}/{2} verificari HTTPS reusite in total). Un endpoint singur poate fi filtrat sau indisponibil; raspunsul partial arata ca nu exista dovada unei caderi totale.", httpsDisagreements, httpsSuccesses, httpsAttempts));
-
-            if (portalSuspicions > 0)
-                findings.Add(String.Format(CultureInfo.InvariantCulture, "Portal captiv sau interceptare HTTPS suspectata in {0} esantion(e): cel putin doua endpointuri au raspuns cu redirectionari sau HTML neasteptat. Nu este confirmare; proxy-ul sau gateway-ul de securitate poate produce acelasi rezultat.", portalSuspicions));
-
-            if (proxySamples > 0)
-                findings.Add(String.Format(CultureInfo.InvariantCulture, "Probe HTTPS prin proxy-ul configurat in Windows: {0} esantion(e). Aceste rezultate descriu calea prin proxy si pot diferi de traficul direct al jocului.", proxySamples));
-
-            if (internetOutages > 0)
-            {
-                bool gatewayMostlyOkay = gatewayAttempts > 0 && gatewayLoss < 20.0;
-                string likelyArea = gatewayMostlyOkay
-                    ? "Routerul a rÄƒspuns Ã®n general; Ã®ntreruperea pare dincolo de router sau serviciul de test."
-                    : "VerificÄƒ separat legÄƒtura Wi-Fi/router; probele singure nu separÄƒ sigur routerul de furnizor.";
-                findings.Add(String.Format(CultureInfo.InvariantCulture,
-                    "Acces Internet suspectat intrerupt: toate tintele ICMP IPv4/IPv6 si cele trei endpointuri HTTPS au esuat impreuna in {0} esantion(e). {1} Incredere medie; firewall-ul, proxy-ul, portalul captiv sau filtrarea pot afecta probele. Verifica daca alte dispozitive au aceeasi problema.", internetOutages, likelyArea));
-            }
-
-            if (findings.Count == 0)
-                findings.Add("Nu s-au detectat intreruperi sau anomalii peste praguri in perioada masurata. Asta nu exclude probleme care au aparut inainte sau dupa capturare.");
-
-            double? averageSignal = Average(samples.Where(delegate(Sample s) { return s.WifiSignalPercent.HasValue; })
-                .Select(delegate(Sample s) { return (double)s.WifiSignalPercent.Value; }));
-            double? averageGateway = Average(samples.Where(delegate(Sample s) { return s.GatewayLatencyMs.HasValue; })
-                .Select(delegate(Sample s) { return s.GatewayLatencyMs.Value; }));
-            double? averageInternet = Average(samples.Where(delegate(Sample s) { return s.InternetLatencyMs.HasValue; })
-                .Select(delegate(Sample s) { return s.InternetLatencyMs.Value; }));
-            double? averageDownload = Average(samples.Where(delegate(Sample s) { return s.DownloadMbps.HasValue; })
-                .Select(delegate(Sample s) { return s.DownloadMbps.Value; }));
-            double? averageUpload = Average(samples.Where(delegate(Sample s) { return s.UploadMbps.HasValue; })
-                .Select(delegate(Sample s) { return s.UploadMbps.Value; }));
-
-            StringBuilder report = new StringBuilder();
-            report.AppendLine("DIAGNOSTIC LOCAL - bazat pe reguli transparente; sumarul poate primi explicatie AI separat");
-            report.AppendLine("Segment probabil afectat: " + AssessLikelySegment(samples, AppLanguage.Romanian));
-            report.AppendLine(String.Format(CultureInfo.InvariantCulture, "Interval: {0} - {1}",
-                samples[0].Timestamp.ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture),
-                samples[samples.Count - 1].Timestamp.ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture)));
-            report.AppendLine(String.Format(CultureInfo.InvariantCulture, "Esantioane: {0}; frecventa nominala: 5 secunde", samples.Count));
-            report.AppendLine("Interval mediu masurat intre esantioane: " + FormatLocalized(AverageIntervalSeconds(samples), " secunde", AppLanguage.Romanian));
-            report.AppendLine("Medii observate: semnal Wi-Fi {0}; router {1}; Internet {2}.".Replace("{0}", FormatLocalized(averageSignal, "%", AppLanguage.Romanian)).Replace("{1}", FormatLocalized(averageGateway, " ms", AppLanguage.Romanian)).Replace("{2}", FormatLocalized(averageInternet, " ms", AppLanguage.Romanian)));
-            report.AppendLine(FormatWifiTelemetry(samples, AppLanguage.Romanian));
-            report.AppendLine(FormatWindowsEventSummary(samples, AppLanguage.Romanian));
-            report.AppendLine("Interfata Windows folosita pentru ruta: " + FormatInterfaceStats(samples, AppLanguage.Romanian) + ". Indexul interfetei este folosit doar temporar.");
-            report.AppendLine("Tinte IP independente: " + FormatInternetTargetStats(samples, AppLanguage.Romanian) + ". Adresele IP ale tintelor nu sunt scrise in jurnal.");
-            report.AppendLine("Trafic pasiv pe interfata activa: descarcare medie " + FormatLocalized(averageDownload, " Mbps", AppLanguage.Romanian) + "; incarcare " + FormatLocalized(averageUpload, " Mbps", AppLanguage.Romanian) + ". Este traficul curent al calculatorului, nu viteza maxima a abonamentului.");
-            report.AppendLine("Statistici latenÈ›Äƒ ICMP cu rÄƒspuns: router " + FormatLatencyStatistics(samples.Select(delegate(Sample s) { return s.GatewayLatencyMs; }), AppLanguage.Romanian) + "; Internet " + FormatLatencyStatistics(samples.Select(delegate(Sample s) { return s.InternetLatencyMs; }), AppLanguage.Romanian) + ". VariaÈ›ia este media variaÈ›iilor absolute Ã®ntre mÄƒsurÄƒtorile consecutive reuÈ™ite.");
-            report.AppendLine(FormatLoadComparison(samples, AppLanguage.Romanian));
-            report.AppendLine();
-            report.AppendLine("CONSTATARE SI INTERPRETARE");
-            for (int i = 0; i < findings.Count; i++)
-                report.AppendLine("- " + findings[i]);
-            report.AppendLine();
-            report.AppendLine(String.Format(CultureInfo.InvariantCulture, "Verificari HTTPS independente: {0}/{1} reusite. Destinatii: Microsoft, Google si Cloudflare; acestea se testeaza cand raspund mai putin de doua tinte IP.", httpsSuccesses, httpsAttempts));
-            report.AppendLine("Rezultate HTTPS pe destinaÈ›ie: " + FormatEndpointStats(samples, true, AppLanguage.Romanian));
-            report.AppendLine("Rezultate DNS pe domeniu: " + FormatEndpointStats(samples, false, AppLanguage.Romanian));
-            report.AppendLine("Limite: ping-ul poate fi filtrat; semnalul poate lipsi daca Windows nu-l expune; firewall-urile/proxy-urile pot bloca mai multe endpointuri. Comparatia reduce ambiguitatea, dar nu dovedeste singura defecte hardware sau vina furnizorului.");
-            return report.ToString();
-        }
-
-        internal static string AssessLikelySegment(IList<Sample> samples, AppLanguage language)
-        {
-            bool ro = language == AppLanguage.Romanian;
-            if (samples == null || samples.Count == 0) return ro ? "Date insuficiente pentru localizare." : "Insufficient data to localize the issue.";
-            int wifiDrops = samples.Count(NetworkProbe.HasWifiIssue);
-            int routeChanges = samples.Count(delegate(Sample sample) { return sample.ActiveInterfaceChanged; });
-            int weakSignal = samples.Count(delegate(Sample sample) { return sample.WifiSignalPercent.HasValue && sample.WifiSignalPercent.Value < 35; });
-            int gatewayLossWithExternalFailure = samples.Count(delegate(Sample sample)
-            {
-                return IsGatewayFailure(sample) && ExternalSuccesses(sample) == 0 && sample.HttpsStatus != "Success";
-            });
-            int externalOutage = samples.Count(delegate(Sample sample) { return ExternalSuccesses(sample) == 0 && sample.HttpsStatus == "AllFailed" && !sample.CaptivePortalSuspected; });
-            int portalSuspicions = samples.Count(delegate(Sample sample) { return sample.CaptivePortalSuspected; });
-            int ipv6OnlySamples = samples.Count(delegate(Sample sample) { return ExternalSuccesses(sample) > 0 &&
-                sample.InternetTargetResults != null && sample.InternetTargetResults.All(delegate(InternetTargetObservation result) { return result == null || result.Status != "Success"; }) &&
-                sample.Ipv6TargetResults != null && sample.Ipv6TargetResults.Any(delegate(InternetTargetObservation result) { return result != null && result.Status == "Success"; }); });
-            int dnsFailureWithInternet = samples.Count(delegate(Sample sample)
-            {
-                return (sample.DnsStatus == "AllFailed" || sample.DnsStatus == "Failed" || sample.DnsStatus == "Timeout") &&
-                    (ExternalSuccesses(sample) > 0 || sample.HttpsStatus == "Success");
-            });
-            int destinationDisagreement = samples.Count(delegate(Sample sample)
-            {
-                bool ipv4Disagrees = sample.InternetTargetResults != null &&
-                    sample.InternetTargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status != "Unavailable"; }) > 1 &&
-                    sample.InternetTargetResults.Any(delegate(InternetTargetObservation result) { return result != null && result.Status == "Success"; }) &&
-                    sample.InternetTargetResults.Any(delegate(InternetTargetObservation result) { return result != null && result.Status != "Success" && result.Status != "Unavailable"; });
-                bool ipv6Disagrees = sample.Ipv6TargetResults != null &&
-                    sample.Ipv6TargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status != "Unavailable"; }) > 1 &&
-                    sample.Ipv6TargetResults.Any(delegate(InternetTargetObservation result) { return result != null && result.Status == "Success"; }) &&
-                    sample.Ipv6TargetResults.Any(delegate(InternetTargetObservation result) { return result != null && result.Status != "Success" && result.Status != "Unavailable"; });
-                return ipv4Disagrees || ipv6Disagrees;
-            });
-            int gatewayAttempts = samples.Count(IsGatewayAttempt);
-            int gatewayFailures = samples.Count(IsGatewayFailure);
-            int upstreamLatencyOnly = samples.Count(delegate(Sample sample)
-            {
-                return HasEvent(sample, "InternetLatencySpike") && !HasEvent(sample, "GatewayLatencySpike");
-            });
-
-            if (wifiDrops >= 2)
-                return ro ? String.Format(CultureInfo.InvariantCulture, "Wi-Fi: Windows a raportat deconectarea in {0} esantioane. Incredere ridicata doar pentru deconectarea observata; cauza ei nu este stabilita.", wifiDrops)
-                    : String.Format(CultureInfo.InvariantCulture, "Wi-Fi: Windows reported a disconnect in {0} samples. High confidence only that the disconnect was observed; its cause is not established.", wifiDrops);
-            if (routeChanges > 0)
-                return ro ? String.Format(CultureInfo.InvariantCulture, "Ruta Windows a trecut pe alta interfata in {0} esantion(e). Verifica daca schimbarea coincide cu problema; nu identifica singura cauza. Incredere scazuta spre medie.", routeChanges)
-                    : String.Format(CultureInfo.InvariantCulture, "Windows switched the active route interface in {0} sample(s). Check whether the switch coincides with the issue; it does not identify the cause by itself. Low-to-medium confidence.", routeChanges);
-            if (portalSuspicions > 0)
-                return ro ? String.Format(CultureInfo.InvariantCulture, "Portal captiv sau interceptare HTTPS suspectata in {0} esantioane: mai multe verificari au primit redirectionari sau HTML neasteptat. Poate fi si proxy/gateway de securitate; verifica daca apare o pagina de autentificare.", portalSuspicions)
-                    : String.Format(CultureInfo.InvariantCulture, "Captive portal or HTTPS interception suspected in {0} samples: multiple checks returned redirects or unexpected HTML. A proxy/security gateway can do the same; check for a sign-in page.", portalSuspicions);
-            if (ipv6OnlySamples >= 1)
-                return ro ? String.Format(CultureInfo.InvariantCulture, "Accesul de test a reusit prin IPv6, dar tintele ICMP IPv4 nu au raspuns in {0} esantioane. Acest lucru nu inseamna ca internetul este cazut; un serviciu strict IPv4 poate avea alta cale.", ipv6OnlySamples)
-                    : String.Format(CultureInfo.InvariantCulture, "Test access succeeded over IPv6 while the IPv4 ICMP targets did not reply in {0} samples. This does not mean the Internet is down; an IPv4-only service can follow a different path.", ipv6OnlySamples);
-            if (gatewayLossWithExternalFailure >= 2)
-                return ro ? String.Format(CultureInfo.InvariantCulture, "Legatura locala pana la gateway/router: gateway-ul si toate probele externe au esuat impreuna in {0} esantioane. Incredere medie; routerul poate filtra ICMP.", gatewayLossWithExternalFailure)
-                    : String.Format(CultureInfo.InvariantCulture, "Local link to gateway/router: gateway and all external checks failed together in {0} samples. Medium confidence; routers may filter ICMP.", gatewayLossWithExternalFailure);
-            if (dnsFailureWithInternet >= 1)
-                return ro ? String.Format(CultureInfo.InvariantCulture, "DNS: internetul a raspuns, dar rezolvarea numelor a esuat in {0} verificari. Incredere medie spre ridicata pentru o problema DNS in acele momente; verificarea foloseste resolverul configurat in Windows.", dnsFailureWithInternet)
-                    : String.Format(CultureInfo.InvariantCulture, "DNS: Internet checks succeeded while name resolution failed in {0} checks. Medium-to-high confidence of a DNS issue at those times; the test uses the resolver configured in Windows.", dnsFailureWithInternet);
-            if (externalOutage >= 2 && gatewayAttempts > 0 && gatewayFailures < gatewayAttempts / 2)
-                return ro ? String.Format(CultureInfo.InvariantCulture, "Dupa gateway: gateway-ul a raspuns, dar toate tintele IP si verificarile HTTPS au esuat impreuna in {0} esantioane. Incredere medie; filtrarea, proxy-ul sau o ruta externa pot produce acelasi rezultat.", externalOutage)
-                    : String.Format(CultureInfo.InvariantCulture, "Beyond the gateway: the gateway replied, but all IP targets and HTTPS checks failed together in {0} samples. Medium confidence; filtering, a proxy, or an external route can produce the same result.", externalOutage);
-            if (destinationDisagreement >= 2)
-                return ro ? String.Format(CultureInfo.InvariantCulture, "Unele destinatii externe: raspunsurile tintelor au diferit in {0} esantioane, in timp ce cel putin o tinta a raspuns. Incredere scazuta; filtrarea ICMP sau trasee diferite pot explica diferenta.", destinationDisagreement)
-                    : String.Format(CultureInfo.InvariantCulture, "Some external destinations: target responses differed in {0} samples while at least one target replied. Low confidence; ICMP filtering or different routes can explain the difference.", destinationDisagreement);
-            if (upstreamLatencyOnly >= 2)
-                return ro ? String.Format(CultureInfo.InvariantCulture, "Traseul dincolo de gateway: latenÈ›a catre mai multe tinte a crescut fara crestere similara catre gateway in {0} esantioane. Incredere medie; nu identifica furnizorul sau serverul responsabil.", upstreamLatencyOnly)
-                    : String.Format(CultureInfo.InvariantCulture, "Path beyond the gateway: latency to external targets rose without a similar gateway increase in {0} samples. Medium confidence; this does not identify the responsible ISP or server.", upstreamLatencyOnly);
-            if (weakSignal >= 3)
-                return ro ? String.Format(CultureInfo.InvariantCulture, "Legatura Wi-Fi merita verificata: semnal sub 35%% in {0} esantioane. Incredere scazuta spre medie; procentul nu masoara interferentele.", weakSignal)
-                    : String.Format(CultureInfo.InvariantCulture, "The Wi-Fi link merits checking: signal was below 35%% in {0} samples. Low-to-medium confidence; this percentage does not measure interference.", weakSignal);
-            if (samples.Count < 6)
-                return ro ? "Date insuficiente: sunt necesare mai multe esantioane pentru a localiza o problema intermitenta." : "Insufficient data: more samples are needed to localize an intermittent issue.";
-            return ro ? "Nu s-a localizat o degradare sustinuta in probele disponibile. Asta nu exclude o problema care a aparut in afara sesiunii." : "No sustained degradation was localized in the available checks. This does not rule out a problem outside the session.";
-        }
-
-        private static bool IsGatewayAttempt(Sample sample)
-        {
-            return sample.GatewayPingStatus != "Unavailable" && sample.GatewayPingStatus != "NoGateway" && sample.GatewayPingStatus != "NotChecked";
-        }
-
-        private static bool IsWifiRelevantSample(Sample sample)
-        {
-            return sample != null && (sample.WifiRelevant || String.Equals(sample.ActiveInterfaceType, "Wi-Fi", StringComparison.OrdinalIgnoreCase));
-        }
-
-        private static bool HasEvent(Sample sample, string code)
-        {
-            return sample != null && (sample.Events ?? "").Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries)
-                .Contains(code, StringComparer.Ordinal);
-        }
-
-        private static bool IsGatewayFailure(Sample sample)
-        {
-            return IsGatewayAttempt(sample) && sample.GatewayPingStatus != "Success";
-        }
-
-        private static int ExternalSuccesses(Sample sample)
-        {
-            return NetworkProbe.CountExternalSuccesses(sample);
-        }
-
-        private static int ExternalAttempts(Sample sample)
-        {
-            int ipv4 = sample.InternetTargetResults != null && sample.InternetTargetResults.Count > 0
-                ? sample.InternetTargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status != "Unavailable"; }) :
-                (sample.InternetPingStatus == "Unavailable" || sample.InternetPingStatus == "NotChecked" ? 0 : 1);
-            int ipv6 = sample.Ipv6TargetResults == null ? 0 :
-                sample.Ipv6TargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status != "Unavailable"; });
-            return ipv4 + ipv6;
-        }
-
-        private static string FormatLoadComparison(IList<Sample> samples, AppLanguage language)
-        {
-            LoadLatencyComparison comparison = LoadLatencyAnalysis.Compare(samples);
-            bool ro = language == AppLanguage.Romanian;
-            if (!comparison.QuietMedianMs.HasValue || !comparison.ActiveMedianMs.HasValue)
-                return ro ? "Comparatie sub activitate de retea: nu sunt suficiente esantioane in perioade linistite si active. Aplicatia nu genereaza trafic; pentru comparatie, las-o pornita in timp ce folosesti normal conexiunea."
-                    : "Latency during network activity: not enough samples from both quiet and active periods. The app generates no traffic; leave it running while using the connection normally to compare periods.";
-            double delta = comparison.ActiveMedianMs.Value - comparison.QuietMedianMs.Value;
-            string localComparison = comparison.GatewayQuietMedianMs.HasValue && comparison.GatewayActiveMedianMs.HasValue
-                ? String.Format(CultureInfo.InvariantCulture, (ro ? " Mediana routerului: {0:0.0} ms Ã®n perioade liniÈ™tite, {1:0.0} ms Ã®n perioade active." : " Gateway median: {0:0.0} ms quiet, {1:0.0} ms active."), comparison.GatewayQuietMedianMs.Value, comparison.GatewayActiveMedianMs.Value)
-                : "";
-            return ro
-                ? String.Format(CultureInfo.InvariantCulture, "Comparatie observata (nu test controlat): mediana latenÈ›ei ICMP IPv4 a fost {0:0.0} ms linistit ({1} probe) si {2:0.0} ms cand traficul acestui PC a depasit 1 Mbps ({3} probe), diferenta {4:+0.0;-0.0;0.0} ms.{5} Corelatia nu dovedeste bufferbloat si nu include traficul altor dispozitive.", comparison.QuietMedianMs.Value, comparison.QuietSamples, comparison.ActiveMedianMs.Value, comparison.ActiveSamples, delta, localComparison)
-                : String.Format(CultureInfo.InvariantCulture, "Observed comparison (not a controlled test): IPv4 ICMP median was {0:0.0} ms during quiet periods ({1} samples) and {2:0.0} ms while this PC exceeded 1 Mbps traffic ({3} samples), a {4:+0.0;-0.0;0.0} ms difference.{5} Correlation does not prove bufferbloat and excludes traffic from other devices.", comparison.QuietMedianMs.Value, comparison.QuietSamples, comparison.ActiveMedianMs.Value, comparison.ActiveSamples, delta, localComparison);
-        }
-
-        private static string FormatWifiTelemetry(IList<Sample> samples, AppLanguage language)
-        {
-            bool ro = language == AppLanguage.Romanian;
-            Sample latest = (samples ?? new List<Sample>()).LastOrDefault(delegate(Sample sample)
-            {
-                return sample.WifiChannel.HasValue || !String.IsNullOrWhiteSpace(sample.WifiRadioType) || sample.WifiReceiveRateMbps.HasValue || sample.WifiTransmitRateMbps.HasValue;
-            });
-            if (latest == null) return ro ? "Detalii radio Wi-Fi: Windows nu a expus canalul, tipul radio sau ratele linkului pentru aceastÄƒ sesiune." : "Wi-Fi radio details: Windows did not expose channel, radio type, or link rates for this session.";
-            string channel = latest.WifiChannel.HasValue ? latest.WifiChannel.Value.ToString(CultureInfo.InvariantCulture) : (ro ? "indisponibil" : "unavailable");
-            string band = String.IsNullOrWhiteSpace(latest.WifiBand) ? (ro ? "indisponibilÄƒ" : "unavailable") : latest.WifiBand;
-            string radio = String.IsNullOrWhiteSpace(latest.WifiRadioType) ? (ro ? "indisponibil" : "unavailable") : latest.WifiRadioType;
-            string details = ro
-                ? "Detalii radio Wi-Fi (ultima citire): canal " + channel + ", bandÄƒ " + band + ", radio " + radio + ", rate link recepÈ›ie/transmisie " + FormatLocalized(latest.WifiReceiveRateMbps, " Mbps", language) + "/" + FormatLocalized(latest.WifiTransmitRateMbps, " Mbps", language) + ". Ratele linkului nu reprezintÄƒ viteza Internetului."
-                : "Wi-Fi radio details (latest reading): channel " + channel + ", band " + band + ", radio " + radio + ", receive/transmit link rate " + Format(latest.WifiReceiveRateMbps, " Mbps") + "/" + Format(latest.WifiTransmitRateMbps, " Mbps") + ". Link rates are not Internet throughput.";
-            details += ro
-                ? Environment.NewLine + "SursÄƒ È™i precizie: semnal â€” " + EvidenceSource(latest.WifiSignalSource, latest.WifiSignalPrecision, language) + "; canal â€” " + EvidenceSource(latest.WifiChannelSource, latest.WifiChannelPrecision, language) + "; bandÄƒ â€” " + EvidenceSource(latest.WifiBandSource, latest.WifiBandPrecision, language) + "; radio â€” " + EvidenceSource(latest.WifiRadioSource, latest.WifiRadioPrecision, language) + "; rate â€” " + EvidenceSource(latest.WifiRateSource, latest.WifiRatePrecision, language) + "."
-                : Environment.NewLine + "Source and precision: signal â€” " + EvidenceSource(latest.WifiSignalSource, latest.WifiSignalPrecision, language) + "; channel â€” " + EvidenceSource(latest.WifiChannelSource, latest.WifiChannelPrecision, language) + "; band â€” " + EvidenceSource(latest.WifiBandSource, latest.WifiBandPrecision, language) + "; radio â€” " + EvidenceSource(latest.WifiRadioSource, latest.WifiRadioPrecision, language) + "; link rate â€” " + EvidenceSource(latest.WifiRateSource, latest.WifiRatePrecision, language) + ".";
-            return details;
-        }
-
-        private static string EvidenceSource(string source, string precision, AppLanguage language)
-        {
-            bool ro = language == AppLanguage.Romanian;
-            if (String.IsNullOrWhiteSpace(source)) return ro ? "date indisponibile din Windows" : "Windows did not expose this value";
-            return source + "; " + (precision ?? (ro ? "precizie nedeterminatÄƒ" : "precision not reported"));
-        }
-
-        private static string FormatWindowsEventSummary(IList<Sample> samples, AppLanguage language)
-        {
-            bool ro = language == AppLanguage.Romanian;
-            Dictionary<string, int> totals = new Dictionary<string, int>(StringComparer.Ordinal);
-            string[] tracked = new string[] { "WindowsWifiConnected", "WindowsWifiDisconnected", "WindowsWifiConnectFailed", "WindowsDnsTimeout", "WindowsDhcpIssue", "WindowsInterfaceDisconnected", "WindowsInterfaceConnected" };
-            foreach (Sample sample in samples ?? new List<Sample>())
-            foreach (string entry in (sample.Events ?? "").Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                int separator = entry.LastIndexOf(':');
-                string key = separator > 0 ? entry.Substring(0, separator) : entry;
-                int count = 1;
-                if (!tracked.Contains(key) || (separator > 0 && !Int32.TryParse(entry.Substring(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out count))) continue;
-                if (!totals.ContainsKey(key)) totals[key] = 0;
-                totals[key] += count;
-            }
-            string access = Localization.Get(language, WindowsNetworkEvents.AccessStatusKey(WindowsNetworkEvents.EnabledThisSession,
-                WindowsNetworkEvents.AccessDeniedThisSession, WindowsNetworkEvents.ReadableThisSession));
-            List<string> summary = totals.OrderBy(delegate(KeyValuePair<string, int> item) { return item.Key; })
-                .Select(delegate(KeyValuePair<string, int> item) { return Localization.Event(language, item.Key + ":" + item.Value.ToString(CultureInfo.InvariantCulture)); }).ToList();
-            List<WindowsEventObservation> timeline = (samples ?? new List<Sample>()).SelectMany(delegate(Sample sample) { return sample.WindowsEventMarkers ?? new List<WindowsEventObservation>(); })
-                .Where(delegate(WindowsEventObservation item) { return item != null; })
-                .OrderBy(delegate(WindowsEventObservation item) { return item.Timestamp; }).ToList();
-            string timelineText = timeline.Count == 0 ? (ro ? " Nu au fost gÄƒsite evenimente Windows relevante Ã®n interval." : " No relevant Windows event was found in the interval.")
-                : " " + (ro ? "Cronologie Windows: " : "Windows event timeline: ") + String.Join("; ", timeline.Select(delegate(WindowsEventObservation item)
-                {
-                    return item.Timestamp.ToLocalTime().ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + " " + Localization.Event(language, item.Category) + " (ID " + item.EventId.ToString(CultureInfo.InvariantCulture) + ", " + item.ChannelCategory + ")";
-                }).ToArray()) + ".";
-            return access + (summary.Count == 0 ? timelineText : " " + (ro ? "NumÄƒr observat pe categorii: " : "Observed category totals: ") + String.Join("; ", summary.ToArray()) + "." + timelineText);
-        }
-
-        private static double? Average(IEnumerable<double> values)
-        {
-            List<double> list = values.ToList();
-            if (list.Count == 0) return null;
-            return list.Average();
-        }
-
-        private static string FormatLatencyStatistics(IEnumerable<double?> values, AppLanguage language)
-        {
-            LatencyStatistics stats = LatencyStatistics.Calculate(values);
-            if (stats.Count == 0) return Localization.Get(language, "NoValue") + " (" + Localization.Get(language, "NoSuccessfulSamples") + ")";
-            return String.Format(CultureInfo.InvariantCulture, "{0} {1:0.0}, {2} {3:0.0}, {4} {5:0.0}, {6} {7:0.0} ms, {8} {9}",
-                Localization.Get(language, "Minimum"),
-                stats.Minimum.Value, Localization.Get(language, "Median"), stats.Median.Value,
-                Localization.Get(language, "P95"), stats.P95.Value, Localization.Get(language, "Maximum"), stats.Maximum.Value, Localization.Get(language, "Jitter"),
-                stats.Jitter.HasValue ? stats.Jitter.Value.ToString("0.0", CultureInfo.InvariantCulture) + " ms" : Localization.Get(language, "NoValue"));
-        }
-
-        private static string FormatInterfaceStats(IList<Sample> samples, AppLanguage language)
-        {
-            string[] types = new string[] { "Wi-Fi", "Ethernet", "Tunnel", "Other", "Unavailable" };
-            return String.Join(", ", types.Select(delegate(string type)
-            {
-                int count = samples.Count(delegate(Sample sample) { return String.Equals(sample.ActiveInterfaceType ?? "Unavailable", type, StringComparison.OrdinalIgnoreCase); });
-                string displayType = language == AppLanguage.Romanian
-                    ? type == "Tunnel" ? "Tunel" : type == "Other" ? "Alt tip" : type == "Unavailable" ? "Indisponibil" : type
-                    : type;
-                return displayType + " " + count.ToString(CultureInfo.InvariantCulture);
-            }).ToArray());
-        }
-
-        private static string FormatInternetTargetStats(IList<Sample> samples, AppLanguage language)
-        {
-            string[] names = new string[] { "Cloudflare", "Google", "Quad9", "Cloudflare IPv6", "Google IPv6", "Quad9 IPv6" };
-            List<string> formatted = new List<string>();
-            foreach (string name in names)
-            {
-                int attempted = 0;
-                int succeeded = 0;
-                List<double?> latency = new List<double?>();
-                foreach (Sample sample in samples)
-                {
-                    IList<InternetTargetObservation> targets = name.EndsWith("IPv6", StringComparison.Ordinal)
-                        ? sample.Ipv6TargetResults : sample.InternetTargetResults;
-                    if (targets == null) continue;
-                    foreach (InternetTargetObservation result in targets.Where(delegate(InternetTargetObservation item) { return item != null && item.Name == name; }))
-                    {
-                        if (result.Status == "Unavailable") continue;
-                        attempted++;
-                        if (result.Status == "Success")
-                        {
-                            succeeded++;
-                            latency.Add(result.LatencyMs);
-                        }
-                    }
-                }
-                LatencyStatistics stats = LatencyStatistics.Calculate(latency);
-                formatted.Add(name + " " + succeeded.ToString(CultureInfo.InvariantCulture) + "/" + attempted.ToString(CultureInfo.InvariantCulture) +
-                    (stats.Median.HasValue ? ", " + Localization.Get(language, "Median") + " " + stats.Median.Value.ToString("0.0", CultureInfo.InvariantCulture) + " ms" : ""));
-            }
-            return String.Join("; ", formatted.ToArray());
-        }
-
-        private static string FormatEndpointStats(IList<Sample> samples, bool https, AppLanguage language)
-        {
-            string[] hosts = https
-                ? new string[] { "www.msftconnecttest.com", "www.google.com", "cp.cloudflare.com" }
-                : new string[] { "www.microsoft.com", "www.google.com", "www.cloudflare.com" };
-            List<string> output = new List<string>();
-            foreach (string host in hosts)
-            {
-                int attempted = 0;
-                int successful = 0;
-                foreach (Sample sample in samples)
-                {
-                    string details = https ? sample.HttpsEndpointResults : sample.DnsEndpointResults;
-                    if (String.IsNullOrEmpty(details) || details == "NotNeeded" || details == "NotChecked") continue;
-                    foreach (string item in details.Split(';'))
-                    {
-                        int equals = item.IndexOf('=');
-                        if (equals < 0 || !String.Equals(item.Substring(0, equals), host, StringComparison.OrdinalIgnoreCase)) continue;
-                        attempted++;
-                        string result = item.Substring(equals + 1);
-                        if (result.StartsWith("Success", StringComparison.Ordinal)) successful++;
-                    }
-                }
-                output.Add(host + " " + successful.ToString(CultureInfo.InvariantCulture) + "/" + attempted.ToString(CultureInfo.InvariantCulture));
-            }
-            return String.Join(", ", output.ToArray()) + (language == AppLanguage.Romanian ? " (reuÈ™ite/Ã®ncercÄƒri)" : " (success/attempts)");
-        }
-
-        private static double? AverageIntervalSeconds(IList<Sample> samples)
-        {
-            if (samples == null || samples.Count < 2) return null;
-            double total = 0;
-            for (int i = 1; i < samples.Count; i++)
-                total += (samples[i].Timestamp - samples[i - 1].Timestamp).TotalSeconds;
-            return total / (samples.Count - 1);
-        }
-
-        private static string Format(double? value, string suffix)
-        {
-            return value.HasValue ? value.Value.ToString("0.0", CultureInfo.InvariantCulture) + suffix : "n/a";
-        }
-
-        private static string FormatLocalized(double? value, string suffix, AppLanguage language)
-        {
-            return value.HasValue ? value.Value.ToString("0.0", CultureInfo.InvariantCulture) + suffix : Localization.Get(language, "NoValue");
-        }
-    }
-
-    internal static class ReportExportFormatter
-    {
-        internal static string BuildPreview(string report, IList<Sample> samples, bool discloseWifiIdentifiers, AppLanguage language)
-        {
-            string value = report ?? String.Empty;
-            if (!discloseWifiIdentifiers) return value;
-            Sample latest = (samples ?? new List<Sample>()).LastOrDefault(delegate(Sample item)
-            {
-                return item != null && (!String.IsNullOrWhiteSpace(item.WifiSsid) || !String.IsNullOrWhiteSpace(item.WifiBssid));
-            });
-            if (latest == null) return value;
-            bool ro = language == AppLanguage.Romanian;
-            return value + Environment.NewLine + Environment.NewLine +
-                (ro ? "Identificatori Wi-Fi dezvÄƒluiÈ›i la cererea utilizatorului:" : "Wi-Fi identifiers disclosed at the user's request:") + Environment.NewLine +
-                "SSID: " + (latest.WifiSsid ?? String.Empty) + Environment.NewLine + "BSSID: " + (latest.WifiBssid ?? String.Empty);
-        }
-    }
-
-    internal static class CsvLogger
-    {
-        private const long MaxBytes = 10L * 1024L * 1024L;
-        private const int RetainedRotatedFiles = 10;
-        private const string CsvHeader = "TimestampLocal,WifiState,WifiSignalPercent,WifiChannel,WifiBand,WifiRadioType,WifiReceiveRateMbps,WifiTransmitRateMbps,WifiSignalSource,WifiSignalPrecision,WifiChannelSource,WifiChannelPrecision,WifiBandSource,WifiBandPrecision,WifiRadioSource,WifiRadioPrecision,WifiRateSource,WifiRatePrecision,ActiveInterfaceType,GatewayPingStatus,GatewayLatencyMs,GatewayIcmpNonResponsePctRolling60s,InternetPingStatus,InternetIpv4LatencyMs,InternetIpv4IcmpNonResponsePctRolling60s,InternetIpv4Targets,InternetIpv4TargetsSucceeded,InternetIpv4TargetsAttempted,InternetIpv6LatencyMs,InternetIpv6Targets,InternetIpv6TargetsSucceeded,InternetIpv6TargetsAttempted,HttpsStatus,HttpsLatencyMs,HttpsEndpoints,HttpsSucceeded,HttpsAttempted,HttpsUsedWindowsProxy,CaptivePortalSuspected,DnsStatus,DnsLatencyMs,DnsEndpoints,DnsSucceeded,DnsAttempted,Connectivity,Events,WindowsEventAccess,WindowsEventMarkers,NetworkDownloadMbps,NetworkUploadMbps";
-        private static readonly object Gate = new object();
-        public static readonly string LogDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NetworkMonitor", "Logs");
-        public static readonly string CsvPath = Path.Combine(LogDirectory, "connection-monitor-app.csv");
-
-        public static void Write(Sample sample)
-        {
-            lock (Gate)
-            {
-                Directory.CreateDirectory(LogDirectory);
-                RotateIfNeeded();
-                EnsureCsvSchema();
-                if (!File.Exists(CsvPath))
-                    File.WriteAllText(CsvPath, CsvHeader + "\r\n", Encoding.UTF8);
-                File.AppendAllText(CsvPath, FormatSampleRow(sample) + "\r\n", Encoding.UTF8);
-            }
-        }
-
-        internal static string FormatSampleRow(Sample sample)
-        {
-            string[] cells = new string[]
-                {
-                    sample.Timestamp.ToString("yyyy-MM-dd HH:mm:ss.fff zzz", CultureInfo.InvariantCulture),
-                    sample.WifiState,
-                    sample.WifiSignalPercent.HasValue ? sample.WifiSignalPercent.Value.ToString(CultureInfo.InvariantCulture) : "",
-                    sample.WifiChannel.HasValue ? sample.WifiChannel.Value.ToString(CultureInfo.InvariantCulture) : "",
-                    sample.WifiBand,
-                    sample.WifiRadioType,
-                    Number(sample.WifiReceiveRateMbps),
-                    Number(sample.WifiTransmitRateMbps),
-                    sample.WifiSignalSource,
-                    sample.WifiSignalPrecision,
-                    sample.WifiChannelSource,
-                    sample.WifiChannelPrecision,
-                    sample.WifiBandSource,
-                    sample.WifiBandPrecision,
-                    sample.WifiRadioSource,
-                    sample.WifiRadioPrecision,
-                    sample.WifiRateSource,
-                    sample.WifiRatePrecision,
-                    sample.ActiveInterfaceType,
-                    sample.GatewayPingStatus,
-                    Number(sample.GatewayLatencyMs),
-                    Number(sample.GatewayLossPct),
-                    sample.InternetPingStatus,
-                    Number(sample.InternetLatencyMs),
-                    Number(sample.InternetLossPct),
-                    NetworkProbe.FormatInternetTargets(sample.InternetTargetResults, sample.Ipv6TargetResults, AppLanguage.English),
-                    sample.InternetTargetSucceeded.HasValue ? sample.InternetTargetSucceeded.Value.ToString(CultureInfo.InvariantCulture) : "",
-                    sample.InternetTargetAttempted.HasValue ? sample.InternetTargetAttempted.Value.ToString(CultureInfo.InvariantCulture) : "",
-                    Number(sample.Ipv6LatencyMs),
-                    NetworkProbe.FormatInternetTargets(sample.Ipv6TargetResults, AppLanguage.English),
-                    sample.Ipv6TargetResults == null ? "" : sample.Ipv6TargetResults.Count(delegate(InternetTargetObservation result) { return result.Status == "Success"; }).ToString(CultureInfo.InvariantCulture),
-                    sample.Ipv6TargetResults == null ? "" : sample.Ipv6TargetResults.Count(delegate(InternetTargetObservation result) { return result.Status != "Unavailable"; }).ToString(CultureInfo.InvariantCulture),
-                    sample.HttpsStatus,
-                    Number(sample.HttpsLatencyMs),
-                    sample.HttpsEndpointResults,
-                    sample.HttpsSucceeded.HasValue ? sample.HttpsSucceeded.Value.ToString(CultureInfo.InvariantCulture) : "",
-                    sample.HttpsAttempted.HasValue ? sample.HttpsAttempted.Value.ToString(CultureInfo.InvariantCulture) : "",
-                    sample.HttpsUsedProxy ? "true" : "false",
-                    sample.CaptivePortalSuspected ? "true" : "false",
-                    sample.DnsStatus,
-                    Number(sample.DnsLatencyMs),
-                    sample.DnsEndpointResults,
-                    sample.DnsSucceeded.HasValue ? sample.DnsSucceeded.Value.ToString(CultureInfo.InvariantCulture) : "",
-                    sample.DnsAttempted.HasValue ? sample.DnsAttempted.Value.ToString(CultureInfo.InvariantCulture) : "",
-                    sample.Connectivity,
-                    sample.Events,
-                    sample.WindowsEventAccess,
-                    String.Join(";", (sample.WindowsEventMarkers ?? new List<WindowsEventObservation>()).Select(delegate(WindowsEventObservation item)
-                    {
-                        return item.Timestamp.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture) + "|" + item.Category + "|" + item.ChannelCategory + "|" + item.EventId.ToString(CultureInfo.InvariantCulture);
-                    }).ToArray()),
-                    Number(sample.DownloadMbps),
-                    Number(sample.UploadMbps)
-                };
-            return String.Join(",", cells.Select(CsvEscape).ToArray());
-        }
-
-        private static void RotateIfNeeded()
-        {
-            if (!File.Exists(CsvPath) || new FileInfo(CsvPath).Length < MaxBytes) return;
-            File.Move(CsvPath, GetRotatedPath());
-            RetainRotatedFiles();
-        }
-
-        internal static bool HeaderMatches(string line) { return String.Equals((line ?? "").TrimStart('\uFEFF'), CsvHeader, StringComparison.Ordinal); }
-        internal static int CsvColumnCount { get { return CsvHeader.Split(',').Length; } }
-
-        private static void EnsureCsvSchema()
-        {
-            if (!File.Exists(CsvPath)) return;
-            string header;
-            using (StreamReader reader = new StreamReader(CsvPath, Encoding.UTF8, true)) header = reader.ReadLine();
-            if (HeaderMatches(header)) return;
-            File.Move(CsvPath, GetRotatedPath());
-            RetainRotatedFiles();
-        }
-
-        private static string GetRotatedPath()
-        {
-            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture);
-            string rotated = Path.Combine(LogDirectory, "connection-monitor-app-" + stamp + ".csv");
-            int index = 1;
-            while (File.Exists(rotated)) rotated = Path.Combine(LogDirectory, "connection-monitor-app-" + stamp + "-" + (index++).ToString(CultureInfo.InvariantCulture) + ".csv");
-            return rotated;
-        }
-
-        private static void RetainRotatedFiles()
-        {
-            List<FileInfo> older = Directory.GetFiles(LogDirectory, "connection-monitor-app-*.csv")
-                .Select(delegate(string path) { return new FileInfo(path); })
-                .OrderByDescending(delegate(FileInfo file) { return file.LastWriteTimeUtc; })
-                .Skip(RetainedRotatedFiles).ToList();
-            foreach (FileInfo file in older)
-            {
-                try { file.Delete(); } catch { }
-            }
-        }
-
-        private static string Number(double? value)
-        {
-            return value.HasValue ? value.Value.ToString("0.0", CultureInfo.InvariantCulture) : "";
-        }
-
-        private static string CsvEscape(string value)
-        {
-            if (value == null) return "";
-            if (value.IndexOfAny(new char[] { ',', '"', '\r', '\n' }) < 0) return value;
-            return "\"" + value.Replace("\"", "\"\"") + "\"";
-        }
-    }
-
-    internal sealed class MainForm : Form
-    {
-        private readonly GlassButton startStopButton;
-        private readonly GlassButton openLogsButton;
-        private readonly GlassButton copyReportButton;
-        private readonly GlassButton routeTraceButton;
-        private readonly GlassButton loadLatencyButton;
-        private readonly GlassButton aiButton;
-        private readonly GlassButton disconnectAiButton;
-        private readonly GlassButton aiSettingsButton;
-        private readonly GlassButton appSettingsButton;
-        private readonly Label statusLabel;
-        private readonly Label wifiLabel;
-        private readonly Label signalLabel;
-        private readonly Label gatewayLabel;
-        private readonly Label internetLabel;
-        private readonly Label internetDetailTitle;
-        private readonly Label internetDetailLabel;
-        private readonly Label dnsLabel;
-        private readonly Label downloadLabel;
-        private readonly Label uploadLabel;
-        private readonly DataGridView grid;
-        private readonly LatencyChartPanel latencyChart;
-        private readonly ConnectionRoutePanel routePanel;
-        private readonly TextBox diagnosisBox;
-        private readonly GlassComboBox languageSelector;
-        private readonly Label headingLabel;
-        private readonly Label headerSubtitle;
-        private readonly Label heroEyebrow;
-        private readonly Label metricHeading;
-        private readonly Label metricNote;
-        private readonly Label activityTitle;
-        private readonly Label footerLabel;
-        private readonly Label aiStatusLabel;
-        private readonly SoftSurfacePanel diagnosisGroup;
-        private readonly Label diagnosisHeading;
-        private readonly SoftSurfacePanel aiExplanationGroup;
-        private readonly Label aiExplanationHeading;
-        private readonly TextBox aiExplanationBox;
-        private readonly GlassButton aiExplanationCloseButton;
-        private readonly Label overviewSummary;
-        private readonly Label viewTitle;
-        private readonly GlassButton monitorViewButton;
-        private readonly GlassButton reportViewButton;
-        private readonly GlassButton speedTestViewButton;
-        private readonly GlassButton systemViewButton;
-        private readonly GlassButton memoryViewButton;
-        private readonly GlassButton cleanupViewButton;
-        private readonly Panel monitorPage;
-        private readonly AutoScrollWheelFilter scrollWheelFilter;
-        private readonly Panel reportPage;
-        private readonly SpeedTestPage speedTestPage;
-        private readonly SystemHealthPage systemPage;
-        private readonly MemoryManagementPage memoryPage;
-        private readonly TemporaryCleanupPage cleanupPage;
-        private readonly Panel viewHost;
-        private readonly Panel overviewHeader;
-        private readonly Panel monitorStack;
-        private readonly Panel settingsPage;
-        private readonly GlassButton settingsViewButton;
-        private readonly Label settingsHeading;
-        private readonly Label settingsSubtitle;
-        private readonly Label settingsActionsTitle;
-        private readonly Label settingsLanguageLabel;
-        private readonly Label overviewMonitoringText;
-        private readonly Panel overviewMonitoringPill;
-        private readonly StatusDotControl overviewMonitoringDot;
-        private readonly ConnectionStatusGlow connectionGlow;
-        private readonly TableLayoutPanel metricsLayout;
-        private readonly Label wifiTitle;
-        private readonly Label signalTitle;
-        private readonly Label gatewayTitle;
-        private readonly Label internetTitle;
-        private readonly Label dnsTitle;
-        private readonly Label downloadTitle;
-        private readonly Label uploadTitle;
-        private readonly Label reportIntro;
-        private readonly Label reportEyebrow;
-        private AppLanguage language = AppLanguage.English;
-        private readonly object samplesGate = new object();
-        private readonly List<Sample> samples = new List<Sample>();
-        private System.Threading.Timer timer;
-        private int sampling;
-        private long lastStartStopActionTicks;
-        private volatile bool monitoring;
-        private bool awaitingInitialSample;
-        private DateTimeOffset nextDnsCheck;
-        private bool updateCheckStarted;
-        private bool updateInstallStarted;
-        private System.Windows.Forms.Timer updateCheckTimer;
-        private UpdateManifest pendingUpdate;
-        private Version lastPromptedUpdateVersion;
-        private Version lastMonitoringNoticeVersion;
-        private bool reportPreparing;
-        private bool reportReady;
-        private bool aiSignInInProgress;
-        private bool aiDisconnectInProgress;
-        private bool aiAnalysisInProgress;
-        private bool routeTraceInProgress;
-        private bool loadLatencyInProgress;
-        private DateTime lastOpenLogsLaunchUtc = DateTime.MinValue;
-        private readonly List<LoadLatencySessionMarker> loadLatencyMarkers = new List<LoadLatencySessionMarker>();
-        private string reportAiExplanation;
-        private string reportAiProvider;
-        private string reportAiFailureDetails;
-        private bool reportAiDismissed;
-        private bool reportAiAttempted;
-        private bool reportAiFailed;
-        private AppLanguage reportAiLanguage = AppLanguage.English;
-
-        public MainForm()
-        {
-            EnsureDefaultStartupSetting();
-            try { this.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
-            catch { }
-            Text = Localization.Get(language, "AppTitle") + " Â· v" + AppVersion.Current;
-            StartPosition = FormStartPosition.CenterScreen;
-            Rectangle workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
-            MinimumSize = new Size(Math.Min(980, Math.Max(640, workArea.Width - 40)), Math.Min(700, Math.Max(540, workArea.Height - 40)));
-            ClientSize = new Size(Math.Min(1480, Math.Max(MinimumSize.Width, workArea.Width - 40)), Math.Min(940, Math.Max(MinimumSize.Height, workArea.Height - 40)));
-            Font = new Font("Segoe UI", 9F);
-            BackColor = LiquidGlassTheme.Window;
-
-            TableLayoutPanel appShell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = LiquidGlassTheme.Window, Margin = Padding.Empty, Padding = Padding.Empty };
-            appShell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 18F));
-            appShell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 82F));
-            appShell.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            Controls.Add(appShell);
-            Panel navigation = new Panel { Name = "AppNavigationSidebar", Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.NavigationInactive, Margin = Padding.Empty };
-            appShell.Controls.Add(navigation, 0, 0);
-            Panel workspace = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window };
-            appShell.Controls.Add(workspace, 1, 0);
-
-            NetworkBrandMark brandIcon = new NetworkBrandMark { Location = new Point(82, 24), Size = new Size(112, 90), BackColor = Color.Transparent };
-            navigation.Controls.Add(brandIcon);
-            Label brandName = new Label { Text = "Network & System\nMonitor", Location = new Point(18, 119), Size = new Size(Math.Max(130, navigation.ClientSize.Width - 36), 54), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI Semibold", 17F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
-            navigation.Controls.Add(brandName);
-            Panel brandRule = new Panel { Name = "AppSidebarDivider", Location = new Point(20, 192), Size = new Size(Math.Max(120, navigation.ClientSize.Width - 40), 1), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = LiquidGlassTheme.Stroke };
-            navigation.Controls.Add(brandRule);
-            Label versionLabel = new Label { Name = "AppVersion", Text = "v" + AppVersion.Current, AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Location = new Point(28, navigation.ClientSize.Height - 42), ForeColor = LiquidGlassTheme.MutedText, Font = new Font("Segoe UI", 9F) };
-            navigation.Controls.Add(versionLabel);
-            SidebarWaveControl sidebarWave = new SidebarWaveControl { Location = new Point(0, Math.Max(0, navigation.ClientSize.Height - 250)), Size = new Size(navigation.ClientSize.Width, 250), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
-            navigation.Controls.Add(sidebarWave);
-            sidebarWave.SendToBack();
-
-            overviewHeader = new LiquidBackdropPanel { Name = "OverviewHeader", Dock = DockStyle.Top, Height = 132, BackColor = LiquidGlassTheme.WindowRaised, Padding = new Padding(28, 12, 24, 0) };
-            workspace.Controls.Add(overviewHeader);
-
-            headingLabel = new Label { Text = Localization.Get(language, "Heading"), Font = new Font("Segoe UI Semibold", 25F, FontStyle.Bold), AutoSize = true, Location = new Point(30, 21), ForeColor = LiquidGlassTheme.Text };
-            overviewHeader.Controls.Add(headingLabel);
-            headerSubtitle = new Label { Text = Localization.Get(language, "HeaderSubtitle"), Font = new Font("Segoe UI", 11F), AutoSize = true, Location = new Point(32, 63), ForeColor = LiquidGlassTheme.SecondaryText };
-            overviewHeader.Controls.Add(headerSubtitle);
-
-            languageSelector = new GlassComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Size = new Size(180, 32) };
-            languageSelector.Items.Add(Localization.Get(language, "English"));
-            languageSelector.Items.Add(Localization.Get(language, "Romanian"));
-            languageSelector.Items.Add(Localization.Get(language, "French"));
-            languageSelector.Items.Add(Localization.Get(language, "Spanish"));
-            languageSelector.Items.Add(Localization.Get(language, "Italian"));
-            languageSelector.Items.Add(Localization.Get(language, "German"));
-            languageSelector.Items.Add(Localization.Get(language, "Portuguese"));
-            languageSelector.SelectedIndex = 0;
-            languageSelector.SelectedIndexChanged += LanguageChanged;
-
-            overviewMonitoringPill = new Panel { Size = new Size(174, 42), Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(0, 76), BackColor = Color.Transparent };
-            overviewHeader.Controls.Add(overviewMonitoringPill);
-            overviewMonitoringDot = new StatusDotControl { Location = new Point(18, 15), Size = new Size(14, 14), Color = LiquidGlassTheme.SecondaryText };
-            overviewMonitoringPill.Controls.Add(overviewMonitoringDot);
-            overviewMonitoringText = new Label { Location = new Point(42, 6), Size = new Size(122, 30), Font = new Font("Segoe UI Semibold", 10.5F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Good, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, BackColor = Color.Transparent };
-            overviewMonitoringPill.Controls.Add(overviewMonitoringText);
-            overviewMonitoringPill.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                Rectangle r = new Rectangle(1, 1, overviewMonitoringPill.Width - 3, overviewMonitoringPill.Height - 3);
-                Color statusColor = monitoring ? LiquidGlassTheme.Good : Color.FromArgb(120, 139, 158);
-                using (GraphicsPath path = BuildRoundedPath(r, 18))
-                using (SolidBrush fill = new SolidBrush(Color.FromArgb(30, statusColor)))
-                using (Pen edge = new Pen(Color.FromArgb(135, statusColor))) { e.Graphics.FillPath(fill, path); e.Graphics.DrawPath(edge, path); }
-            };
-            overviewHeader.Resize += delegate { overviewMonitoringPill.Location = new Point(Math.Max(20, overviewHeader.ClientSize.Width - overviewMonitoringPill.Width - 30), 76); };
-            overviewMonitoringPill.Location = new Point(Math.Max(20, overviewHeader.ClientSize.Width - overviewMonitoringPill.Width - 30), 76);
-
-            routeTraceButton = CreateToolbarButton(Localization.Get(language, "RouteTraceButton"), 132);
-            routeTraceButton.Click += RouteTraceClicked;
-            loadLatencyButton = CreateToolbarButton(Localization.Get(language, "LoadButton"), 156);
-            loadLatencyButton.Click += LoadLatencyClicked;
-            openLogsButton = CreateToolbarButton(Localization.Get(language, "OpenLogs"), 118);
-            openLogsButton.Click += OpenLogsClicked;
-            copyReportButton = CreateToolbarButton(Localization.Get(language, "CopyReport"), 132);
-            copyReportButton.Click += CopyReportClicked;
-            aiSettingsButton = CreateToolbarButton(Localization.Get(language, "AISettings"), 170);
-            aiSettingsButton.Click += AiSettingsClicked;
-            appSettingsButton = CreateToolbarButton(language == AppLanguage.Romanian ? "SetÄƒri aplicaÈ›ie" : "App settings", 170);
-            appSettingsButton.Click += AppSettingsClicked;
-            aiButton = CreateToolbarButton(Localization.Get(language, "ContinueChatGPT"), 184);
-            aiButton.Click += AiButtonClicked;
-            disconnectAiButton = CreateToolbarButton(Localization.Get(language, "DisconnectChatGPT"), 142);
-            disconnectAiButton.Click += DisconnectAiClicked;
-            aiStatusLabel = new Label { AutoSize = false, Size = new Size(240, 30), TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI", 8.5F), ForeColor = Color.FromArgb(111, 118, 128), Margin = new Padding(6, 4, 0, 0), AutoEllipsis = true };
-
-            viewTitle = new Label { Text = Localization.Pair(language, "WORKSPACE", "PAGINI"), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = LiquidGlassTheme.MutedText, Location = new Point(22, 222) };
-            navigation.Controls.Add(viewTitle);
-            monitorViewButton = CreateNavigationButton("âŒ‚   " + Localization.Get(language, "MonitorOverview"));
-            monitorViewButton.Location = new Point(12, 258);
-            monitorViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 60);
-            monitorViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            monitorViewButton.Click += delegate { ShowMonitorView(); };
-            navigation.Controls.Add(monitorViewButton);
-            reportViewButton = CreateNavigationButton("â—Ž   " + Localization.Get(language, "NetworkTab"));
-            reportViewButton.Location = new Point(12, 329);
-            reportViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 58);
-            reportViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            reportViewButton.Click += delegate { ShowReportView(); };
-            navigation.Controls.Add(reportViewButton);
-            systemViewButton = CreateNavigationButton("â–£   " + Localization.Get(language, "SystemTab"));
-            systemViewButton.Location = new Point(12, 380);
-            systemViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 54);
-            systemViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            systemViewButton.Click += delegate { ShowSystemView(); };
-            navigation.Controls.Add(systemViewButton);
-            speedTestViewButton = CreateNavigationButton("âˆ¿   " + Localization.Get(language, "LatencyTab"));
-            speedTestViewButton.Location = new Point(12, 441);
-            speedTestViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 54);
-            speedTestViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            speedTestViewButton.Click += delegate { ShowSpeedTestView(); };
-            navigation.Controls.Add(speedTestViewButton);
-            memoryViewButton = CreateNavigationButton("â–¦   " + Localization.Get(language, "MemoryTab"));
-            memoryViewButton.Location = new Point(12, 502);
-            memoryViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 54);
-            memoryViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            memoryViewButton.Click += delegate { ShowMemoryView(); };
-            navigation.Controls.Add(memoryViewButton);
-            cleanupViewButton = CreateNavigationButton("â™²   " + Localization.Get(language, "CleanupTab"));
-            cleanupViewButton.Location = new Point(12, 563);
-            cleanupViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 54);
-            cleanupViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            cleanupViewButton.Click += delegate { ShowCleanupView(); };
-            navigation.Controls.Add(cleanupViewButton);
-            settingsViewButton = CreateNavigationButton("âš™   " + Localization.Get(language, "SettingsTab"));
-            settingsViewButton.Location = new Point(12, 624);
-            settingsViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 54);
-            settingsViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            settingsViewButton.Click += delegate { ShowSettingsView(); };
-            navigation.Controls.Add(settingsViewButton);
-            navigation.Resize += delegate
-            {
-                brandIcon.Left = (navigation.ClientSize.Width - brandIcon.Width) / 2;
-                brandName.Width = Math.Max(130, navigation.ClientSize.Width - 36);
-                brandName.Font = new Font("Segoe UI Semibold", navigation.ClientSize.Width < 220 ? 13F : 17F, FontStyle.Bold);
-                brandRule.Width = Math.Max(120, navigation.ClientSize.Width - 40);
-                sidebarWave.Width = navigation.ClientSize.Width;
-                foreach (GlassButton button in new[] { monitorViewButton, reportViewButton, systemViewButton, speedTestViewButton, memoryViewButton, cleanupViewButton, settingsViewButton }) button.Width = Math.Max(130, navigation.ClientSize.Width - 24);
-            };
-
-            footerLabel = new Label { Text = Localization.Get(language, "Footer") + " Â· v" + AppVersion.Current, Dock = DockStyle.Bottom, Height = 28, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(26, 0, 0, 0), ForeColor = LiquidGlassTheme.MutedText, BackColor = LiquidGlassTheme.WindowRaised, Font = new Font("Segoe UI", 8F) };
-            workspace.Controls.Add(footerLabel);
-
-            viewHost = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window };
-            workspace.Controls.Add(viewHost);
-            viewHost.BringToFront();
-
-            monitorPage = new LiquidBackdropPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = LiquidGlassTheme.Window };
-            scrollWheelFilter = new AutoScrollWheelFilter();
-            Application.AddMessageFilter(scrollWheelFilter);
-            updateCheckTimer = new System.Windows.Forms.Timer { Interval = 30 * 60 * 1000 };
-            updateCheckTimer.Tick += delegate { CheckForUpdatesOnStartup(); };
-            reportPage = new LiquidBackdropPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = LiquidGlassTheme.Window, Visible = false };
-            speedTestPage = new SpeedTestPage() { Visible = false };
-            memoryPage = new MemoryManagementPage() { Visible = false };
-            systemPage = new SystemHealthPage(memoryPage.NotificationIcon) { Visible = false };
-            cleanupPage = new TemporaryCleanupPage() { Visible = false };
-            settingsPage = new LiquidBackdropPanel { Name = "SettingsPage", Dock = DockStyle.Fill, AutoScroll = true, BackColor = LiquidGlassTheme.Window, Visible = false };
-            viewHost.Controls.Add(monitorPage);
-            viewHost.Controls.Add(reportPage);
-            viewHost.Controls.Add(speedTestPage);
-            viewHost.Controls.Add(systemPage);
-            viewHost.Controls.Add(memoryPage);
-            viewHost.Controls.Add(cleanupPage);
-            viewHost.Controls.Add(settingsPage);
-
-            settingsHeading = new Label { Text = Localization.Get(language, "SettingsHeading"), AutoSize = true, Font = new Font("Segoe UI Semibold", 25F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, Location = new Point(28, 24) };
-            settingsSubtitle = new Label { Text = Localization.Get(language, "SettingsSubtitle"), AutoSize = true, Font = new Font("Segoe UI", 11F), ForeColor = LiquidGlassTheme.SecondaryText, Location = new Point(30, 67) };
-            settingsPage.Controls.Add(settingsHeading);
-            settingsPage.Controls.Add(settingsSubtitle);
-            SoftSurfacePanel settingsSurface = new SoftSurfacePanel { Name = "SettingsPreferences", Location = new Point(22, 118), Size = new Size(800, 250), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 22, Padding = new Padding(18) };
-            settingsPage.Controls.Add(settingsSurface);
-            settingsLanguageLabel = new Label { Text = Localization.Get(language, "Language"), AutoSize = true, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.SecondaryText, Location = new Point(18, 14) };
-            settingsSurface.Controls.Add(settingsLanguageLabel);
-            languageSelector.Location = new Point(18, 40);
-            settingsSurface.Controls.Add(languageSelector);
-            settingsActionsTitle = new Label { Text = Localization.Get(language, "SettingsActionsTitle"), AutoSize = true, Font = new Font("Segoe UI Semibold", 11F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, Location = new Point(18, 88) };
-            settingsSurface.Controls.Add(settingsActionsTitle);
-            FlowLayoutPanel settingsTools = new FlowLayoutPanel { Location = new Point(14, 116), Size = new Size(settingsSurface.Width - 28, 100), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom, WrapContents = true, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 4, 0, 4), BackColor = Color.Transparent };
-            settingsTools.Controls.Add(aiSettingsButton);
-            settingsTools.Controls.Add(appSettingsButton);
-            settingsSurface.Controls.Add(settingsTools);
-            settingsSurface.Resize += delegate { settingsTools.Size = new Size(Math.Max(300, settingsSurface.ClientSize.Width - 28), Math.Max(70, settingsSurface.ClientSize.Height - 130)); };
-
-            monitorStack = new Panel { Location = new Point(24, 18), Height = 950, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.Transparent };
-            monitorPage.Controls.Add(monitorStack);
-            monitorPage.Resize += delegate { monitorStack.Width = Math.Max(500, monitorPage.ClientSize.Width - 48 - (monitorPage.VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0)); };
-            monitorStack.Width = ClientSize.Width - 60;
-
-            SoftSurfacePanel hero = new SoftSurfacePanel { Location = new Point(0, 0), Size = new Size(monitorStack.Width, 138), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(24), FillTopColor = Color.FromArgb(29, 48, 77), FillBottomColor = Color.FromArgb(18, 30, 52), HighlightColor = Color.FromArgb(100, 134, 216) };
-            monitorStack.Controls.Add(hero);
-            connectionGlow = new ConnectionStatusGlow { Location = new Point(27, 16), Size = new Size(106, 106) };
-            hero.Controls.Add(connectionGlow);
-            Panel heroDivider = new Panel { Location = new Point(158, 28), Size = new Size(1, 82), BackColor = Color.FromArgb(90, 177, 200, 239) };
-            hero.Controls.Add(heroDivider);
-            heroEyebrow = new Label { Text = Localization.Get(language, "ConnectionStatus"), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = Color.FromArgb(150, 177, 200, 228), Location = new Point(186, 20), Visible = false };
-            hero.Controls.Add(heroEyebrow);
-            statusLabel = new Label { Text = Localization.Get(language, "Stopped"), AutoSize = true, Font = new Font("Segoe UI Semibold", 23F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, Location = new Point(186, 34), AutoEllipsis = true };
-            hero.Controls.Add(statusLabel);
-            overviewSummary = new Label { Text = Localization.Get(language, "InitialMonitoringSummary"), Location = new Point(188, 78), Size = new Size(680, 34), Font = new Font("Segoe UI", 10F), ForeColor = LiquidGlassTheme.SecondaryText, AutoEllipsis = true };
-            hero.Controls.Add(overviewSummary);
-            startStopButton = CreatePrimaryButton(Localization.Get(language, "Start"), 192, 48);
-            startStopButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            startStopButton.Click += StartStopClicked;
-            hero.Controls.Add(startStopButton);
-            hero.Resize += delegate { startStopButton.Location = new Point(Math.Max(24, hero.ClientSize.Width - startStopButton.Width - 26), 45); overviewSummary.Width = Math.Max(240, hero.ClientSize.Width - startStopButton.Width - 250); statusLabel.MaximumSize = new Size(Math.Max(260, hero.ClientSize.Width - startStopButton.Width - 250), 42); };
-            startStopButton.Location = new Point(Math.Max(24, hero.ClientSize.Width - startStopButton.Width - 26), 45);
-
-            SoftSurfacePanel metricSurface = new SoftSurfacePanel { Location = new Point(0, 154), Size = new Size(monitorStack.Width, 160), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12) };
-            monitorStack.Controls.Add(metricSurface);
-            metricHeading = new Label { Text = Localization.Get(language, "MetricHeading"), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = Color.FromArgb(150, 177, 200, 228), Location = new Point(18, 12), Visible = false };
-            metricSurface.Controls.Add(metricHeading);
-            metricsLayout = new TableLayoutPanel { Location = new Point(8, 8), Size = new Size(metricSurface.Width - 16, 110), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, ColumnCount = 4, RowCount = 1, BackColor = Color.Transparent, Padding = new Padding(0) };
-            for (int i = 0; i < 4; i++) metricsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
-            metricsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            metricSurface.Controls.Add(metricsLayout);
-            metricSurface.Resize += delegate { metricsLayout.Width = Math.Max(400, metricSurface.ClientSize.Width - 16); metricsLayout.Height = Math.Max(100, metricSurface.ClientSize.Height - 42); metricNote.Width = metricSurface.ClientSize.Width - 32; };
-            gatewayTitle = AddDashboardMetric(metricsLayout, 0, Localization.Get(language, "MetricGateway"), out gatewayLabel);
-            internetTitle = AddDashboardMetric(metricsLayout, 1, "Internet", out internetLabel, Localization.Get(language, "MetricLatency"), out internetDetailLabel, out internetDetailTitle);
-            dnsTitle = AddDashboardMetric(metricsLayout, 2, "DNS", out dnsLabel, "Wi-Fi Â· " + Localization.Get(language, "MetricSignal"), out wifiLabel, out signalTitle);
-            downloadTitle = AddDashboardMetric(metricsLayout, 3, Localization.Get(language, "MetricDownload"), out downloadLabel, Localization.Get(language, "MetricUpload"), out uploadLabel, out uploadTitle);
-            wifiTitle = null;
-            signalLabel = wifiLabel;
-            metricNote = new Label { Text = Localization.Get(language, "MetricProbeNote"), Location = new Point(20, 126), Size = new Size(metricSurface.ClientSize.Width - 40, 20), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom, TextAlign = ContentAlignment.MiddleLeft, ForeColor = LiquidGlassTheme.MutedText, Font = new Font("Segoe UI", 8F), AutoEllipsis = true };
-            metricSurface.Controls.Add(metricNote);
-
-            SoftSurfacePanel routeSurface = new SoftSurfacePanel { Location = new Point(0, 326), Size = new Size(monitorStack.Width, 90), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12, 8, 12, 8), CornerRadius = 18 };
-            monitorStack.Controls.Add(routeSurface);
-            routePanel = new ConnectionRoutePanel { Dock = DockStyle.Fill };
-            routeSurface.Controls.Add(routePanel);
-
-            SoftSurfacePanel chartSurface = new SoftSurfacePanel { Location = new Point(0, 428), Size = new Size(monitorStack.Width, 248), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12) };
-            monitorStack.Controls.Add(chartSurface);
-            latencyChart = new LatencyChartPanel { Location = new Point(10, 10), Size = new Size(chartSurface.Width - 20, 220), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Language = language, BackColor = LiquidGlassTheme.WindowRaised };
-            chartSurface.Controls.Add(latencyChart);
-            chartSurface.Resize += delegate { latencyChart.Width = Math.Max(300, chartSurface.ClientSize.Width - 20); latencyChart.Height = Math.Max(160, chartSurface.ClientSize.Height - 20); };
-
-            SoftSurfacePanel activitySurface = new SoftSurfacePanel { Location = new Point(0, 688), Size = new Size(monitorStack.Width, 224), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(16) };
-            monitorStack.Controls.Add(activitySurface);
-            activityTitle = new Label { Text = Localization.Get(language, "ActivityTitle"), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = Color.FromArgb(104, 112, 124), Location = new Point(18, 12) };
-            activitySurface.Controls.Add(activityTitle);
-            grid = new DataGridView { Location = new Point(12, 36), Size = new Size(activitySurface.Width - 24, 190), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = LiquidGlassTheme.WindowRaised, BorderStyle = BorderStyle.None, CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal, GridColor = Color.FromArgb(48, 62, 82), EnableHeadersVisualStyles = false };
-            grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(21, 31, 48);
-            grid.ColumnHeadersDefaultCellStyle.ForeColor = LiquidGlassTheme.MutedText;
-            grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold);
-            grid.DefaultCellStyle.BackColor = Color.FromArgb(15, 23, 38);
-            grid.DefaultCellStyle.ForeColor = LiquidGlassTheme.Text;
-            grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(42, 61, 99);
-            grid.DefaultCellStyle.SelectionForeColor = Color.White;
-            grid.RowTemplate.Height = 29;
-            grid.Columns.Add("time", Localization.Get(language, "Time"));
-            grid.Columns.Add("wifi", "Wi-Fi");
-            grid.Columns.Add("signal", Localization.Get(language, "GridSignal"));
-            grid.Columns.Add("gateway", Localization.Get(language, "GridGateway"));
-            grid.Columns.Add("internet", "Internet");
-            grid.Columns.Add("targets", Localization.Get(language, "GridTargets"));
-            grid.Columns.Add("dns", Localization.Get(language, "GridDNS"));
-            grid.Columns.Add("state", Localization.Get(language, "State"));
-            grid.Columns.Add("events", Localization.Get(language, "Events"));
-            grid.Columns[0].FillWeight = 65;
-            grid.Columns[1].FillWeight = 70;
-            grid.Columns[2].FillWeight = 55;
-            grid.Columns[3].FillWeight = 72;
-            grid.Columns[4].FillWeight = 100;
-            grid.Columns[5].FillWeight = 100;
-            grid.Columns[6].FillWeight = 62;
-            grid.Columns[7].FillWeight = 62;
-            grid.Columns[8].FillWeight = 130;
-            activitySurface.Controls.Add(grid);
-            activitySurface.Resize += delegate { grid.Width = Math.Max(400, activitySurface.ClientSize.Width - 24); grid.Height = Math.Max(100, activitySurface.ClientSize.Height - 48); };
-
-            reportEyebrow = new Label { Text = Localization.Get(language, "NetworkTab").ToUpperInvariant(), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = Color.FromArgb(150, 177, 200, 228), Location = new Point(28, 24) };
-            reportPage.Controls.Add(reportEyebrow);
-            reportIntro = new Label { Text = Localization.Get(language, "NetworkViewTitle"), AutoSize = true, Font = new Font("Segoe UI Semibold", 21F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, Location = new Point(28, 45) };
-            reportPage.Controls.Add(reportIntro);
-            FlowLayoutPanel networkActions = new FlowLayoutPanel { Name = "NetworkTools", Location = new Point(24, 88), Size = new Size(Math.Max(420, reportPage.ClientSize.Width - 48), 112), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, WrapContents = true, FlowDirection = FlowDirection.LeftToRight, BackColor = Color.Transparent, Padding = Padding.Empty };
-            networkActions.Controls.Add(routeTraceButton);
-            networkActions.Controls.Add(loadLatencyButton);
-            networkActions.Controls.Add(openLogsButton);
-            networkActions.Controls.Add(copyReportButton);
-            networkActions.Controls.Add(aiButton);
-            networkActions.Controls.Add(disconnectAiButton);
-            networkActions.Controls.Add(aiStatusLabel);
-            reportPage.Controls.Add(networkActions);
-            diagnosisGroup = new SoftSurfacePanel { Name = "LocalDiagnosis", Location = new Point(24, 214), Size = new Size(reportPage.ClientSize.Width - 48, 520), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(20) };
-            reportPage.Controls.Add(diagnosisGroup);
-            diagnosisHeading = new Label { Text = language == AppLanguage.Romanian ? "DOVEZI È˜I PAÈ˜I URMÄ‚TORI" : "EVIDENCE & NEXT STEPS", Location = new Point(24, 20), Size = new Size(600, 22), Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold), ForeColor = Color.FromArgb(94, 103, 116), AutoEllipsis = true };
-            diagnosisGroup.Controls.Add(diagnosisHeading);
-            diagnosisBox = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Location = new Point(22, 52), Size = new Size(diagnosisGroup.ClientSize.Width - 44, diagnosisGroup.ClientSize.Height - 74), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 10F), BackColor = Color.FromArgb(255, 17, 24, 36), ForeColor = LiquidGlassTheme.SecondaryText, Text = Localization.Get(language, "InitialDiagnosis") + Environment.NewLine + Environment.NewLine + Localization.Get(language, "AIDataNotice") };
-            diagnosisGroup.Controls.Add(diagnosisBox);
-            aiExplanationGroup = new SoftSurfacePanel { Name = "AIExplanation", Location = new Point(24, 754), Size = new Size(reportPage.ClientSize.Width - 48, 330), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(20), Visible = false };
-            reportPage.Controls.Add(aiExplanationGroup);
-            aiExplanationHeading = new Label { Location = new Point(24, 18), Size = new Size(aiExplanationGroup.ClientSize.Width - 104, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, AutoEllipsis = true };
-            aiExplanationGroup.Controls.Add(aiExplanationHeading);
-            aiExplanationCloseButton = new GlassButton { Text = Localization.Get(language, "Close"), Size = new Size(72, 30), Location = new Point(aiExplanationGroup.ClientSize.Width - 82, 12), Anchor = AnchorStyles.Top | AnchorStyles.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 8.5F), Cursor = Cursors.Hand };
-            aiExplanationCloseButton.Click += delegate { reportAiDismissed = true; UpdateAiExplanationPanel(); };
-            aiExplanationGroup.Controls.Add(aiExplanationCloseButton);
-            aiExplanationBox = new TextBox { Multiline = true, ReadOnly = true, WordWrap = true, ScrollBars = ScrollBars.Vertical, Location = new Point(22, 52), Size = new Size(aiExplanationGroup.ClientSize.Width - 44, aiExplanationGroup.ClientSize.Height - 74), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 10F), BackColor = Color.FromArgb(255, 17, 24, 36), ForeColor = LiquidGlassTheme.SecondaryText };
-            aiExplanationGroup.Controls.Add(aiExplanationBox);
-            reportPage.Resize += delegate
-            {
-                diagnosisGroup.Width = Math.Max(600, reportPage.ClientSize.Width - 48);
-                aiExplanationGroup.Width = Math.Max(600, reportPage.ClientSize.Width - 48);
-            };
-
-            footerLabel.Text = Localization.Get(language, "Footer") + " Â· v" + AppVersion.Current;
-            aiStatusLabel.Text = Localization.Get(language, CurrentAiStatusKey());
-            disconnectAiButton.Enabled = ChatGptPlanClient.IsConnected;
-            ApplyLanguage();
-            GlassMessageDialog.SetLanguage(language);
-            LiquidGlassTheme.ApplyTree(this, startStopButton);
-            GlassWindowEffects.Attach(this, false);
-            Shown += delegate { GlassWindowEffects.ApplyDarkScrollbars(this); CheckForUpdatesOnStartup(); updateCheckTimer.Start(); };
-            FormClosing += MainFormClosing;
-            FormClosed += delegate { Application.RemoveMessageFilter(scrollWheelFilter); updateCheckTimer.Stop(); updateCheckTimer.Dispose(); };
-            ShowMonitorView();
-        }
-
-        private void CheckForUpdatesOnStartup()
-        {
-            if (updateCheckStarted) return;
-            updateCheckStarted = true;
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                UpdateManifest update = null;
-                try { update = AutoUpdater.CheckForUpdate(); }
-                catch { }
-                SafeBeginInvoke(delegate
-                {
-                    updateCheckStarted = false;
-                    if (IsDisposed || update == null || updateInstallStarted) return;
-                    pendingUpdate = update;
-                    if (monitoring)
-                    {
-                        if (lastMonitoringNoticeVersion == null || lastMonitoringNoticeVersion != update.Version)
-                        {
-                            lastMonitoringNoticeVersion = update.Version;
-                            GlassMessageDialog.Show(this, Localization.Get(language, "UpdateDuringMonitoring"), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        }
-                        return;
-                    }
-                    OfferPendingUpdate();
-                });
-            });
-        }
-
-        private void OfferPendingUpdate()
-        {
-            if (monitoring || updateInstallStarted || pendingUpdate == null) return;
-            UpdateManifest update = pendingUpdate;
-            pendingUpdate = null;
-            if (lastPromptedUpdateVersion != null && lastPromptedUpdateVersion == update.Version) return;
-            lastPromptedUpdateVersion = update.Version;
-            OfferUpdate(update);
-        }
-
-        private void OfferUpdate(UpdateManifest update)
-        {
-            if (IsDisposed || update == null) return;
-            if (monitoring)
-            {
-                pendingUpdate = update;
-                GlassMessageDialog.Show(this, Localization.Get(language, "UpdateDuringMonitoring"), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            string prompt = Localization.Format(language, "UpdateAvailablePrompt", update.Version.ToString());
-            if (GlassMessageDialog.Show(this, prompt, Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
-            if (updateInstallStarted) return;
-            updateInstallStarted = true;
-            startStopButton.Enabled = false;
-            statusLabel.Text = Localization.Get(language, "UpdateStarting");
-
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                try
-                {
-                    string staged = AutoUpdater.DownloadAndExtract(update);
-                    SafeBeginInvoke(delegate
-                    {
-                        if (IsDisposed) return;
-                        GlassMessageDialog.Show(this, Localization.Get(language, "UpdateReady"), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        try
-                        {
-                            AutoUpdater.StartApplyAndExit(staged, Process.GetCurrentProcess().Id, Application.ExecutablePath);
-                            Close();
-                        }
-                        catch (Exception ex)
-                        {
-                            updateInstallStarted = false;
-                            pendingUpdate = update;
-                            lastPromptedUpdateVersion = null;
-                            startStopButton.Enabled = true;
-                            ApplyLanguage();
-                            GlassMessageDialog.Show(this, Localization.Format(language, "UpdateFailed", ex.Message), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        }
-                    });
-                }
-                catch (Exception ex)
-                {
-                    SafeBeginInvoke(delegate
-                    {
-                        if (IsDisposed) return;
-                        updateInstallStarted = false;
-                        pendingUpdate = update;
-                        lastPromptedUpdateVersion = null;
-                        startStopButton.Enabled = true;
-                        ApplyLanguage();
-                        GlassMessageDialog.Show(this, Localization.Format(language, "UpdateFailed", ex.Message), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    });
-                }
-            });
-        }
-
-        private void LanguageChanged(object sender, EventArgs e)
-        {
-            AppLanguage[] languages = new[] { AppLanguage.English, AppLanguage.Romanian, AppLanguage.French, AppLanguage.Spanish, AppLanguage.Italian, AppLanguage.German, AppLanguage.Portuguese };
-            language = languageSelector.SelectedIndex >= 0 && languageSelector.SelectedIndex < languages.Length ? languages[languageSelector.SelectedIndex] : AppLanguage.English;
-            GlassMessageDialog.SetLanguage(language);
-            ApplyLanguage();
-        }
-
-        private void ApplyLanguage()
-        {
-            List<Sample> copy;
-            lock (samplesGate) copy = new List<Sample>(samples);
-            Sample latest = copy.Count == 0 ? null : copy[copy.Count - 1];
-
-            Text = Localization.Get(language, "AppTitle") + " Â· v" + AppVersion.Current;
-            headingLabel.Text = Localization.Get(language, "Heading");
-            routePanel.SetSample(latest, language);
-            headerSubtitle.Text = Localization.Get(language, "HeaderSubtitle");
-            startStopButton.Text = Localization.Get(language, monitoring ? (awaitingInitialSample ? "StartingMonitoring" : "Stop") : (copy.Count > 0 ? "Restart" : "Start"));
-            startStopButton.Enabled = !awaitingInitialSample && !updateInstallStarted && !reportPreparing;
-            startStopButton.BackColor = monitoring && !awaitingInitialSample ? LiquidGlassTheme.Danger : LiquidGlassTheme.Sapphire;
-            startStopButton.ForeColor = Color.FromArgb(9, 15, 24);
-            openLogsButton.Text = Localization.Get(language, "OpenLogs");
-            copyReportButton.Text = Localization.Get(language, "CopyReport");
-            routeTraceButton.Text = Localization.Get(language, "RouteTraceButton");
-            loadLatencyButton.Text = Localization.Get(language, "LoadButton");
-            loadLatencyButton.Enabled = !loadLatencyInProgress && !reportPreparing && !updateInstallStarted;
-            aiButton.Text = Localization.Get(language, "ContinueChatGPT");
-            aiSettingsButton.Text = Localization.Get(language, "AISettings");
-            appSettingsButton.Text = Localization.Pair(language, "App settings", "SetÄƒri aplicaÈ›ie");
-            disconnectAiButton.Text = Localization.Get(language, "DisconnectChatGPT");
-            aiStatusLabel.Text = Localization.Get(language, aiSignInInProgress ? "AISigningIn" : aiDisconnectInProgress ? "AIDisconnecting" : aiAnalysisInProgress ? "AIAnalyzingStatus" : CurrentAiStatusKey());
-            aiButton.Enabled = !aiSignInInProgress && !aiDisconnectInProgress;
-            disconnectAiButton.Enabled = ChatGptPlanClient.IsConnected && !aiSignInInProgress && !aiDisconnectInProgress;
-            if (updateInstallStarted) statusLabel.Text = Localization.Get(language, "UpdateStarting");
-            else if (routeTraceInProgress) statusLabel.Text = Localization.Get(language, "RouteTraceRunning");
-            else if (reportPreparing) statusLabel.Text = Localization.Get(language, "Stopping");
-            else if (reportReady) statusLabel.Text = Localization.Get(language, "SessionAnalyzed");
-            else if (monitoring && latest != null) statusLabel.Text = ConnectivityLabel(latest.Connectivity, language);
-            else statusLabel.Text = Localization.Get(language, monitoring ? "Running" : "Stopped");
-            statusLabel.ForeColor = monitoring ? LiquidGlassTheme.Good : (reportReady ? LiquidGlassTheme.Sapphire : LiquidGlassTheme.Text);
-            connectionGlow.Connected = monitoring && latest != null && (latest.Connectivity == "Connected" || latest.Connectivity == "Degraded");
-            UpdateOverviewMonitoringPill();
-            heroEyebrow.Text = Localization.Get(language, "ConnectionStatus");
-            metricHeading.Text = Localization.Get(language, "MetricHeading");
-            metricNote.Text = Localization.Get(language, "MetricProbeNote");
-            activityTitle.Text = Localization.Get(language, "ActivityTitle");
-            SetMetricTitle(wifiTitle, language == AppLanguage.Romanian ? "Wi-Fi" : "Wi-Fi");
-            SetMetricTitle(signalTitle, Localization.Get(language, "MetricSignal"));
-            SetMetricTitle(gatewayTitle, Localization.Get(language, "MetricGateway"));
-            SetMetricTitle(internetTitle, language == AppLanguage.Romanian ? "Internet" : "Internet");
-            SetMetricTitle(internetDetailTitle, Localization.Get(language, "MetricLatency"));
-            SetMetricTitle(dnsTitle, language == AppLanguage.Romanian ? "DNS" : "DNS");
-            SetMetricTitle(downloadTitle, Localization.Get(language, "MetricDownload"));
-            SetMetricTitle(uploadTitle, Localization.Get(language, "MetricUpload"));
-            viewTitle.Text = Localization.Pair(language, "WORKSPACE", "PAGINI");
-            monitorViewButton.Text = "âŒ‚   " + Localization.Get(language, "MonitorOverview");
-            reportViewButton.Text = "â—Ž   " + Localization.Get(language, "NetworkTab");
-            speedTestViewButton.Text = "âˆ¿   " + Localization.Get(language, "LatencyTab");
-            systemViewButton.Text = "â–£   " + Localization.Get(language, "SystemTab");
-            memoryViewButton.Text = Localization.Get(language, "MemoryTab");
-            cleanupViewButton.Text = Localization.Get(language, "CleanupTab");
-            settingsViewButton.Text = "âš™   " + Localization.Get(language, "SettingsTab");
-            settingsHeading.Text = Localization.Get(language, "SettingsHeading");
-            settingsSubtitle.Text = Localization.Get(language, "SettingsSubtitle");
-            settingsLanguageLabel.Text = Localization.Get(language, "Language");
-            settingsActionsTitle.Text = Localization.Get(language, "SettingsActionsTitle");
-            memoryPage.Language = language;
-            cleanupPage.Language = language;
-            reportEyebrow.Text = Localization.Get(language, "NetworkTab").ToUpperInvariant();
-            reportIntro.Text = Localization.Get(language, "NetworkViewTitle");
-            overviewSummary.Text = reportPreparing
-                ? Localization.Get(language, "ReportPreparing")
-                : reportReady
-                    ? Localization.Format(language, "SessionReportReadySummary", copy.Count)
-                    : monitoring && latest != null
-                        ? NextStepSummary(latest, language)
-                        : monitoring
-                            ? Localization.Get(language, "MonitoringSummary")
-                            : copy.Count > 0
-                                ? Localization.Get(language, "SessionStoppedSummary")
-                                : Localization.Get(language, "InitialMonitoringSummary");
-            diagnosisHeading.Text = Localization.Pair(language, "EVIDENCE & NEXT STEPS", "DOVEZI È˜I PAÈ˜I URMÄ‚TORI");
-            footerLabel.Text = Localization.Get(language, "Footer") + " Â· v" + AppVersion.Current;
-            latencyChart.Language = language;
-            speedTestPage.Language = language;
-            systemPage.Language = language;
-            grid.Columns[0].HeaderText = Localization.Get(language, "Time");
-            grid.Columns[1].HeaderText = Localization.Get(language, "GridWiFi");
-            grid.Columns[2].HeaderText = Localization.Get(language, "GridSignal");
-            grid.Columns[3].HeaderText = Localization.Get(language, "GridGateway");
-            grid.Columns[4].HeaderText = Localization.Get(language, "GridInternet");
-            grid.Columns[5].HeaderText = Localization.Get(language, "GridTargets");
-            grid.Columns[6].HeaderText = Localization.Get(language, "GridDNS");
-            grid.Columns[7].HeaderText = Localization.Get(language, "State");
-            grid.Columns[8].HeaderText = Localization.Get(language, "Events");
-            RebuildSampleGrid(copy);
-            if (samples.Count == 0)
-            {
-                ResetMetrics();
-                diagnosisBox.Text = Localization.Get(language, "InitialDiagnosis") + Environment.NewLine + Environment.NewLine + Localization.Get(language, "AIDataNotice");
-            }
-            else
-            {
-                UpdateMetricValues(copy[copy.Count - 1]);
-                if (reportPreparing) diagnosisBox.Text = Localization.Get(language, "ReportPreparing");
-                else if (reportReady) diagnosisBox.Text = BuildLocalizedLocalReport(copy);
-                else if (!monitoring) diagnosisBox.Text = DiagnosticEngine.Analyze(copy, language) + Environment.NewLine + Environment.NewLine +
-                    Localization.Get(language, "AIDataNotice");
-            }
-            aiExplanationCloseButton.Text = Localization.Get(language, "Close");
-            UpdateAiExplanationPanel();
-            Invalidate(true);
-            if (IsHandleCreated) Update();
-        }
-
-        private void RebuildSampleGrid(IList<Sample> values)
-        {
-            if (grid == null) return;
-            grid.SuspendLayout();
-            try
-            {
-                grid.Rows.Clear();
-                foreach (object[] row in FormatSampleGridRows(values, language))
-                {
-                    int rowIndex = grid.Rows.Add(row);
-                    DataGridViewRow added = grid.Rows[rowIndex];
-                    foreach (DataGridViewCell cell in added.Cells)
-                        if (cell.Value != null) cell.ToolTipText = Convert.ToString(cell.Value, CultureInfo.CurrentCulture);
-                }
-            }
-            finally { grid.ResumeLayout(); }
-        }
-
-        internal static List<object[]> FormatSampleGridRows(IList<Sample> values, AppLanguage language)
-        {
-            List<object[]> rows = new List<object[]>();
-            if (values == null) return rows;
-            int first = Math.Max(0, values.Count - 1000);
-            for (int i = values.Count - 1; i >= first; i--) rows.Add(FormatSampleGridRow(values[i], language));
-            return rows;
-        }
-
-        internal static object[] FormatSampleGridRow(Sample sample, AppLanguage language)
-        {
-            string gateway = FormatProbe(sample.GatewayLatencyMs, sample.GatewayPingStatus, language);
-            string internet = FormatInternetProbe(sample, language);
-            string signal = sample.WifiSignalPercent.HasValue
-                ? sample.WifiSignalPercent.Value.ToString(CultureInfo.InvariantCulture) + "%"
-                : Localization.Get(language, "NoValue");
-            string noReply = Localization.Get(language, "IcmpNoReply");
-            string[] events = (sample.Events ?? String.Empty).Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(delegate(string code) { return Localization.Event(language, code); }).ToArray();
-            return new object[]
-            {
-                sample.Timestamp.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
-                Localization.Status(language, sample.WifiState),
-                signal,
-                gateway + " / " + noReply + Format(sample.GatewayLossPct) + "%",
-                internet + " / IPv4 " + noReply + Format(sample.InternetLossPct) + "%",
-                NetworkProbe.FormatInternetTargets(sample.InternetTargetResults, sample.Ipv6TargetResults, language),
-                Localization.Status(language, sample.DnsStatus),
-                Localization.Status(language, sample.Connectivity),
-                String.Join("; ", events)
-            };
-        }
-
-        private string BuildLocalizedReport(IList<Sample> values)
-        {
-            string report = BuildLocalizedLocalReport(values);
-            if (reportAiAttempted)
-            {
-                if (reportAiFailed)
-                    report += Environment.NewLine + Localization.Get(language, "AIFailedPrefix") +
-                        (String.IsNullOrWhiteSpace(reportAiFailureDetails) ? String.Empty : Environment.NewLine + reportAiFailureDetails);
-                else if (!String.IsNullOrWhiteSpace(reportAiExplanation))
-                {
-                    report += Environment.NewLine + Localization.Get(language, "AIExplanationHeader") + " (" + reportAiProvider + ")";
-                    if (reportAiLanguage != language)
-                        report += " " + Localization.Format(language, "AIExplanationLanguageNote", Localization.Get(reportAiLanguage, reportAiLanguage == AppLanguage.Romanian ? "Romanian" : "English"));
-                    report += Environment.NewLine + reportAiExplanation;
-                }
-            }
-            else report += Environment.NewLine + Localization.Get(language, "AIDataNotice");
-            return report;
-        }
-
-        private string BuildLocalizedLocalReport(IList<Sample> values)
-        {
-            string report = DiagnosticEngine.Analyze(values, language);
-            List<LoadLatencySessionMarker> markers;
-            lock (samplesGate) markers = new List<LoadLatencySessionMarker>(loadLatencyMarkers);
-            string loadTimeline = LoadLatencyTestPolicy.FormatTimeline(markers, language);
-            if (!String.IsNullOrEmpty(loadTimeline)) report += Environment.NewLine + Environment.NewLine + loadTimeline;
-            return report;
-        }
-
-        private void UpdateAiExplanationPanel()
-        {
-            bool visible = reportAiAttempted && !reportAiDismissed && reportReady;
-            aiExplanationGroup.Visible = visible;
-            if (!visible) return;
-            aiExplanationCloseButton.Text = Localization.Get(language, "Close");
-            aiExplanationHeading.Text = Localization.Get(language, "AIExplanationHeader") +
-                (String.IsNullOrWhiteSpace(reportAiProvider) ? String.Empty : " Â· " + reportAiProvider);
-            if (aiAnalysisInProgress)
-                aiExplanationBox.Text = Localization.Get(language, "AIAnalyzingStatus");
-            else if (reportAiFailed)
-                aiExplanationBox.Text = Localization.Get(language, "AIFailedPrefix") +
-                    (String.IsNullOrWhiteSpace(reportAiFailureDetails) ? String.Empty : Environment.NewLine + reportAiFailureDetails);
-            else
-            {
-                string text = reportAiExplanation ?? String.Empty;
-                if (!String.IsNullOrWhiteSpace(text) && reportAiLanguage != language)
-                    text += Environment.NewLine + Environment.NewLine + Localization.Format(language, "AIExplanationLanguageNote", Localization.Get(reportAiLanguage, reportAiLanguage == AppLanguage.Romanian ? "Romanian" : "English"));
-                aiExplanationBox.Text = text;
-            }
-        }
-
-        private static GlassButton CreateToolbarButton(string text, int width)
-        {
-            return new GlassButton { Text = text, Size = new Size(width, 34), Margin = new Padding(0, 0, 8, 0), BackColor = LiquidGlassTheme.GlassInset, ForeColor = Color.FromArgb(255, 244, 246, 250), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), Cursor = Cursors.Hand };
-        }
-
-        private static GlassButton CreatePrimaryButton(string text, int width, int height)
-        {
-            return new GlassButton { Text = text, Size = new Size(width, height), BackColor = LiquidGlassTheme.Sapphire, ForeColor = Color.FromArgb(9, 15, 24), Font = new Font("Segoe UI Semibold", 9.5F, FontStyle.Bold), Cursor = Cursors.Hand };
-        }
-
-        private static GlassButton CreateNavigationButton(string text)
-        {
-            return new GlassButton { Text = text, Size = new Size(102, 34), CornerRadius = 14, TextLeftAligned = true, BackColor = LiquidGlassTheme.NavigationInactive, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 10F), Cursor = Cursors.Hand };
-        }
-
-        private static Label AddDashboardMetric(TableLayoutPanel layout, int column, string title, out Label value)
-        {
-            Label unusedTitle;
-            Label unusedValue;
-            return AddDashboardMetric(layout, column, title, out value, null, out unusedValue, out unusedTitle);
-        }
-
-        private static Label AddDashboardMetric(TableLayoutPanel layout, int column, string title, out Label value, string secondaryTitle, out Label secondaryValue, out Label secondaryCaption)
-        {
-            SoftSurfacePanel card = new SoftSurfacePanel { Dock = DockStyle.Fill, Margin = new Padding(6), CornerRadius = 18, Padding = new Padding(13, 9, 12, 8), FillTopColor = Color.FromArgb(31, 44, 64), FillBottomColor = Color.FromArgb(20, 29, 45) };
-            Label caption = new Label { Text = title, Location = new Point(12, 8), Size = new Size(240, 17), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 8.5F), ForeColor = LiquidGlassTheme.MutedText, AutoEllipsis = true };
-            value = new Label { Text = "â€”", Location = new Point(12, 28), Size = new Size(240, 29), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 18F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, AutoEllipsis = true };
-            card.Controls.Add(caption);
-            card.Controls.Add(value);
-            secondaryCaption = null;
-            secondaryValue = null;
-            if (!String.IsNullOrWhiteSpace(secondaryTitle))
-            {
-                secondaryCaption = new Label { Text = secondaryTitle, Location = new Point(12, 61), Size = new Size(240, 14), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 7.5F), ForeColor = LiquidGlassTheme.MutedText, AutoEllipsis = true };
-                secondaryValue = new Label { Text = "â€”", Location = new Point(12, 75), Size = new Size(240, 17), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold), ForeColor = LiquidGlassTheme.SecondaryText, AutoEllipsis = true };
-                card.Controls.Add(secondaryCaption);
-                card.Controls.Add(secondaryValue);
-            }
-            layout.Controls.Add(card, column, 0);
-            Label primaryValue = value;
-            Label subCaption = secondaryCaption;
-            Label subValue = secondaryValue;
-            card.Resize += delegate { caption.Width = Math.Max(40, card.ClientSize.Width - 28); primaryValue.Width = caption.Width; if (subCaption != null) { subCaption.Width = caption.Width; subValue.Width = caption.Width; } };
-            return caption;
-        }
-
-        private static GraphicsPath BuildRoundedPath(Rectangle rect, int radius)
-        {
-            GraphicsPath path = new GraphicsPath();
-            int d = Math.Max(2, radius * 2);
-            path.AddArc(rect.Left, rect.Top, d, d, 180, 90);
-            path.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
-            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-            path.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
-        internal static Label AddMetricCell(TableLayoutPanel layout, int column, int row, string title, out Label value)
-        {
-            SoftSurfacePanel card = new SoftSurfacePanel { Dock = DockStyle.Fill, Margin = new Padding(5), CornerRadius = 16, BorderColor = LiquidGlassTheme.Stroke, Padding = new Padding(11, 5, 8, 4) };
-            Label caption = new Label { Text = title, Dock = DockStyle.Top, Height = 20, Font = new Font("Segoe UI", 8F), ForeColor = LiquidGlassTheme.MutedText, AutoEllipsis = true };
-            value = new Label { Text = "â€”", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, AutoEllipsis = true };
-            card.Controls.Add(value);
-            card.Controls.Add(caption);
-            layout.Controls.Add(card, column, row);
-            return caption;
-        }
-
-        private static void SetMetricTitle(Label label, string text)
-        {
-            if (label != null) label.Text = text;
-        }
-
-        private void ResetMetrics()
-        {
-            string noValue = Localization.Get(language, "NoValue");
-            wifiLabel.Text = noValue;
-            gatewayLabel.Text = noValue;
-            internetLabel.Text = noValue;
-            internetDetailLabel.Text = noValue;
-            dnsLabel.Text = noValue;
-            downloadLabel.Text = noValue;
-            uploadLabel.Text = noValue;
-            routePanel.SetSample(null, language);
-        }
-
-        private void UpdateMetricValues(Sample sample)
-        {
-            wifiLabel.Text = Localization.Status(language, sample.WifiState) + " Â· " + (sample.WifiSignalPercent.HasValue ? sample.WifiSignalPercent.Value.ToString(CultureInfo.InvariantCulture) + "%" : Localization.Get(language, "NoValue"));
-            gatewayLabel.Text = FormatProbe(sample.GatewayLatencyMs, sample.GatewayPingStatus, language);
-            internetLabel.Text = FormatInternetCardValue(sample, language);
-            internetDetailLabel.Text = FormatInternetCardDetail(sample, language);
-            dnsLabel.Text = Localization.Status(language, sample.DnsStatus);
-            downloadLabel.Text = sample.DownloadMbps.HasValue ? Format(sample.DownloadMbps) + " Mbps" : Localization.Get(language, "NoValue");
-            uploadLabel.Text = sample.UploadMbps.HasValue ? Format(sample.UploadMbps) + " Mbps" : Localization.Get(language, "NoValue");
-            routePanel.SetSample(sample, language);
-            gatewayLabel.ForeColor = sample.GatewayLatencyMs.HasValue ? LiquidGlassTheme.Text : LiquidGlassTheme.MutedText;
-            internetLabel.ForeColor = NetworkProbe.CountExternalSuccesses(sample) > 0 || sample.HttpsStatus == "Success" ? LiquidGlassTheme.Good : LiquidGlassTheme.Danger;
-            dnsLabel.ForeColor = sample.DnsStatus == "AllFailed" ? LiquidGlassTheme.Danger : LiquidGlassTheme.Text;
-        }
-
-        private void ShowMonitorView()
-        {
-            overviewHeader.Visible = true;
-            settingsPage.Visible = false;
-            monitorPage.Visible = true;
-            reportPage.Visible = false;
-            speedTestPage.Visible = false;
-            systemPage.Visible = false;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = false;
-            monitorPage.BringToFront();
-            StyleNavigationButton(monitorViewButton, true);
-            StyleNavigationButton(reportViewButton, false);
-            StyleNavigationButton(speedTestViewButton, false);
-            StyleNavigationButton(systemViewButton, false);
-            StyleNavigationButton(memoryViewButton, false);
-            StyleNavigationButton(cleanupViewButton, false);
-            StyleNavigationButton(settingsViewButton, false);
-        }
-
-        private void ShowReportView()
-        {
-            overviewHeader.Visible = false;
-            settingsPage.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = true;
-            speedTestPage.Visible = false;
-            systemPage.Visible = false;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = false;
-            reportPage.BringToFront();
-            StyleNavigationButton(monitorViewButton, false);
-            StyleNavigationButton(reportViewButton, true);
-            StyleNavigationButton(speedTestViewButton, false);
-            StyleNavigationButton(systemViewButton, false);
-            StyleNavigationButton(memoryViewButton, false);
-            StyleNavigationButton(cleanupViewButton, false);
-            StyleNavigationButton(settingsViewButton, false);
-        }
-
-        private void ShowSpeedTestView()
-        {
-            overviewHeader.Visible = false;
-            settingsPage.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = false;
-            speedTestPage.Visible = true;
-            systemPage.Visible = false;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = false;
-            speedTestPage.BringToFront();
-            StyleNavigationButton(monitorViewButton, false);
-            StyleNavigationButton(reportViewButton, false);
-            StyleNavigationButton(speedTestViewButton, true);
-            StyleNavigationButton(systemViewButton, false);
-            StyleNavigationButton(memoryViewButton, false);
-            StyleNavigationButton(cleanupViewButton, false);
-            StyleNavigationButton(settingsViewButton, false);
-        }
-
-        private void ShowMemoryView()
-        {
-            overviewHeader.Visible = false;
-            settingsPage.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = false;
-            speedTestPage.Visible = false;
-            systemPage.Visible = false;
-            memoryPage.Visible = true;
-            cleanupPage.Visible = false;
-            memoryPage.BringToFront();
-            StyleNavigationButton(monitorViewButton, false);
-            StyleNavigationButton(reportViewButton, false);
-            StyleNavigationButton(speedTestViewButton, false);
-            StyleNavigationButton(systemViewButton, false);
-            StyleNavigationButton(memoryViewButton, true);
-            StyleNavigationButton(cleanupViewButton, false);
-            StyleNavigationButton(settingsViewButton, false);
-        }
-
-        private void ShowCleanupView()
-        {
-            overviewHeader.Visible = false;
-            settingsPage.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = false;
-            speedTestPage.Visible = false;
-            systemPage.Visible = false;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = true;
-            cleanupPage.BringToFront();
-            StyleNavigationButton(monitorViewButton, false);
-            StyleNavigationButton(reportViewButton, false);
-            StyleNavigationButton(speedTestViewButton, false);
-            StyleNavigationButton(systemViewButton, false);
-            StyleNavigationButton(memoryViewButton, false);
-            StyleNavigationButton(cleanupViewButton, true);
-            StyleNavigationButton(settingsViewButton, false);
-        }
-
-        private void ShowSystemView()
-        {
-            overviewHeader.Visible = false;
-            settingsPage.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = false;
-            speedTestPage.Visible = false;
-            systemPage.Visible = true;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = false;
-            systemPage.BringToFront();
-            StyleNavigationButton(monitorViewButton, false);
-            StyleNavigationButton(reportViewButton, false);
-            StyleNavigationButton(speedTestViewButton, false);
-            StyleNavigationButton(systemViewButton, false);
-            StyleNavigationButton(memoryViewButton, false);
-            StyleNavigationButton(cleanupViewButton, false);
-            StyleNavigationButton(settingsViewButton, false);
-            StyleNavigationButton(systemViewButton, true);
-        }
-
-        private void ShowSettingsView()
-        {
-            overviewHeader.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = false;
-            speedTestPage.Visible = false;
-            systemPage.Visible = false;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = false;
-            settingsPage.Visible = true;
-            settingsPage.BringToFront();
-            StyleNavigationButton(monitorViewButton, false);
-            StyleNavigationButton(reportViewButton, false);
-            StyleNavigationButton(speedTestViewButton, false);
-            StyleNavigationButton(memoryViewButton, false);
-            StyleNavigationButton(cleanupViewButton, false);
-            StyleNavigationButton(settingsViewButton, true);
-            StyleNavigationButton(systemViewButton, false);
-        }
-
-        private static void StyleNavigationButton(GlassButton button, bool active)
-        {
-            button.BackColor = active ? LiquidGlassTheme.NavigationActive : LiquidGlassTheme.NavigationInactive;
-            button.ForeColor = active ? Color.White : LiquidGlassTheme.SecondaryText;
-        }
-
-        private void UpdateOverviewMonitoringPill()
-        {
-            string key = monitoring ? (awaitingInitialSample ? "StartingMonitoring" : "Monitoring") : "StoppedShort";
-            Color color = monitoring ? (awaitingInitialSample ? LiquidGlassTheme.Sapphire : LiquidGlassTheme.Good) : LiquidGlassTheme.SecondaryText;
-            overviewMonitoringText.Text = Localization.Get(language, key);
-            overviewMonitoringText.ForeColor = color;
-            overviewMonitoringDot.Color = color;
-            overviewMonitoringDot.Invalidate();
-            overviewMonitoringPill.Invalidate();
-        }
-
-        private void StartStopClicked(object sender, EventArgs e)
-        {
-            if (loadLatencyInProgress) return;
-            long now = Stopwatch.GetTimestamp();
-            if (!MonitoringSessionPolicy.ShouldAcceptToggle(lastStartStopActionTicks, now, Stopwatch.Frequency, SystemInformation.DoubleClickTime)) return;
-            lastStartStopActionTicks = now;
-            if (!monitoring)
-                StartMonitoring();
-            else if (MonitoringSessionPolicy.CanStop(monitoring, !awaitingInitialSample))
-                StopMonitoring();
-        }
-
-        private void LoadLatencyClicked(object sender, EventArgs e)
-        {
-            if (loadLatencyInProgress || reportPreparing || updateInstallStarted) return;
-
-            loadLatencyInProgress = true;
-            loadLatencyButton.Enabled = false;
-            startStopButton.Enabled = false;
-            copyReportButton.Enabled = false;
-            routeTraceButton.Enabled = false;
-            openLogsButton.Enabled = false;
-            aiButton.Enabled = false;
-            aiSettingsButton.Enabled = false;
-            disconnectAiButton.Enabled = false;
-            languageSelector.Enabled = false;
-            monitorViewButton.Enabled = false;
-            reportViewButton.Enabled = false;
-            speedTestViewButton.Enabled = false;
-            bool resumeMonitoring = monitoring && timer != null;
-            bool sessionMarkerStarted = false;
-            string outcome = "not-started";
-            try
-            {
-                Func<Task<bool>> beforeStart = async delegate()
-                {
-                    if (!resumeMonitoring) return true;
-                    if (timer != null) timer.Change(Timeout.Infinite, Timeout.Infinite);
-                    statusLabel.Text = Localization.Get(language, "LoadPreparing");
-                    int wait = 0;
-                    while (Interlocked.CompareExchange(ref sampling, 0, 0) != 0 && wait < 30000)
-                    {
-                        await Task.Delay(100);
-                        wait += 100;
-                    }
-                    if (Interlocked.CompareExchange(ref sampling, 0, 0) != 0 || IsDisposed) return false;
-                    lock (samplesGate) loadLatencyMarkers.Add(new LoadLatencySessionMarker { Timestamp = DateTimeOffset.Now, Kind = "start", Outcome = "running" });
-                    sessionMarkerStarted = true;
-                    return true;
-                };
-
-                using (LoadLatencyTestDialog dialog = new LoadLatencyTestDialog(language, beforeStart))
-                {
-                    dialog.ShowDialog(this);
-                    if (dialog.Result != null) outcome = dialog.Result.Outcome;
-                }
-            }
-            catch
-            {
-                outcome = "unavailable";
-                GlassMessageDialog.Show(this, Localization.Get(language, "LoadRuntimeUnavailable"), Localization.Get(language, "LoadTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-            finally
-            {
-                if (resumeMonitoring && sessionMarkerStarted)
-                {
-                    lock (samplesGate) loadLatencyMarkers.Add(new LoadLatencySessionMarker { Timestamp = DateTimeOffset.Now, Kind = "end", Outcome = outcome });
-                }
-                if (resumeMonitoring && monitoring && timer != null) timer.Change(5000, 5000);
-                loadLatencyInProgress = false;
-                if (!IsDisposed)
-                {
-                    ApplyLanguage();
-                    if (!monitoring) startStopButton.Enabled = !reportPreparing && !updateInstallStarted;
-                    copyReportButton.Enabled = reportReady;
-                    routeTraceButton.Enabled = !routeTraceInProgress;
-                    loadLatencyButton.Enabled = !reportPreparing && !updateInstallStarted;
-                    openLogsButton.Enabled = true;
-                    aiSettingsButton.Enabled = true;
-                    aiButton.Enabled = !aiSignInInProgress && !aiDisconnectInProgress;
-                    disconnectAiButton.Enabled = ChatGptPlanClient.IsConnected && !aiSignInInProgress && !aiDisconnectInProgress;
-                    languageSelector.Enabled = true;
-                    monitorViewButton.Enabled = true;
-                    reportViewButton.Enabled = true;
-                    speedTestViewButton.Enabled = true;
-                    if (monitoring) statusLabel.Text = Localization.Get(language, "Running");
-                }
-            }
-        }
-
-        private void AiButtonClicked(object sender, EventArgs e)
-        {
-            DialogResult consent = GlassMessageDialog.Show(this, Localization.Get(language, "AIConsentPrompt"),
-                Localization.Get(language, "AIConsentTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-            if (consent != DialogResult.Yes) return;
-            aiSignInInProgress = true;
-            aiButton.Enabled = false;
-            disconnectAiButton.Enabled = false;
-            aiStatusLabel.Text = Localization.Get(language, "AISigningIn");
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                string message = null;
-                bool success = false;
-                try { message = ChatGptPlanClient.Connect(); success = true; }
-                catch (Exception exception) { message = exception.Message; }
-                SafeBeginInvoke(delegate
-                {
-                    aiSignInInProgress = false;
-                    aiButton.Enabled = true;
-                    disconnectAiButton.Enabled = ChatGptPlanClient.IsConnected;
-                    aiStatusLabel.Text = Localization.Get(language, CurrentAiStatusKey());
-                    if (success) GlassMessageDialog.Show(this, Localization.Get(language, "AIConnectSuccess"), Localization.Get(language, "AIConnectedStatus"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    else GlassMessageDialog.Show(this, Localization.Get(language, "AIConnectFailure"), Localization.Get(language, "AIUnavailable"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                });
-            });
-        }
-
-        private void AiSettingsClicked(object sender, EventArgs e)
-        {
-            using (AiProviderSettingsForm dialog = new AiProviderSettingsForm(language))
-            {
-                if (dialog.ShowDialog(this) == DialogResult.OK)
-                {
-                    aiStatusLabel.Text = Localization.Get(language, CurrentAiStatusKey());
-                }
-            }
-        }
-
-        private string CurrentAiStatusKey()
-        {
-            if (AiProviderClient.IsConfigured) return "AIProviderReady";
-            return ChatGptPlanClient.IsConnected ? "AIConnectedStatus" : "AINotConnectedStatus";
-        }
-
-        private void DisconnectAiClicked(object sender, EventArgs e)
-        {
-            aiDisconnectInProgress = true;
-            aiButton.Enabled = false;
-            disconnectAiButton.Enabled = false;
-            aiStatusLabel.Text = Localization.Get(language, "AIDisconnecting");
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                bool disconnected = true;
-                try { ChatGptPlanClient.Disconnect(); }
-                catch { disconnected = false; }
-                SafeBeginInvoke(delegate
-                {
-                    aiDisconnectInProgress = false;
-                    aiButton.Enabled = true;
-                    aiStatusLabel.Text = Localization.Get(language, CurrentAiStatusKey());
-                    GlassMessageDialog.Show(this, Localization.Get(language, disconnected ? "AIDisconnectSuccess" : "AIRevocationNote"), Localization.Get(language, "DisconnectChatGPT"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                });
-            });
-        }
-
-        private void StartMonitoring()
-        {
-            DialogResult eventConsent = GlassMessageDialog.Show(this, Localization.Get(language, "CollectWindowsEventsPrompt"),
-                Localization.Get(language, "AppTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-            bool collectWindowsEvents = eventConsent == DialogResult.Yes;
-            lock (samplesGate) { samples.Clear(); loadLatencyMarkers.Clear(); }
-            reportPreparing = false;
-            reportReady = false;
-            reportAiAttempted = false;
-            reportAiFailed = false;
-            reportAiExplanation = null;
-            reportAiProvider = null;
-            reportAiFailureDetails = null;
-            reportAiDismissed = false;
-            grid.Rows.Clear();
-            latencyChart.SetSamples(new List<Sample>());
-            diagnosisBox.Clear();
-            ResetMetrics();
-            nextDnsCheck = DateTimeOffset.MinValue;
-            monitoring = true;
-            awaitingInitialSample = true;
-            startStopButton.Enabled = false;
-            startStopButton.Text = Localization.Get(language, "StartingMonitoring");
-            startStopButton.BackColor = LiquidGlassTheme.Sapphire;
-            statusLabel.ForeColor = LiquidGlassTheme.Good;
-            statusLabel.Text = Localization.Get(language, "Running");
-            overviewSummary.Text = Localization.Get(language, "ActiveMonitoringSummary");
-            UpdateOverviewMonitoringPill();
-            ShowMonitorView();
-            WindowsNetworkEvents.BeginSession(DateTimeOffset.Now, collectWindowsEvents);
-            WifiTelemetryReader.BeginSession();
-            timer = new System.Threading.Timer(SampleTick, null, 0, 5000);
-        }
-
-        private void StopMonitoring()
-        {
-            monitoring = false;
-            awaitingInitialSample = false;
-            UpdateOverviewMonitoringPill();
-            reportPreparing = true;
-            reportReady = false;
-            reportAiAttempted = false;
-            reportAiFailed = false;
-            reportAiExplanation = null;
-            reportAiProvider = null;
-            reportAiFailureDetails = null;
-            reportAiDismissed = false;
-            if (timer != null)
-            {
-                timer.Dispose();
-                timer = null;
-            }
-            startStopButton.Enabled = false;
-            statusLabel.Text = Localization.Get(language, "Stopping");
-            statusLabel.ForeColor = LiquidGlassTheme.MutedText;
-            overviewSummary.Text = Localization.Get(language, "ReportPreparing");
-
-            // Show a local report from the samples already collected immediately. The current
-            // network probe may still be finishing; its final sample is merged below.
-            List<Sample> initialCopy;
-            lock (samplesGate) initialCopy = new List<Sample>(samples);
-            AppLanguage reportLanguage = language;
-            DiagnosticEngine.Analyze(initialCopy, reportLanguage);
-            reportPreparing = false;
-            reportReady = true;
-            reportAiAttempted = false;
-            reportAiFailed = false;
-            reportAiExplanation = null;
-            reportAiProvider = null;
-            aiAnalysisInProgress = false;
-            ApplyLanguage();
-            ShowReportView();
-            startStopButton.Enabled = false;
-            loadLatencyButton.Enabled = false;
-
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                int wait = 0;
-                while (Interlocked.CompareExchange(ref sampling, 0, 0) != 0 && wait < 12000)
-                {
-                    Thread.Sleep(100);
-                    wait += 100;
-                }
-
-                List<Sample> copy;
-                lock (samplesGate) copy = new List<Sample>(samples);
-                string report = DiagnosticEngine.Analyze(copy, reportLanguage);
-                AiProviderSettings alternativeProvider = AiProviderClient.Load();
-                bool explainWithAlternative = alternativeProvider.Provider != AiProvider.None;
-                bool explainWithChatGpt = !explainWithAlternative && ChatGptPlanClient.IsConnected;
-                SafeBeginInvoke(delegate
-                {
-                    reportPreparing = false;
-                    reportReady = true;
-                    reportAiAttempted = explainWithAlternative || explainWithChatGpt;
-                    reportAiFailed = false;
-                    reportAiExplanation = null;
-                    reportAiFailureDetails = null;
-                    reportAiProvider = null;
-                    aiAnalysisInProgress = explainWithAlternative || explainWithChatGpt;
-                    if (copy.Count > 0) UpdateMetricValues(copy[copy.Count - 1]);
-                    diagnosisBox.Text = BuildLocalizedLocalReport(copy);
-                    ApplyLanguage();
-                    ShowReportView();
-                    startStopButton.Enabled = true;
-                    loadLatencyButton.Enabled = true;
-                });
-                string explanation = null;
-                string providerName = null;
-                string failureDetails = null;
-                bool explanationFailed = false;
-                if (explainWithChatGpt || explainWithAlternative)
-                {
-                    SafeBeginInvoke(delegate { aiStatusLabel.Text = Localization.Get(language, "AIAnalyzingStatus"); });
-                    try
-                    {
-                        explanation = explainWithChatGpt ? ChatGptPlanClient.Explain(copy, reportLanguage) : AiProviderClient.Explain(copy, reportLanguage);
-                        providerName = explainWithChatGpt ? "ChatGPT" : alternativeProvider.Provider.ToString();
-                        report += Environment.NewLine + Localization.Format(reportLanguage, "AIExplanationHeader") + " (" + providerName + ")" + Environment.NewLine + explanation;
-                    }
-                    catch (Exception error)
-                    {
-                        explanationFailed = true;
-                        failureDetails = error.Message;
-                        report += Environment.NewLine + Localization.Get(reportLanguage, "AIFailedPrefix") + Environment.NewLine + failureDetails;
-                    }
-                }
-                else
-                    report += Environment.NewLine + Localization.Get(reportLanguage, "AIDataNotice");
-                SafeBeginInvoke(delegate
-                {
-                    reportPreparing = false;
-                    reportReady = true;
-                    reportAiAttempted = explainWithAlternative || explainWithChatGpt;
-                    reportAiFailed = explanationFailed;
-                    reportAiExplanation = explanation;
-                    reportAiProvider = providerName;
-                    reportAiFailureDetails = failureDetails;
-                    reportAiLanguage = reportLanguage;
-                    aiAnalysisInProgress = false;
-                    startStopButton.Enabled = true;
-                    copyReportButton.Enabled = true;
-                    ShowReportView();
-                    ApplyLanguage();
-                    OfferPendingUpdate();
-                });
-            });
-        }
-
-        private void SampleTick(object state)
-        {
-            if (!monitoring || Interlocked.Exchange(ref sampling, 1) != 0) return;
-            Sample sample = null;
-            try
-            {
-                DateTimeOffset now = DateTimeOffset.Now;
-                bool checkDns = now >= nextDnsCheck;
-                if (checkDns) nextDnsCheck = now.AddSeconds(60);
-
-                List<Sample> previous;
-                lock (samplesGate) previous = new List<Sample>(samples);
-                sample = NetworkProbe.Capture(previous, now, checkDns);
-                lock (samplesGate) samples.Add(sample);
-                CsvLogger.Write(sample);
-            }
-            catch
-            {
-                sample = new Sample();
-                sample.Timestamp = DateTimeOffset.Now;
-                sample.WifiState = "Unavailable";
-                sample.GatewayPingStatus = "Unavailable";
-                sample.InternetPingStatus = "Unavailable";
-                sample.HttpsStatus = "Unavailable";
-                sample.DnsStatus = "Unavailable";
-                sample.Connectivity = "Degraded";
-                sample.Events = "ProbeError";
-                lock (samplesGate) samples.Add(sample);
-                try { CsvLogger.Write(sample); } catch { }
-            }
-            finally
-            {
-                Interlocked.Exchange(ref sampling, 0);
-            }
-
-            if (sample != null && monitoring)
-            {
-                Sample captured = sample;
-                SafeBeginInvoke(delegate { AddSampleToUi(captured); });
-            }
-        }
-
-        private void AddSampleToUi(Sample sample)
-        {
-            if (awaitingInitialSample && monitoring)
-            {
-                awaitingInitialSample = false;
-                startStopButton.Text = Localization.Get(language, "Stop");
-                startStopButton.BackColor = LiquidGlassTheme.Danger;
-                startStopButton.Enabled = true;
-                UpdateOverviewMonitoringPill();
-            }
-            UpdateMetricValues(sample);
-            statusLabel.Text = ConnectivityLabel(sample.Connectivity, language);
-            overviewSummary.Text = NextStepSummary(sample, language);
-            grid.Rows.Insert(0, FormatSampleGridRow(sample, language));
-            if (grid.Rows.Count > 1000) grid.Rows.RemoveAt(grid.Rows.Count - 1);
-            List<Sample> chartSamples;
-            lock (samplesGate) chartSamples = new List<Sample>(samples);
-            latencyChart.SetSamples(chartSamples);
-        }
-
-        private static string ConnectivityLabel(string connectivity, AppLanguage language)
-        {
-            bool ro = language == AppLanguage.Romanian;
-            if (connectivity == "OutageSuspected") return ro ? "Conexiune Ã®ntreruptÄƒ â€” verificÄƒ traseul" : "Connection interruption suspected";
-            if (connectivity == "Degraded") return ro ? "Conexiune cu probleme" : "Connection needs attention";
-            if (connectivity == "Partial") return ro ? "RÄƒspuns parÈ›ial â€” verificÄƒrile diferÄƒ" : "Partial reachability â€” checks disagree";
-            return ro ? "Conexiune disponibilÄƒ" : "Connection available";
-        }
-
-        private static string NextStepSummary(Sample sample, AppLanguage language)
-        {
-            bool ro = language == AppLanguage.Romanian;
-            string events = sample.Events ?? "";
-            if (sample.Connectivity == "OutageSuspected")
-                return ro ? "Nu au rÄƒspuns probele externe È™i HTTPS. VerificÄƒ dacÄƒ dispozitivele conectate la aceeaÈ™i reÈ›ea au aceeaÈ™i problemÄƒ." : "External targets and HTTPS did not respond. Check whether other devices on this network have the same issue.";
-            if (sample.CaptivePortalSuspected)
-                return ro ? "RÄƒspunsurile HTTPS sugereazÄƒ o redirecÈ›ionare sau interceptare. VerificÄƒ autentificarea Ã®n reÈ›ea; indiciul nu confirmÄƒ un portal captiv." : "HTTPS responses suggest redirection or interception. Check network sign-in; this clue does not confirm a captive portal.";
-            if (events.IndexOf("DNSFailure", StringComparison.Ordinal) >= 0)
-                return ro ? "DNS nu a rezolvat toate numele de test. DacÄƒ probele cÄƒtre IP rÄƒspund, verificÄƒ DNS-ul sau VPN-ul." : "DNS did not resolve every test name. If IP probes respond, check DNS or VPN settings.";
-            if (sample.Connectivity == "Partial")
-                return ro ? "Unele verificÄƒri rÄƒspund, altele nu. LasÄƒ monitorul pornit pentru a vedea dacÄƒ diferenÈ›a se repetÄƒ." : "Some checks respond and others do not. Keep monitoring to see whether the difference repeats.";
-            if (sample.Connectivity == "Degraded")
-                return ro ? "A apÄƒrut un indiciu de degradare. PÄƒstreazÄƒ monitorizarea pÃ¢nÄƒ cÃ¢nd problema se reproduce sau trece." : "A degradation clue was observed. Keep monitoring until the issue repeats or passes.";
-            return ro ? "Probe independente cÄƒtre Internet au rÄƒspuns. ContinuÄƒ monitorizarea dacÄƒ problema apare intermitent." : "Independent Internet checks responded. Keep monitoring if the issue is intermittent.";
-        }
-
-        private static string FormatProbe(double? latency, string status, AppLanguage language)
-        {
-            return latency.HasValue ? latency.Value.ToString("0.0", CultureInfo.InvariantCulture) + " ms" : Localization.Status(language, status);
-        }
-
-        internal static string FormatInternetCardValue(Sample sample, AppLanguage language)
-        {
-            if (sample.InternetTargetSucceeded.HasValue && sample.InternetTargetAttempted.HasValue)
-                return sample.InternetTargetSucceeded.Value.ToString(CultureInfo.InvariantCulture) + "/" + sample.InternetTargetAttempted.Value.ToString(CultureInfo.InvariantCulture) + " " + Localization.Get(language, "MetricTargetsShort");
-            if (sample.HttpsStatus == "Success") return Localization.Get(language, "Connected");
-            return FormatProbe(sample.InternetLatencyMs, sample.InternetPingStatus, language);
-        }
-
-        internal static string FormatInternetCardDetail(Sample sample, AppLanguage language)
-        {
-            string median = FormatProbe(sample.InternetLatencyMs, sample.InternetPingStatus, language);
-            int attempted = sample.Ipv6TargetResults == null ? 0 : sample.Ipv6TargetResults.Count(delegate(InternetTargetObservation result) { return result.Status != "Unavailable"; });
-            int succeeded = sample.Ipv6TargetResults == null ? 0 : sample.Ipv6TargetResults.Count(delegate(InternetTargetObservation result) { return result.Status == "Success"; });
-            string ipv6 = attempted == 0 ? "IPv6 " + Localization.Get(language, "NoValue") : "IPv6 " + succeeded.ToString(CultureInfo.InvariantCulture) + "/" + attempted.ToString(CultureInfo.InvariantCulture);
-            return median + " Â· " + ipv6;
-        }
-
-        private static string FormatInternetProbe(Sample sample, AppLanguage language)
-        {
-            if (sample.InternetTargetSucceeded.HasValue && sample.InternetTargetAttempted.HasValue)
-            {
-                int ipv6Attempted = sample.Ipv6TargetResults == null ? 0 : sample.Ipv6TargetResults.Count(delegate(InternetTargetObservation result) { return result.Status != "Unavailable"; });
-                int ipv6Succeeded = sample.Ipv6TargetResults == null ? 0 : sample.Ipv6TargetResults.Count(delegate(InternetTargetObservation result) { return result.Status == "Success"; });
-                string median = Localization.Get(language, "Median");
-                string noValue = Localization.Get(language, "NoValue");
-                string v4 = sample.InternetTargetSucceeded.Value.ToString(CultureInfo.InvariantCulture) + "/" + sample.InternetTargetAttempted.Value.ToString(CultureInfo.InvariantCulture) +
-                    " IPv4; " + median + " " + FormatProbe(sample.InternetLatencyMs, sample.InternetPingStatus, language);
-                string v6 = ipv6Attempted == 0 ? "IPv6 " + noValue : "IPv6 " + ipv6Succeeded.ToString(CultureInfo.InvariantCulture) + "/" + ipv6Attempted.ToString(CultureInfo.InvariantCulture) +
-                    "; " + median + " " + FormatProbe(sample.Ipv6LatencyMs, sample.Ipv6LatencyMs.HasValue ? "Success" : "Unavailable", language);
-                return v4 + "; " + v6;
-            }
-            return FormatProbe(sample.InternetLatencyMs, sample.InternetPingStatus, language);
-        }
-
-        private static string Format(double? value)
-        {
-            return value.HasValue ? value.Value.ToString("0.0", CultureInfo.InvariantCulture) : "n/a";
-        }
-
-        private void OpenLogsClicked(object sender, EventArgs e)
-        {
-            DateTime now = DateTime.UtcNow;
-            if (!ShouldLaunchLogs(now, ref lastOpenLogsLaunchUtc)) return;
-            try
-            {
-                Directory.CreateDirectory(CsvLogger.LogDirectory);
-                Process.Start(new ProcessStartInfo("explorer.exe", "\"" + CsvLogger.LogDirectory + "\"") { UseShellExecute = true });
-            }
-                    catch (Exception)
-            {
-                        GlassMessageDialog.Show(Localization.Get(language, "OpenLogsError"), Localization.Get(language, "AppTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        }
-
-        internal static bool ShouldLaunchLogs(DateTime nowUtc, ref DateTime lastLaunchUtc)
-        {
-            if ((nowUtc - lastLaunchUtc).TotalMilliseconds < 1200) return false;
-            lastLaunchUtc = nowUtc;
-            return true;
-        }
-
-        private void RouteTraceClicked(object sender, EventArgs e)
-        {
-            DialogResult confirmation = GlassMessageDialog.Show(this, Localization.Get(language, "RouteTraceConfirmPrompt"),
-                Localization.Get(language, "RouteTraceConfirmTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-            if (confirmation != DialogResult.Yes) return;
-            routeTraceInProgress = true;
-            routeTraceButton.Enabled = false;
-            statusLabel.Text = Localization.Get(language, "RouteTraceRunning");
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                string result;
-                try { result = RouteTrace.Run(language); }
-                catch (Exception) { result = Localization.Get(language, "RouteTraceError"); }
-                SafeBeginInvoke(delegate
-                {
-                    routeTraceInProgress = false;
-                    routeTraceButton.Enabled = true;
-                    ApplyLanguage();
-                    ShowRouteTraceResult(result);
-                });
-            });
-        }
-
-        private void ShowRouteTraceResult(string result)
-        {
-            List<RouteTraceHop> hops = RouteTrace.ParseHops(result);
-            string target = RouteTrace.SelectedTarget;
-            string summary = RouteTrace.Summarize(hops, target, language);
-            bool reachedTarget = hops.Count > 0 && hops[hops.Count - 1].Responded &&
-                !String.IsNullOrWhiteSpace(hops[hops.Count - 1].Address) &&
-                hops[hops.Count - 1].Address.IndexOf(target, StringComparison.OrdinalIgnoreCase) >= 0;
-            bool anyResponse = hops.Any(delegate(RouteTraceHop hop) { return hop.Responded; });
-            using (Form dialog = new Form())
-            {
-                dialog.Text = Localization.Get(language, "RouteTraceDialogTitle") + " - " + target;
-                dialog.StartPosition = FormStartPosition.CenterParent;
-                dialog.FormBorderStyle = FormBorderStyle.None;
-                dialog.Size = new Size(930, 660);
-                dialog.MinimumSize = new Size(740, 520);
-                dialog.BackColor = LiquidGlassTheme.Window;
-                dialog.Font = new Font("Segoe UI", 9F);
-
-                TableLayoutPanel layout = new TableLayoutPanel
-                {
-                    Dock = DockStyle.Fill,
-                    BackColor = LiquidGlassTheme.Window,
-                    Padding = new Padding(12),
-                    ColumnCount = 1,
-                    RowCount = 5
-                };
-                layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 64F));
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 68F));
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 76F));
-                layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 56F));
-                dialog.Controls.Add(layout);
-
-                Panel titleBar = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.WindowRaised, Padding = new Padding(18, 8, 10, 4) };
-                Label title = new Label
-                {
-                    Text = Localization.Get(language, "RouteTraceDialogTitle"),
-                    Location = new Point(16, 6),
-                    Size = new Size(610, 27),
-                    Font = new Font("Segoe UI Semibold", 15F, FontStyle.Bold),
-                    ForeColor = LiquidGlassTheme.Text,
-                    AutoEllipsis = true
-                };
-                Label subtitle = new Label
-                {
-                    Text = Localization.Format(language, "RouteTraceSubtitle", target),
-                    Location = new Point(18, 34),
-                    Size = new Size(610, 19),
-                    Font = new Font("Segoe UI", 8.5F),
-                    ForeColor = LiquidGlassTheme.MutedText,
-                    AutoEllipsis = true
-                };
-                GlassButton titleClose = new GlassButton
-                {
-                    Text = "Ã—",
-                    Size = new Size(38, 38),
-                    Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                    BackColor = LiquidGlassTheme.GlassInset,
-                    ForeColor = LiquidGlassTheme.Text,
-                    Font = new Font("Segoe UI", 16F),
-                    Cursor = Cursors.Hand
-                };
-                titleClose.Location = new Point(Math.Max(18, titleBar.ClientSize.Width - 52), 9);
-                titleBar.Resize += delegate { titleClose.Location = new Point(Math.Max(18, titleBar.ClientSize.Width - 52), 9); };
-                titleClose.Click += delegate { dialog.Close(); };
-                titleBar.Controls.Add(title);
-                titleBar.Controls.Add(subtitle);
-                titleBar.Controls.Add(titleClose);
-                titleBar.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(dialog); };
-                title.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(dialog); };
-                subtitle.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(dialog); };
-                layout.Controls.Add(titleBar, 0, 0);
-
-                SoftSurfacePanel privacy = new SoftSurfacePanel
-                {
-                    Dock = DockStyle.Fill,
-                    CornerRadius = 15,
-                    BorderColor = LiquidGlassTheme.Stroke,
-                    Padding = new Padding(16, 8, 16, 8),
-                    Margin = new Padding(0, 5, 0, 4)
-                };
-                Label privacyText = new Label
-                {
-                    Dock = DockStyle.Fill,
-                    Text = Localization.Get(language, "RouteTracePrivacyNote"),
-                    ForeColor = LiquidGlassTheme.SecondaryText,
-                    Font = new Font("Segoe UI", 9F),
-                    TextAlign = ContentAlignment.MiddleLeft,
-                    AutoEllipsis = true
-                };
-                privacy.Controls.Add(privacyText);
-                layout.Controls.Add(privacy, 0, 1);
-
-                SoftSurfacePanel summaryCard = new SoftSurfacePanel
-                {
-                    Dock = DockStyle.Fill,
-                    CornerRadius = 16,
-                    BorderColor = LiquidGlassTheme.Stroke,
-                    Padding = new Padding(15, 8, 15, 7),
-                    Margin = new Padding(0, 3, 0, 4)
-                };
-                Label stateDot = new Label
-                {
-                    Text = "â—",
-                    Location = new Point(15, 20),
-                    Size = new Size(20, 22),
-                    Font = new Font("Segoe UI", 11F, FontStyle.Bold),
-                    ForeColor = reachedTarget ? LiquidGlassTheme.Good : (anyResponse ? LiquidGlassTheme.Warning : LiquidGlassTheme.MutedText),
-                    TextAlign = ContentAlignment.MiddleCenter
-                };
-                Label summaryLabel = new Label
-                {
-                    Text = summary,
-                    Location = new Point(42, 11),
-                    Size = new Size(650, 27),
-                    Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold),
-                    ForeColor = LiquidGlassTheme.Text,
-                    AutoEllipsis = true
-                };
-                Label hopCount = new Label
-                {
-                    Text = Localization.Get(language, "RouteTraceHopCount") + "  Â·  " + hops.Count.ToString(CultureInfo.InvariantCulture),
-                    Location = new Point(43, 38),
-                    Size = new Size(420, 17),
-                    Font = new Font("Segoe UI", 8F),
-                    ForeColor = LiquidGlassTheme.MutedText,
-                    AutoEllipsis = true
-                };
-                summaryCard.Controls.Add(stateDot);
-                summaryCard.Controls.Add(summaryLabel);
-                summaryCard.Controls.Add(hopCount);
-                layout.Controls.Add(summaryCard, 0, 2);
-
-                SoftSurfacePanel resultsCard = new SoftSurfacePanel
-                {
-                    Dock = DockStyle.Fill,
-                    CornerRadius = 18,
-                    BorderColor = LiquidGlassTheme.Stroke,
-                    Padding = new Padding(10),
-                    Margin = new Padding(0, 3, 0, 4)
-                };
-                DataGridView grid = new DataGridView
-                {
-                    Dock = DockStyle.Fill,
-                    BorderStyle = BorderStyle.None,
-                    BackgroundColor = LiquidGlassTheme.WindowRaised,
-                    GridColor = Color.FromArgb(42, 54, 70),
-                    RowHeadersVisible = false,
-                    ColumnHeadersVisible = true,
-                    EnableHeadersVisualStyles = false,
-                    ColumnHeadersHeight = 38,
-                    ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
-                    RowTemplate = { Height = 36 },
-                    AllowUserToAddRows = false,
-                    AllowUserToDeleteRows = false,
-                    AllowUserToResizeRows = false,
-                    AllowUserToResizeColumns = false,
-                    ReadOnly = true,
-                    MultiSelect = false,
-                    SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-                    AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None,
-                    ScrollBars = ScrollBars.Vertical,
-                    Font = new Font("Segoe UI", 9F),
-                    CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
-                    ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
-                    DefaultCellStyle = new DataGridViewCellStyle
-                    {
-                        BackColor = LiquidGlassTheme.WindowRaised,
-                        ForeColor = LiquidGlassTheme.Text,
-                        SelectionBackColor = Color.FromArgb(255, 35, 54, 78),
-                        SelectionForeColor = LiquidGlassTheme.Text,
-                        Padding = new Padding(8, 2, 8, 2)
-                    },
-                    AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.FromArgb(255, 19, 25, 35), ForeColor = LiquidGlassTheme.Text, SelectionBackColor = Color.FromArgb(255, 35, 54, 78), SelectionForeColor = LiquidGlassTheme.Text }
-                };
-                grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(255, 24, 31, 43);
-                grid.ColumnHeadersDefaultCellStyle.ForeColor = LiquidGlassTheme.SecondaryText;
-                grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold);
-                grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "hop", HeaderText = Localization.Get(language, "RouteTraceColumnHop"), Width = 62, SortMode = DataGridViewColumnSortMode.NotSortable });
-                grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "probe1", HeaderText = Localization.Get(language, "RouteTraceColumnProbe1"), Width = 92, SortMode = DataGridViewColumnSortMode.NotSortable });
-                grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "probe2", HeaderText = Localization.Get(language, "RouteTraceColumnProbe2"), Width = 92, SortMode = DataGridViewColumnSortMode.NotSortable });
-                grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "probe3", HeaderText = Localization.Get(language, "RouteTraceColumnProbe3"), Width = 92, SortMode = DataGridViewColumnSortMode.NotSortable });
-                grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "address", HeaderText = Localization.Get(language, "RouteTraceColumnAddress"), AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, MinimumWidth = 120, SortMode = DataGridViewColumnSortMode.NotSortable });
-                grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "response", HeaderText = Localization.Get(language, "RouteTraceColumnResponse"), Width = 112, SortMode = DataGridViewColumnSortMode.NotSortable });
-                foreach (RouteTraceHop hop in hops)
-                {
-                    int row = grid.Rows.Add(hop.Number.ToString(CultureInfo.InvariantCulture), hop.Probe1, hop.Probe2, hop.Probe3,
-                        String.IsNullOrWhiteSpace(hop.Address) ? "â€”" : hop.Address,
-                        Localization.Get(language, hop.Responded ? "RouteTraceResponded" : "RouteTraceNoReply"));
-                    grid.Rows[row].Cells[5].Style.ForeColor = hop.Responded ? LiquidGlassTheme.Good : LiquidGlassTheme.Warning;
-                    if (!hop.Responded) grid.Rows[row].DefaultCellStyle.ForeColor = LiquidGlassTheme.MutedText;
-                }
-                grid.ClearSelection();
-                Label emptyState = new Label
-                {
-                    Dock = DockStyle.Fill,
-                    TextAlign = ContentAlignment.MiddleCenter,
-                    ForeColor = LiquidGlassTheme.SecondaryText,
-                    BackColor = LiquidGlassTheme.WindowRaised,
-                    Font = new Font("Segoe UI", 9.5F),
-                    Padding = new Padding(24),
-                    AutoEllipsis = true,
-                    Text = Localization.Get(language, "RouteTraceSummaryUnavailable")
-                };
-                grid.Visible = hops.Count > 0;
-                emptyState.Visible = hops.Count == 0;
-                resultsCard.Controls.Add(grid);
-                resultsCard.Controls.Add(emptyState);
-                layout.Controls.Add(resultsCard, 0, 3);
-
-                Panel footer = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
-                Label localLabel = new Label
-                {
-                    Text = Localization.Get(language, "RouteTraceLocalFooter"),
-                    Location = new Point(8, 18),
-                    Size = new Size(590, 24),
-                    ForeColor = LiquidGlassTheme.MutedText,
-                    Font = new Font("Segoe UI", 8F),
-                    AutoEllipsis = true
-                };
-                GlassButton close = new GlassButton
-                {
-                    Text = Localization.Get(language, "RouteTraceClose"),
-                    Size = new Size(112, 38),
-                    Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                    BackColor = LiquidGlassTheme.Sapphire,
-                    ForeColor = Color.FromArgb(9, 15, 24),
-                    Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold),
-                    Cursor = Cursors.Hand,
-                    DialogResult = DialogResult.OK
-                };
-                close.Location = new Point(Math.Max(8, footer.ClientSize.Width - close.Width - 6), 5);
-                footer.Resize += delegate
-                {
-                    close.Location = new Point(Math.Max(8, footer.ClientSize.Width - close.Width - 6), 5);
-                    localLabel.Width = Math.Max(80, close.Left - localLabel.Left - 14);
-                };
-                footer.Controls.Add(localLabel);
-                footer.Controls.Add(close);
-                layout.Controls.Add(footer, 0, 4);
-
-                dialog.AcceptButton = close;
-                dialog.CancelButton = close;
-                GlassWindowEffects.Attach(dialog, true);
-                dialog.ShowDialog(this);
-            }
-        }
-
-        private void CopyReportClicked(object sender, EventArgs e)
-        {
-            if (String.IsNullOrWhiteSpace(diagnosisBox.Text)) return;
-            bool ro = language == AppLanguage.Romanian;
-            using (Form dialog = new Form())
-            {
-                dialog.Text = ro ? "Previzualizare raport" : "Report preview";
-                dialog.StartPosition = FormStartPosition.CenterParent;
-                dialog.Size = new Size(840, 660);
-                dialog.MinimumSize = new Size(640, 480);
-                dialog.BackColor = LiquidGlassTheme.Window;
-                dialog.ForeColor = LiquidGlassTheme.Text;
-                dialog.Font = new Font("Segoe UI", 9F);
-
-                Label privacy = new Label
-                {
-                    Text = ro ? "Raportul rÄƒmÃ¢ne pe acest PC pÃ¢nÄƒ alegi CopiazÄƒ sau ExportÄƒ. Identificatorii sunt ascunÈ™i implicit." : "The report stays on this PC until you choose Copy or Export. Identifiers are hidden by default.",
-                    Dock = DockStyle.Top, Height = 42, Padding = new Padding(14, 12, 14, 4), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = LiquidGlassTheme.Window
-                };
-                CheckBox disclose = new CheckBox
-                {
-                    Text = ro ? "Include SSID È™i BSSID Ã®n raport" : "Include Wi-Fi SSID and BSSID in the report",
-                    Dock = DockStyle.Top, Height = 34, Padding = new Padding(14, 3, 4, 3), ForeColor = LiquidGlassTheme.Text, BackColor = LiquidGlassTheme.Window
-                };
-                TextBox preview = new TextBox
-                {
-                    Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both,
-                    WordWrap = false, BackColor = LiquidGlassTheme.Opaque(LiquidGlassTheme.GlassInset), ForeColor = LiquidGlassTheme.Text,
-                    Font = new Font("Consolas", 9F), BorderStyle = BorderStyle.FixedSingle
-                };
-                Panel actions = new Panel { Dock = DockStyle.Bottom, Height = 56, Padding = new Padding(12), BackColor = LiquidGlassTheme.Window };
-                GlassButton cancel = CreateNavigationButton(ro ? "ÃŽnchide" : "Close");
-                GlassButton export = CreateNavigationButton(ro ? "ExportÄƒâ€¦" : "Exportâ€¦");
-                GlassButton copy = CreatePrimaryButton(ro ? "CopiazÄƒ" : "Copy", 112, 34);
-                Label copyStatus = new Label { Location = new Point(12, 17), Size = new Size(240, 22), ForeColor = LiquidGlassTheme.MutedText, BackColor = LiquidGlassTheme.Window, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
-                cancel.DialogResult = DialogResult.Cancel;
-                cancel.Anchor = AnchorStyles.Right | AnchorStyles.Top;
-                export.Anchor = AnchorStyles.Right | AnchorStyles.Top;
-                copy.Anchor = AnchorStyles.Right | AnchorStyles.Top;
-                actions.Controls.Add(cancel); actions.Controls.Add(export); actions.Controls.Add(copy);
-                Action refreshPreview = delegate
-                {
-                    List<Sample> session;
-                    lock (samplesGate) session = new List<Sample>(samples);
-                    preview.Text = ReportExportFormatter.BuildPreview(reportReady ? BuildLocalizedReport(session) : diagnosisBox.Text, session, disclose.Checked, language);
-                };
-                disclose.CheckedChanged += delegate { refreshPreview(); };
-                refreshPreview();
-                actions.Resize += delegate
-                {
-                    cancel.Location = new Point(actions.ClientSize.Width - cancel.Width, 8);
-                    export.Location = new Point(cancel.Left - export.Width - 8, 8);
-                    copy.Location = new Point(export.Left - copy.Width - 8, 8);
-                    copyStatus.Width = Math.Max(0, copy.Left - copyStatus.Left - 12);
-                };
-                copy.Click += delegate
-                {
-                    try
-                    {
-                        Clipboard.SetText(preview.Text);
-                        copyStatus.Text = ro ? "Raportul a fost copiat." : "Report copied.";
-                        copyStatus.ForeColor = LiquidGlassTheme.Good;
-                    }
-                    catch (Exception ex)
-                    {
-                        copyStatus.Text = ex.Message;
-                        copyStatus.ForeColor = LiquidGlassTheme.Danger;
-                    }
-                };
-                export.Click += delegate
-                {
-                    using (SaveFileDialog save = new SaveFileDialog { Filter = "Text report (*.txt)|*.txt", DefaultExt = "txt", AddExtension = true, FileName = "network-diagnostic-report.txt", Title = ro ? "ExportÄƒ raportul" : "Export report" })
-                    {
-                        if (save.ShowDialog(dialog) != DialogResult.OK) return;
-                        try { File.WriteAllText(save.FileName, preview.Text, new UTF8Encoding(true)); }
-                        catch (Exception ex) { copyStatus.Text = ex.Message; copyStatus.ForeColor = LiquidGlassTheme.Danger; }
-                    }
-                };
-                actions.Controls.Add(copyStatus);
-                dialog.Controls.Add(preview); dialog.Controls.Add(actions); dialog.Controls.Add(disclose); dialog.Controls.Add(privacy);
-                dialog.CancelButton = cancel;
-                GlassWindowEffects.Attach(dialog, true);
-                dialog.ShowDialog(this);
-            }
-        }
-
-        private void MainFormClosing(object sender, FormClosingEventArgs e)
-        {
-            monitoring = false;
-            if (updateCheckTimer != null) updateCheckTimer.Stop();
-            if (timer != null)
-            {
-                timer.Dispose();
-                timer = null;
-            }
-            try
-            {
-                if (IsAutomaticCleanupOnExitEnabled())
-                {
-                    int skippedBrowsers;
-                    cleanupPage.CleanAutomaticOnExit(out skippedBrowsers);
-                }
-            }
-            catch { }
-        }
-
-        private static void EnsureDefaultStartupSetting()
-        {
-            try
-            {
-                using (RegistryKey settings = Registry.CurrentUser.CreateSubKey(@"Software\NetworkSystemMonitor"))
-                {
-                    if (settings == null || Convert.ToInt32(settings.GetValue("StartupConfigured", 0), CultureInfo.InvariantCulture) != 0) return;
-                    SetRunAtWindowsStartup(true);
-                    settings.SetValue("StartupConfigured", 1, RegistryValueKind.DWord);
-                }
-            }
-            catch { }
-        }
-
-        private static bool IsRunAtWindowsStartupEnabled()
-        {
-            try
-            {
-                using (RegistryKey run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
-                {
-                    string command = run == null ? null : run.GetValue("NetworkSystemMonitor") as string;
-                    return !String.IsNullOrWhiteSpace(command) && command.IndexOf(Application.ExecutablePath, StringComparison.OrdinalIgnoreCase) >= 0;
-                }
-            }
-            catch { return false; }
-        }
-
-        private static void SetRunAtWindowsStartup(bool enabled)
-        {
-            using (RegistryKey run = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-            {
-                if (run == null) throw new InvalidOperationException("Could not open the current user's startup settings.");
-                if (enabled) run.SetValue("NetworkSystemMonitor", "\"" + Application.ExecutablePath + "\"", RegistryValueKind.String);
-                else run.DeleteValue("NetworkSystemMonitor", false);
-            }
-        }
-
-        private static bool IsAutomaticCleanupOnExitEnabled()
-        {
-            try
-            {
-                using (RegistryKey settings = Registry.CurrentUser.OpenSubKey(@"Software\NetworkSystemMonitor", false))
-                {
-                    int value = settings == null ? 1 : Convert.ToInt32(settings.GetValue("AutoCleanupOnExit", 1), CultureInfo.InvariantCulture);
-                    return AutomaticCleanupPolicy.ShouldRunOnExit(value);
-                }
-            }
-            catch { return true; }
-        }
-
-        private void AppSettingsClicked(object sender, EventArgs e)
-        {
-            bool ro = language == AppLanguage.Romanian;
-            using (Form dialog = new Form())
-            {
-                dialog.Text = ro ? "SetÄƒri aplicaÈ›ie" : "Application settings";
-                dialog.StartPosition = FormStartPosition.CenterParent;
-                dialog.FormBorderStyle = FormBorderStyle.None;
-                dialog.MaximizeBox = false;
-                dialog.MinimizeBox = false;
-                dialog.ShowInTaskbar = false;
-                dialog.ClientSize = new Size(520, 306);
-                dialog.Font = new Font("Segoe UI", 9F);
-                dialog.BackColor = Color.FromArgb(12, 16, 20);
-                Panel titleBar = new Panel { Dock = DockStyle.Top, Height = 44, BackColor = Color.FromArgb(23, 30, 34) };
-                Label title = new Label { Text = dialog.Text, Location = new Point(20, 0), Size = new Size(390, 44), ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft };
-                title.MouseDown += delegate(object titleSender, MouseEventArgs dragEvent) { if (dragEvent.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(dialog); };
-                GlassButton close = new GlassButton { Text = "Ã—", Size = new Size(36, 32), Location = new Point(476, 6), BackColor = Color.FromArgb(35, 44, 48), ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 14F), DialogResult = DialogResult.Cancel };
-                titleBar.Controls.Add(title); titleBar.Controls.Add(close); dialog.Controls.Add(titleBar);
-                CheckBox startup = new CheckBox
-                {
-                    Text = Localization.Get(language, "StartWithWindows"),
-                    Checked = IsRunAtWindowsStartupEnabled(),
-                    AutoSize = false,
-                    Location = new Point(22, 58),
-                    Size = new Size(476, 34),
-                    ForeColor = LiquidGlassTheme.Text,
-                    BackColor = Color.Transparent
-                };
-                dialog.Controls.Add(startup);
-                CheckBox cleanupOnExit = new CheckBox
-                {
-                    Text = Localization.Get(language, "CleanTemporaryFilesOnExit"),
-                    Checked = IsAutomaticCleanupOnExitEnabled(),
-                    AutoSize = false,
-                    Location = new Point(22, 104),
-                    Size = new Size(476, 40),
-                    ForeColor = LiquidGlassTheme.Text,
-                    BackColor = Color.Transparent
-                };
-                dialog.Controls.Add(cleanupOnExit);
-                Label cleanupInfo = new Label
-                {
-                    Text = Localization.Get(language, "CleanTemporaryFilesOnExitDetails"),
-                    Location = new Point(46, 145),
-                    Size = new Size(450, 64),
-                    ForeColor = LiquidGlassTheme.SecondaryText,
-                    BackColor = Color.Transparent
-                };
-                dialog.Controls.Add(cleanupInfo);
-                GlassButton save = new GlassButton { Text = ro ? "SalveazÄƒ" : "Save", Size = new Size(112, 36), Location = new Point(264, 246), BackColor = LiquidGlassTheme.Sapphire, ForeColor = Color.FromArgb(9, 15, 24), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), DialogResult = DialogResult.OK };
-                GlassButton cancel = new GlassButton { Text = ro ? "AnuleazÄƒ" : "Cancel", Size = new Size(112, 36), Location = new Point(384, 246), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 9F), DialogResult = DialogResult.Cancel };
-                dialog.Controls.Add(save);
-                dialog.Controls.Add(cancel);
-                dialog.AcceptButton = save;
-                dialog.CancelButton = cancel;
-                GlassWindowEffects.Attach(dialog, true);
-                if (dialog.ShowDialog(this) == DialogResult.OK)
-                {
-                    try
-                    {
-                        SetRunAtWindowsStartup(startup.Checked);
-                        using (RegistryKey settings = Registry.CurrentUser.CreateSubKey(@"Software\NetworkSystemMonitor"))
-                        {
-                            if (settings != null)
-                            {
-                                settings.SetValue("StartupConfigured", 1, RegistryValueKind.DWord);
-                                settings.SetValue("AutoCleanupOnExit", cleanupOnExit.Checked ? 1 : 0, RegistryValueKind.DWord);
-                            }
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        GlassMessageDialog.Show(this, (ro ? "Nu am putut salva setÄƒrile aplicaÈ›iei: " : "Could not save application settings: ") + ex.Message,
-                            ro ? "SetÄƒri aplicaÈ›ie" : "Application settings", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    }
-                }
-            }
-        }
-
-        private void SafeBeginInvoke(MethodInvoker action)
-        {
-            try
-            {
-                if (!IsDisposed && IsHandleCreated) BeginInvoke(action);
-            }
-            catch { }
-        }
-    }
-
-    internal static class MonitoringSessionPolicy
-    {
-        internal static bool CanStop(bool isMonitoring, bool initialSampleCaptured)
-        {
-            return isMonitoring && initialSampleCaptured;
-        }
-
-        internal static bool ShouldAcceptToggle(long previousActionTicks, long currentActionTicks, long frequency, int doubleClickMilliseconds)
-        {
-            if (previousActionTicks <= 0 || currentActionTicks < previousActionTicks || frequency <= 0) return true;
-            double minimumInterval = frequency * Math.Max(0, doubleClickMilliseconds) / 1000.0;
-            return currentActionTicks - previousActionTicks >= minimumInterval;
-        }
-    }
-
-    internal static class SelfTests
-    {
-        public static int Run(string outputPath)
-        {
-            List<string> results = new List<string>();
-            bool cleanupBulkSelection = false;
-            try
-            {
-                using (TemporaryCleanupPage cleanupPage = new TemporaryCleanupPage())
-                {
-                    System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-                    System.Reflection.FieldInfo selectField = typeof(TemporaryCleanupPage).GetField("selectAllCheckBox", flags);
-                    System.Reflection.FieldInfo categoriesField = typeof(TemporaryCleanupPage).GetField("categories", flags);
-                    CheckBox selectAll = selectField == null ? null : selectField.GetValue(cleanupPage) as CheckBox;
-                    List<CleanupCategory> cleanupCategories = categoriesField == null ? null : categoriesField.GetValue(cleanupPage) as List<CleanupCategory>;
-                    if (selectAll != null && cleanupCategories != null && cleanupCategories.Count > 0)
-                    {
-                        selectAll.Checked = true;
-                        bool allChecked = cleanupCategories.All(delegate(CleanupCategory category) { return category.Selected.Checked; });
-                        selectAll.Checked = false;
-                        bool allUnchecked = cleanupCategories.All(delegate(CleanupCategory category) { return !category.Selected.Checked; });
-                        cleanupBulkSelection = allChecked && allUnchecked;
-                    }
-                }
-            }
-            catch { }
-            results.Add((cleanupBulkSelection ? "PASS" : "FAIL") + " | cleanup select/deselect all | " + (cleanupBulkSelection ? "master control updates every cleanup category in both directions" : "bulk category selection did not complete"));
-            int wheelRemainder = 0;
-            int partialWheelDown = AutoScrollWheelFilter.CalculateNextVerticalOffset(100, 500, -30, 3, 120, ref wheelRemainder);
-            int partialWheelUp = AutoScrollWheelFilter.CalculateNextVerticalOffset(partialWheelDown, 500, 30, 3, 120, ref wheelRemainder);
-            int wheelAtBottom = AutoScrollWheelFilter.CalculateNextVerticalOffset(495, 500, -120, 3, 120, ref wheelRemainder);
-            bool scrollWheelRouting = partialWheelDown == 115 && partialWheelUp == 100 && wheelAtBottom == 500;
-            results.Add((scrollWheelRouting ? "PASS" : "FAIL") + " | scroll wheel routing | " + (scrollWheelRouting ? "partial wheel deltas scroll smoothly and offsets clamp to the content range" : "wheel delta or scroll boundary mismatch"));
-            bool versionAndBranding = AppVersion.Current == "2.2.7" &&
-                typeof(MainForm).Assembly.GetName().Version.Major == 2 &&
-                Localization.Get(AppLanguage.English, "AppTitle") == "Network & System Monitor" &&
-                Localization.Get(AppLanguage.Romanian, "AppTitle") == "Network & System Monitor";
-            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.2.7 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
-            bool gpuCounterQuery = HardwareUsagePolicy.GpuEngineQuery.IndexOf("Name", StringComparison.OrdinalIgnoreCase) >= 0 && HardwareUsagePolicy.GpuEngineQuery.IndexOf("UtilizationPercentage", StringComparison.OrdinalIgnoreCase) >= 0;
-            results.Add((gpuCounterQuery ? "PASS" : "FAIL") + " | GPU counter query fields | " + (gpuCounterQuery ? "reads adapter engine names and utilization values required for aggregation" : "GPU engine names are not selected"));
-            bool systemLabels = Localization.Get(AppLanguage.English, "SystemHealthTitle") == "System health" && Localization.Get(AppLanguage.English, "SystemGraphics") == "GRAPHICS" && Localization.Get(AppLanguage.Romanian, "SystemGraphics") == "PLACÄ‚ VIDEO";
-            results.Add((systemLabels ? "PASS" : "FAIL") + " | system page core labels | " + (systemLabels ? "English and Romanian health headings resolve to display text" : "system page localization key missing"));
-            bool hardwareAlertRules =
-                HardwareAlertPolicy.DiskSeverity(null, 100L * 1024 * 1024 * 1024, true) == 0 &&
-                HardwareAlertPolicy.DiskSeverity(4L * 1024 * 1024 * 1024, 100L * 1024 * 1024 * 1024, true) == 2 &&
-                HardwareAlertPolicy.DiskSeverity(10L * 1024 * 1024 * 1024, 100L * 1024 * 1024 * 1024, true) == 1 &&
-                HardwareAlertPolicy.DiskSeverity(20L * 1024 * 1024 * 1024, 100L * 1024 * 1024 * 1024, true) == 0 &&
-                HardwareAlertPolicy.DiskSeverity(1L * 1024 * 1024 * 1024, 100L * 1024 * 1024 * 1024, false) == 2 &&
-                HardwareAlertPolicy.ShouldNotify(0, 1, DateTime.MinValue, DateTime.UtcNow, TimeSpan.FromMinutes(30)) &&
-                !HardwareAlertPolicy.ShouldNotify(1, 1, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(2), TimeSpan.FromMinutes(30)) &&
-                HardwareAlertPolicy.ShouldNotify(1, 2, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(2), TimeSpan.FromMinutes(30)) &&
-                !HardwareAlertPolicy.ShouldNotify(2, 1, DateTime.UtcNow, DateTime.UtcNow.AddMinutes(40), TimeSpan.FromMinutes(30));
-            results.Add((hardwareAlertRules ? "PASS" : "FAIL") + " | disk space alert policy | " + (hardwareAlertRules ? "disk warning/critical thresholds and notification cooldown behave as specified" : "disk alert policy boundary mismatch"));
-            double? gpuEnginePeak = HardwareUsagePolicy.AggregateGpuEngineUsage(new[]
-            {
-                new KeyValuePair<string, double>("pid_1_luid_A_phys_0_eng_0_engtype_3D", 30),
-                new KeyValuePair<string, double>("pid_2_luid_A_phys_0_eng_0_engtype_3D", 45),
-                new KeyValuePair<string, double>("pid_1_luid_A_phys_0_eng_1_engtype_Copy", 60),
-                new KeyValuePair<string, double>("pid_1_luid_B_phys_0_eng_0_engtype_3D", 10)
-            });
-            bool gpuUsageAggregation = gpuEnginePeak.HasValue && gpuEnginePeak.Value == 75 &&
-                HardwareUsagePolicy.AggregateGpuEngineUsage(new[] { new KeyValuePair<string, double>("pid_1_luid_A_phys_0_eng_0_engtype_3D", 80), new KeyValuePair<string, double>("pid_2_luid_A_phys_0_eng_0_engtype_3D", 80) }).Value == 100 &&
-                !HardwareUsagePolicy.AggregateGpuEngineUsage(new[] { new KeyValuePair<string, double>("x", Double.NaN), new KeyValuePair<string, double>("y", Double.PositiveInfinity), new KeyValuePair<string, double>("z", -1), new KeyValuePair<string, double>("w", 101) }).HasValue &&
-                !HardwareUsagePolicy.AggregateGpuEngineUsage(new KeyValuePair<string, double>[0]).HasValue;
-            results.Add((gpuUsageAggregation ? "PASS" : "FAIL") + " | GPU engine utilization aggregation | " + (gpuUsageAggregation ? "aggregates utilization across processes on each physical engine, caps at 100%, and selects the busiest engine" : "GPU utilization aggregation mismatch"));
-            bool systemPageLocalization = Localization.Get(AppLanguage.English, "SystemTab") == "System" && Localization.Get(AppLanguage.Romanian, "SystemTab") == "Sistem";
-            results.Add((systemPageLocalization ? "PASS" : "FAIL") + " | system module navigation localization | " + (systemPageLocalization ? "system page has English and Romanian navigation labels" : "system page navigation translation missing"));
-            bool additionalLanguages = Localization.Get(AppLanguage.French, "MonitorOverview") == "Vue dâ€™ensemble" &&
-                Localization.Get(AppLanguage.Spanish, "MonitorOverview") == "Resumen" &&
-                Localization.Get(AppLanguage.Italian, "MonitorOverview") == "Panoramica" &&
-                Localization.Get(AppLanguage.German, "MonitorOverview") == "Ãœbersicht" &&
-                Localization.Get(AppLanguage.Portuguese, "MonitorOverview") == "VisÃ£o geral" &&
-                Localization.Get(AppLanguage.French, "NetworkTab") == "RÃ©seau" &&
-                Localization.Get(AppLanguage.Spanish, "LatencyTab") == "Latencia" &&
-                Localization.Get(AppLanguage.Italian, "SettingsTab") == "Impostazioni" &&
-                Localization.Get(AppLanguage.German, "SettingsTab") == "Einstellungen" &&
-                Localization.Get(AppLanguage.Portuguese, "SettingsHeading") == "DefiniÃ§Ãµes" &&
-                Localization.Get(AppLanguage.French, "UpdateAvailableTitle") == "Mise Ã  jour disponible" &&
-                Localization.Get(AppLanguage.German, "UpdateAvailableTitle") == "Update verfÃ¼gbar";
-            results.Add((additionalLanguages ? "PASS" : "FAIL") + " | additional UI languages | " + (additionalLanguages ? "French, Spanish, Italian, German, and European Portuguese translate key navigation and update messages" : "additional language resource missing or incorrect"));
-            bool cleanupTranslations = Localization.Pair(AppLanguage.French, "Select all", "SelecteazÄƒ tot") != "Select all" &&
-                Localization.Pair(AppLanguage.Spanish, "Deselect all", "DeselecteazÄƒ tot") != "Deselect all" &&
-                Localization.Pair(AppLanguage.Italian, "Confirm cookie deletion", "ConfirmÄƒ È™tergerea cookie-urilor") != "Confirm cookie deletion" &&
-                Localization.Pair(AppLanguage.German, "Confirm history deletion", "ConfirmÄƒ È™tergerea istoricului") != "Confirm history deletion" &&
-                Localization.Pair(AppLanguage.Portuguese, "Confirm cleanup", "ConfirmÄƒ curÄƒÈ›area") != "Confirm cleanup" &&
-                Localization.Text(AppLanguage.French, "Close open browsers and rescan before cleanup. Nothing was deleted.") != "Close open browsers and rescan before cleanup. Nothing was deleted." &&
-                Localization.Text(AppLanguage.Spanish, "Delete {0} temporary files from {1} categories (about {2})? Locked, recent, or out-of-scope files will be kept.") != "Delete {0} temporary files from {1} categories (about {2})? Locked, recent, or out-of-scope files will be kept.";
-            string cleanupTranslationDetails = String.Join(",", new[]
-            {
-                (Localization.Pair(AppLanguage.French, "Select all", "RO") != "Select all").ToString(),
-                (Localization.Pair(AppLanguage.Spanish, "Deselect all", "RO") != "Deselect all").ToString(),
-                (Localization.Pair(AppLanguage.Italian, "Confirm cookie deletion", "RO") != "Confirm cookie deletion").ToString(),
-                (Localization.Pair(AppLanguage.German, "Confirm history deletion", "RO") != "Confirm history deletion").ToString(),
-                (Localization.Pair(AppLanguage.Portuguese, "Confirm cleanup", "RO") != "Confirm cleanup").ToString(),
-                (Localization.Text(AppLanguage.French, "Close all open browsers and rescan before cleanup. Nothing was deleted.") != "Close all open browsers and rescan before cleanup. Nothing was deleted.").ToString(),
-                (Localization.Text(AppLanguage.Spanish, "Delete {0} temporary files from {1} categories (about {2})? Locked, recent, or out-of-scope files will be kept.") != "Delete {0} temporary files from {1} categories (about {2})? Locked, recent, or out-of-scope files will be kept.").ToString()
-            });
-            cleanupTranslations = cleanupTranslationDetails == "True,True,True,True,True,True,True";
-            results.Add((cleanupTranslations ? "PASS" : "FAIL") + " | cleanup safety translations | " + (cleanupTranslations ? "translated" : cleanupTranslationDetails));
-            bool overviewMetricValuesVisible = false;
-            try
-            {
-                using (TableLayoutPanel layout = new TableLayoutPanel { Size = new Size(800, 108), ColumnCount = 4, RowCount = 2, Padding = Padding.Empty })
-                {
-                    for (int i = 0; i < 4; i++) layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
-                    layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 54F));
-                    layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 54F));
-                    List<Label> values = new List<Label>();
-                    for (int row = 0; row < 2; row++)
-                        for (int column = 0; column < 4; column++)
-                        {
-                            Label value;
-                            MainForm.AddMetricCell(layout, column, row, "Metric", out value);
-                            values.Add(value);
-                        }
-                    layout.CreateControl();
-                    layout.PerformLayout();
-                    foreach (Control cell in layout.Controls) cell.PerformLayout();
-                    overviewMetricValuesVisible = values.All(delegate(Label value) { return value.Text == "â€”" && value.Height >= 14; });
-                }
-            }
-            catch { }
-            results.Add((overviewMetricValuesVisible ? "PASS" : "FAIL") + " | overview metric card value layout | " + (overviewMetricValuesVisible ? "both dashboard rows reserve enough height for the displayed values" : "metric values are clipped by their card rows"));
-            bool helperImageSizePolicy = MemoryAdminHelperClient.IsValidHelperImageLength(11776) &&
-                MemoryAdminHelperClient.IsValidHelperImageLength(4096) && !MemoryAdminHelperClient.IsValidHelperImageLength(4095) &&
-                MemoryAdminHelperClient.IsValidHelperImageLength(8L * 1024 * 1024) && !MemoryAdminHelperClient.IsValidHelperImageLength(8L * 1024 * 1024 + 1);
-            results.Add((helperImageSizePolicy ? "PASS" : "FAIL") + " | elevated helper image validation | " + (helperImageSizePolicy ? "accepts the compiled helper size and rejects out-of-range images" : "helper image size policy mismatch"));
-            bool productIconValid = false;
-            string productIconDetails = "icon not checked";
-            try
-            {
-                string iconPath = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "assets", "NetworkMonitor.ico"));
-                using (BinaryReader iconReader = new BinaryReader(File.OpenRead(iconPath)))
-                {
-                    ushort reserved = iconReader.ReadUInt16();
-                    ushort type = iconReader.ReadUInt16();
-                    ushort count = iconReader.ReadUInt16();
-                    HashSet<int> sizes = new HashSet<int>();
-                    bool entriesValid = reserved == 0 && type == 1 && count == 7;
-                    for (int i = 0; i < count; i++)
-                    {
-                        int width = iconReader.ReadByte();
-                        int height = iconReader.ReadByte();
-                        iconReader.ReadBytes(2);
-                        ushort planes = iconReader.ReadUInt16();
-                        ushort bitsPerPixel = iconReader.ReadUInt16();
-                        uint byteCount = iconReader.ReadUInt32();
-                        uint offset = iconReader.ReadUInt32();
-                        int size = width == 0 ? 256 : width;
-                        sizes.Add(size);
-                        entriesValid = entriesValid && height == width && planes == 1 && bitsPerPixel == 32 && byteCount > 0 && offset >= 6 + (16 * count) && offset + byteCount <= iconReader.BaseStream.Length;
-                    }
-                    int[] requiredIconSizes = new int[] { 16, 24, 32, 48, 64, 128, 256 };
-                    productIconValid = entriesValid && requiredIconSizes.All(delegate(int size) { return sizes.Contains(size); });
-                    productIconDetails = "reserved=" + reserved + ", type=" + type + ", frames=" + count + ", sizes=" + String.Join(",", sizes.OrderBy(delegate(int size) { return size; }).Select(delegate(int size) { return size.ToString(CultureInfo.InvariantCulture); }).ToArray());
-                }
-            }
-            catch (Exception ex) { productIconDetails = ex.GetType().Name + ": " + ex.Message; }
-            results.Add((productIconValid ? "PASS" : "FAIL") + " | multi-resolution product icon | " + (productIconValid ? "ICO directory contains valid 32-bit frames for 16â€“256 px" : productIconDetails));
-            DateTime cleanupCutoff = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
-            bool automaticCleanupPolicy =
-                AutomaticCleanupPolicy.ShouldRunOnExit(1) &&
-                !AutomaticCleanupPolicy.ShouldRunOnExit(0) &&
-                AutomaticCleanupPolicy.IsCategoryEligible("user-temp", true) &&
-                AutomaticCleanupPolicy.IsCategoryEligible("user-temp", false) &&
-                !AutomaticCleanupPolicy.IsCategoryEligible("browser-cache", true) &&
-                AutomaticCleanupPolicy.IsCategoryEligible("browser-cache", false) &&
-                !AutomaticCleanupPolicy.IsCategoryEligible("browser-cookies", false) &&
-                !AutomaticCleanupPolicy.IsCategoryEligible("browser-history", false) &&
-                !AutomaticCleanupPolicy.IsCategoryEligible("unknown", false) &&
-                AutomaticCleanupPolicy.IsOldEnough(cleanupCutoff.AddTicks(-1), cleanupCutoff) &&
-                !AutomaticCleanupPolicy.IsOldEnough(cleanupCutoff, cleanupCutoff) &&
-                !AutomaticCleanupPolicy.IsOldEnough(cleanupCutoff.AddTicks(1), cleanupCutoff);
-            results.Add((automaticCleanupPolicy ? "PASS" : "FAIL") + " | automatic exit cleanup safety policy | " + (automaticCleanupPolicy ? "only approved temp/cache categories qualify, browser cache waits for browsers to close, and age cutoff is strict" : "automatic cleanup eligibility or age boundary mismatch"));
-            bool settingsTranslations = new[] { AppLanguage.English, AppLanguage.Romanian, AppLanguage.French, AppLanguage.Spanish, AppLanguage.Italian, AppLanguage.German, AppLanguage.Portuguese }.All(delegate(AppLanguage item)
-            {
-                return !String.IsNullOrWhiteSpace(Localization.Get(item, "StartWithWindows")) &&
-                    !String.IsNullOrWhiteSpace(Localization.Get(item, "CleanTemporaryFilesOnExit")) &&
-                    !String.IsNullOrWhiteSpace(Localization.Get(item, "CleanTemporaryFilesOnExitDetails"));
-            });
-            results.Add((settingsTranslations ? "PASS" : "FAIL") + " | startup and exit-cleanup settings labels | " + (settingsTranslations ? "all seven supported languages have translated labels and cleanup details" : "a settings translation is missing"));
-            DateTime memoryNow = new DateTime(2026, 1, 1, 0, 1, 0, DateTimeKind.Local);
-            bool memoryPolicy = !MemoryOptimizerPolicy.ShouldOptimize(false, 5, 15, memoryNow.AddSeconds(-40), memoryNow, null, 5, false) &&
-                !MemoryOptimizerPolicy.ShouldOptimize(true, 15, 15, memoryNow.AddSeconds(-40), memoryNow, null, 5, false) &&
-                !MemoryOptimizerPolicy.ShouldOptimize(true, 5, 15, memoryNow.AddSeconds(-29), memoryNow, null, 5, false) &&
-                MemoryOptimizerPolicy.ShouldOptimize(true, 5, 15, memoryNow.AddSeconds(-30), memoryNow, null, 5, false) &&
-                !MemoryOptimizerPolicy.ShouldOptimize(true, 5, 15, memoryNow.AddSeconds(-40), memoryNow, memoryNow.AddMinutes(-4), 5, false) &&
-                !MemoryOptimizerPolicy.ShouldOptimize(true, 5, 15, memoryNow.AddSeconds(-40), memoryNow, null, 5, true) &&
-                MemoryOptimizerPolicy.CanTrimProcess(123, 999, 456, "ordinaryapp") &&
-                !MemoryOptimizerPolicy.CanTrimProcess(123, 999, 456, "svchost") &&
-                !MemoryOptimizerPolicy.CanTrimProcess(456, 999, 456, "ordinaryapp") &&
-                !MemoryOptimizerPolicy.CanTrimProcess(999, 999, 456, "ordinaryapp");
-            results.Add((memoryPolicy ? "PASS" : "FAIL") + " | memory optimizer policy | " + (memoryPolicy ? "sustained threshold, cooldown, fullscreen pause, and protected-process exclusions enforced" : "memory optimizer policy mismatch"));
-            WifiTelemetry parsedWifi = WifiTelemetryReader.Parse("Signal : 87%\r\nRadio type : 802.11ax\r\nChannel : 44\r\nBand : 5 GHz\r\nReceive rate (Mbps) : 1201\r\nTransmit rate (Mbps) : 960\r\nBSSID : AA-BB-CC-DD-EE-FF\r\nSSID : PrivateNetwork");
-            bool wifiTelemetryParsing = parsedWifi.SignalPercent == 87 && parsedWifi.Channel == 44 && parsedWifi.Band == "5 GHz" &&
-                parsedWifi.RadioType == "802.11ax" && parsedWifi.ReceiveRateMbps == 1201 && parsedWifi.TransmitRateMbps == 960;
-            WifiTelemetry selectedWifi = WifiTelemetryReader.Parse("Name : Wi-Fi\r\nSignal : 30%\r\nChannel : 6\r\n\r\nName : Wi-Fi 2\r\nSignal : 87%\r\nChannel : 44\r\n", "Wi-Fi 2");
-            wifiTelemetryParsing = wifiTelemetryParsing && selectedWifi.SignalPercent == 87 && selectedWifi.Channel == 44 && selectedWifi.Band == null &&
-                WifiTelemetryReader.Parse("Channel : 999").Channel == null && WifiTelemetryReader.Parse("Signal : 120%").SignalPercent == null;
-            results.Add((wifiTelemetryParsing ? "PASS" : "FAIL") + " | Wi-Fi telemetry parsing | " + (wifiTelemetryParsing ? "signal, channel, band and link rates parsed without storing BSSID/SSID" : "parsed Wi-Fi telemetry mismatch"));
-            bool nativeWifiRules = NativeWifiReader.BandFromCenterFrequencyKHz(2437000) == "2.4 GHz" &&
-                NativeWifiReader.BandFromCenterFrequencyKHz(5180000) == "5 GHz" &&
-                NativeWifiReader.BandFromCenterFrequencyKHz(5975000) == "6 GHz" &&
-                NativeWifiReader.BandFromCenterFrequencyKHz(0) == null &&
-                NativeWifiReader.PhyName(10) == "802.11ax / HE" && NativeWifiReader.PhyName(11) == "802.11be / EHT" &&
-                NativeWifiReader.PhyName(999) == null;
-            results.Add((nativeWifiRules ? "PASS" : "FAIL") + " | native Wi-Fi frequency and PHY interpretation | " + (nativeWifiRules ? "band uses native frequency, not an ambiguous channel; unknown values stay unavailable" : "native frequency/PHY mapping mismatch"));
-            LoadLatencyRequestBudget loadBudget = new LoadLatencyRequestBudget();
-            Uri downloadRequest = new Uri(LoadLatencyTestPolicy.Origin + "/__down?bytes=" + LoadLatencyTestPolicy.DownloadBytesPerRequest.ToString(CultureInfo.InvariantCulture));
-            bool boundedDownload = LoadLatencyTestPolicy.TryReserve(downloadRequest, "GET", 0, loadBudget) &&
-                LoadLatencyTestPolicy.TryReserve(downloadRequest, "GET", 0, loadBudget) &&
-                !LoadLatencyTestPolicy.TryReserve(downloadRequest, "GET", 0, loadBudget);
-            Uri uploadRequest = new Uri(LoadLatencyTestPolicy.Origin + "/__up?bytes=" + LoadLatencyTestPolicy.UploadBytesPerRequest.ToString(CultureInfo.InvariantCulture));
-            bool boundedUpload = LoadLatencyTestPolicy.TryReserve(uploadRequest, "POST", LoadLatencyTestPolicy.UploadBytesPerRequest, loadBudget) &&
-                LoadLatencyTestPolicy.TryReserve(uploadRequest, "POST", LoadLatencyTestPolicy.UploadBytesPerRequest, loadBudget) &&
-                !LoadLatencyTestPolicy.TryReserve(uploadRequest, "POST", LoadLatencyTestPolicy.UploadBytesPerRequest, loadBudget);
-            bool loadTargetGuard = !LoadLatencyTestPolicy.TryReserve(new Uri("https://example.com/__down?bytes=8388608"), "GET", 0, new LoadLatencyRequestBudget()) &&
-                !LoadLatencyTestPolicy.TryReserve(new Uri(LoadLatencyTestPolicy.Origin + "/__results?bytes=0"), "GET", 0, new LoadLatencyRequestBudget()) &&
-                !LoadLatencyTestPolicy.TryReserve(downloadRequest, "POST", 0, new LoadLatencyRequestBudget()) &&
-                !LoadLatencyTestPolicy.TryReserve(uploadRequest, "POST", 1, new LoadLatencyRequestBudget()) &&
-                loadBudget.PayloadBytes == LoadLatencyTestPolicy.MaximumPayloadBytes;
-            LoadLatencyRequestBudget zeroBudget = new LoadLatencyRequestBudget();
-            bool boundedZeroRequests = true;
-            for (int i = 0; i < LoadLatencyTestPolicy.MaximumZeroByteRequests; i++)
-                boundedZeroRequests = boundedZeroRequests && LoadLatencyTestPolicy.TryReserve(new Uri(LoadLatencyTestPolicy.Origin + "/__down?bytes=0"), "GET", 0, zeroBudget);
-            boundedZeroRequests = boundedZeroRequests && !LoadLatencyTestPolicy.TryReserve(new Uri(LoadLatencyTestPolicy.Origin + "/__down?bytes=0"), "GET", 0, zeroBudget);
-            bool loadBudgetRules = boundedDownload && boundedUpload && loadTargetGuard && boundedZeroRequests &&
-                LoadLatencyTestPolicy.MaximumPayloadBytes == 24 * 1024 * 1024 && LoadLatencyTestPolicy.MaximumDurationSeconds == 60;
-            results.Add((loadBudgetRules ? "PASS" : "FAIL") + " | loaded-latency destination and traffic budget | " + (loadBudgetRules ? "only documented Cloudflare endpoints, fixed transfer sizes/counts, 24 MiB payload and zero-byte probes capped" : "loaded-latency request policy did not enforce its bounds"));
-            DateTime logClickTime = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-            DateTime lastLogLaunch = DateTime.MinValue;
-            bool firstLogClick = MainForm.ShouldLaunchLogs(logClickTime, ref lastLogLaunch);
-            bool duplicateLogClick = MainForm.ShouldLaunchLogs(logClickTime.AddMilliseconds(150), ref lastLogLaunch);
-            bool laterLogClick = MainForm.ShouldLaunchLogs(logClickTime.AddMilliseconds(1300), ref lastLogLaunch);
-            bool logLaunchDebounce = firstLogClick && !duplicateLogClick && laterLogClick;
-            results.Add((logLaunchDebounce ? "PASS" : "FAIL") + " | open-logs click debounce | " + (logLaunchDebounce ? "a double click launches Explorer once; a later intentional click still works" : "duplicate Explorer launch was not suppressed"));
-            string loadModule = LoadLatencyTestPolicy.BuildModule(AppLanguage.English);
-            string loadModuleRo = LoadLatencyTestPolicy.BuildModule(AppLanguage.Romanian);
-            bool loadPrivacy = loadModule.Contains("logAimApiUrl:null") && loadModule.Contains("logMeasurementApiUrl:null") &&
-                loadModule.Contains("connect-src 'self'") && LoadLatencyTestPolicy.BootstrapUri == LoadLatencyTestPolicy.Origin + "/robots.txt" && loadModule.Contains("redirect:'error'") &&
-                loadModule.Contains("measurements:[{type:'latency',numPackets:10}") &&
-                loadModule.Contains("event.data==='cancel'") && loadModule.Contains("event.data==='start'") && loadModule.Contains("send('ready')") &&
-                loadModule.Contains("engine.pause()") && loadModule.Contains("policy.durationSeconds*1000") &&
-                loadModule.Contains("bandwidthAbortRequestDuration:policy.requestAbortMs") && loadModule.Contains("engine.onError=") && loadModule.Contains("send('progress'") &&
-                LoadLatencyTestPolicy.GetConfirmation(AppLanguage.English).Contains("No account, API key, or payment") &&
-                LoadLatencyTestPolicy.GetConfirmation(AppLanguage.Romanian).Contains("Nu cere cont, cheie API sau platÄƒ") &&
-                loadModuleRo.Contains("rezultatele nu sunt pÄƒstrate de aplicaÈ›ie") && !loadModule.Contains("fetch('https://") &&
-                !loadModule.Contains("send('results')");
-            bool loadStartsOnlyOnExplicitStart = loadModule.Contains("if(event.data==='start'&&engine&&!done&&!started)") &&
-                loadModule.Contains("send('ready');");
-            bool loadDialogControls = false;
-            string loadDialogControlDetails = "not inspected";
-            try
-            {
-                bool startCallbackCalled = false;
-                using (LoadLatencyTestDialog dialog = new LoadLatencyTestDialog(AppLanguage.English, delegate()
-                {
-                    startCallbackCalled = true;
-                    return Task.FromResult(true);
-                }))
-                {
-                    Control[] startControls = dialog.Controls.Find("loadStartButton", true);
-                    Control[] cancelControls = dialog.Controls.Find("loadCancelButton", true);
-                    loadDialogControls = startControls.Length == 1 && cancelControls.Length == 1 && startControls[0].Enabled && cancelControls[0].Enabled &&
-                        startControls[0].Text == Localization.Get(AppLanguage.English, "LoadStartButton") &&
-                        cancelControls[0].Text == Localization.Get(AppLanguage.English, "LoadCancel") && !startCallbackCalled;
-                    loadDialogControls = loadDialogControls && !startCallbackCalled;
-                    loadDialogControlDetails = "start=" + startControls.Length + ", cancel=" + cancelControls.Length + ", callback=" + startCallbackCalled;
-                }
-            }
-            catch { loadDialogControls = false; }
-            bool loadDisclosureLocalized = LoadLatencyTestPolicy.GetDisclosure(AppLanguage.Romanian).Contains("Cloudflare") &&
-                !LoadLatencyTestPolicy.GetDisclosure(AppLanguage.Romanian).EndsWith("Continui?", StringComparison.Ordinal) &&
-                LoadLatencyTestPolicy.GetDisclosure(AppLanguage.English).Contains("your Internet plan may count the traffic");
-            bool loadPreflightSafe = loadStartsOnlyOnExplicitStart && loadDialogControls && loadDisclosureLocalized;
-            results.Add((loadPreflightSafe ? "PASS" : "FAIL") + " | loaded-latency preflight UI | " +
-                (loadPreflightSafe ? "native localized Start and Cancel controls; closing before Start sends no test traffic" : "preflight controls, start gate, or disclosure missing (gate=" + loadStartsOnlyOnExplicitStart + ", controls=" + loadDialogControls + ", details=" + loadDialogControlDetails + ", disclosure=" + loadDisclosureLocalized + ")"));
-            List<LoadLatencySessionMarker> loadMarkers = new List<LoadLatencySessionMarker>
-            {
-                new LoadLatencySessionMarker { Timestamp = DateTimeOffset.Parse("2026-01-02T03:04:05Z", CultureInfo.InvariantCulture), Kind = "start", Outcome = "running" },
-                new LoadLatencySessionMarker { Timestamp = DateTimeOffset.Parse("2026-01-02T03:05:05Z", CultureInfo.InvariantCulture), Kind = "end", Outcome = "cancelled" }
-            };
-            string loadTimeline = LoadLatencyTestPolicy.FormatTimeline(loadMarkers, AppLanguage.English);
-            bool loadTimelineSafe = loadTimeline.Contains("ordinary probes were paused") && loadTimeline.Contains("cancelled") &&
-                !loadTimeline.Contains("Mbps") && !loadTimeline.Contains("ms") && !loadTimeline.Contains("bytes");
-            results.Add((loadPrivacy && loadTimelineSafe ? "PASS" : "FAIL") + " | loaded-latency disclosure, no result upload, and report separation | " + (loadPrivacy && loadTimelineSafe ? "both languages disclose provider traffic and app payment/account requirements; report retains interval markers only" : "loaded-latency privacy/language/timeline regression"));
-            Sample wifiPrivacySample = BaseSample();
-            wifiPrivacySample.WifiSsid = "PrivateNetwork-DoNotExport";
-            wifiPrivacySample.WifiBssid = "AA-BB-CC-DD-EE-FF";
-            wifiPrivacySample.WifiSignalSource = "Windows Native Wi-Fi API";
-            wifiPrivacySample.WifiSignalPrecision = "Driver-reported percentage";
-            string wifiPrivacyCsv = CsvLogger.FormatSampleRow(wifiPrivacySample);
-            bool wifiIdentifiersExcluded = !wifiPrivacyCsv.Contains(wifiPrivacySample.WifiSsid) && !wifiPrivacyCsv.Contains(wifiPrivacySample.WifiBssid) &&
-                wifiPrivacyCsv.Contains(wifiPrivacySample.WifiSignalSource) && wifiPrivacyCsv.Contains(wifiPrivacySample.WifiSignalPrecision);
-            results.Add((wifiIdentifiersExcluded ? "PASS" : "FAIL") + " | Wi-Fi telemetry CSV provenance and identifier exclusion | " + (wifiIdentifiersExcluded ? "source and precision export without SSID/BSSID" : "Wi-Fi export privacy/provenance mismatch"));
-            bool eventMapping = WindowsNetworkEvents.Classify("Microsoft-Windows-WLAN-AutoConfig/Operational", "Microsoft-Windows-WLAN-AutoConfig", 8003) == "WindowsWifiDisconnected" &&
-                WindowsNetworkEvents.Classify("System", "Microsoft-Windows-DNS-Client", 1014) == "WindowsDnsTimeout" &&
-                WindowsNetworkEvents.Classify("Microsoft-Windows-Dhcp-Client/Operational", "Microsoft-Windows-Dhcp-Client", 1001, 2) == "WindowsDhcpIssue" &&
-                WindowsNetworkEvents.Classify("System", "Microsoft-Windows-NDIS", 10400, 3) == "WindowsAdapterReset" &&
-                WindowsNetworkEvents.Classify("Microsoft-Windows-Dhcp-Client/Operational", "Microsoft-Windows-Dhcp-Client", 1001, 4) == null &&
-                WindowsNetworkEvents.Classify("System", "UnrelatedProvider", 9999) == null;
-            results.Add((eventMapping ? "PASS" : "FAIL") + " | Windows event classification and filtering | " + (eventMapping ? "known WLAN/DNS categories retained; unrelated IDs ignored" : "event classification mismatch"));
-            WindowsNetworkEvents.BeginSession(DateTimeOffset.Now);
-            List<string> readableWindowsEvents = WindowsNetworkEvents.Capture(DateTimeOffset.Now);
-            bool eventReaderSafe = readableWindowsEvents.All(delegate(string value) { return Regex.IsMatch(value, @"^Windows[A-Za-z]+:\d+$", RegexOptions.CultureInvariant); });
-            results.Add((eventReaderSafe ? "PASS" : "FAIL") + " | Windows event log read-only fallback | " + (eventReaderSafe ? (WindowsNetworkEvents.ReadableThisSession ? "accessible channels return categories only" : "unavailable channels degrade gracefully without admin") : "unexpected event payload shape"));
-            bool eventPermissionStates = WindowsNetworkEvents.AccessStatusKey(false, false, false) == "WindowsEventAccessNotConsented" &&
-                WindowsNetworkEvents.AccessStatusKey(true, true, false) == "WindowsEventAccessDenied" &&
-                WindowsNetworkEvents.AccessStatusKey(true, false, false) == "WindowsEventAccessUnavailable" &&
-                WindowsNetworkEvents.AccessStatusKey(true, false, true) == "WindowsEventAccessReadable";
-            results.Add((eventPermissionStates ? "PASS" : "FAIL") + " | event consent and permission reporting | " + (eventPermissionStates ? "not-consented, denied, unavailable, and readable are distinct" : "event access states collapsed"));
-            bool newEventLocalization = Localization.Event(AppLanguage.English, "WindowsWifiDisconnected:2").Contains("Wi-Fi disconnected Ã—2") &&
-                Localization.Event(AppLanguage.Romanian, "WifiAccessPointChanged").Contains("Punctul de acces Wi-Fi s-a schimbat");
-            results.Add((newEventLocalization ? "PASS" : "FAIL") + " | new diagnostic event localization | " + (newEventLocalization ? "English and Romanian strings render event categories" : "new event translation missing"));
-            bool aiDataDisclosure = Localization.Get(AppLanguage.English, "AIDataNotice").Contains("counts by Windows event category") &&
-                Localization.Get(AppLanguage.English, "AIConsentPrompt").Contains("does not send raw CSV") &&
-                Localization.Get(AppLanguage.Romanian, "AIDataNotice").Contains("numarul pe categorii de evenimente Windows") &&
-                Localization.Get(AppLanguage.Romanian, "AIConsentPrompt").Contains("BSSID") &&
-                !Localization.Get(AppLanguage.English, "AIConsentPrompt").Contains("event message contents");
-            results.Add((aiDataDisclosure ? "PASS" : "FAIL") + " | AI data disclosure for new evidence | " + (aiDataDisclosure ? "both languages disclose aggregate Wi-Fi/event fields and excluded identifiers" : "AI data consent notice omits new aggregate fields"));
-            bool stopGate = !MonitoringSessionPolicy.CanStop(true, false) &&
-                MonitoringSessionPolicy.CanStop(true, true) && !MonitoringSessionPolicy.CanStop(false, true);
-            bool duplicateClickGate = MonitoringSessionPolicy.ShouldAcceptToggle(0, 100, 1000, 500) &&
-                !MonitoringSessionPolicy.ShouldAcceptToggle(1000, 1400, 1000, 500) &&
-                MonitoringSessionPolicy.ShouldAcceptToggle(1000, 1600, 1000, 500);
-            results.Add((stopGate && duplicateClickGate ? "PASS" : "FAIL") + " | monitoring start cannot immediately stop into an empty diagnosis | " +
-                (stopGate && duplicateClickGate ? "first sample gate and double-click debounce prevent an empty report" : "startup protection mismatch"));
-            Test(results, "healthy window", HealthyWindow(), "Nu s-au detectat intreruperi");
-            Test(results, "wifi disconnect", WindowWith(delegate(Sample s) { s.WifiState = "Disconnected"; }), "Wi-Fi");
-            Test(results, "weak signal", WindowWith(delegate(Sample s) { s.WifiSignalPercent = 20; }), "Semnal Wi-Fi");
-            IList<Sample> windowsEvidence = WindowWith(delegate(Sample s)
-            {
-                s.WifiChannel = 44; s.WifiBand = "5 GHz"; s.WifiRadioType = "802.11ax"; s.WifiReceiveRateMbps = 1201; s.WifiTransmitRateMbps = 960;
-                s.Events = "WindowsWifiDisconnected:1;WindowsDhcpIssue:2;WifiAccessPointChanged";
-            });
-            string windowsEvidenceReport = DiagnosticEngine.Analyze(windowsEvidence, AppLanguage.English);
-            string windowsEvidenceRomanian = DiagnosticEngine.Analyze(windowsEvidence, AppLanguage.Romanian);
-            bool windowsEvidenceReported = windowsEvidenceReport.Contains("channel 44") && windowsEvidenceReport.Contains("Windows log: Wi-Fi disconnected Ã—6") &&
-                windowsEvidenceReport.Contains("Windows logs:") && windowsEvidenceRomanian.Contains("canal 44") && windowsEvidenceRomanian.Contains("Jurnal Windows: Wi-Fi deconectat Ã—6");
-            results.Add((windowsEvidenceReported ? "PASS" : "FAIL") + " | Wi-Fi and Windows evidence report | " + (windowsEvidenceReported ? "radio details and event categories appear in English and Romanian" : "channel=" + windowsEvidenceReport.Contains("channel 44") + ", count=" + windowsEvidenceReport.Contains("Windows log: Wi-Fi disconnected Ã—6") + ", access=" + windowsEvidenceReport.Contains("Windows logs:") + ", roChannel=" + windowsEvidenceRomanian.Contains("canal 44") + ", roCount=" + windowsEvidenceRomanian.Contains("Jurnal Windows: Wi-Fi deconectat Ã—6")));
-            Test(results, "gateway ICMP non-response", WindowWith(delegate(Sample s) { s.GatewayPingStatus = "TimedOut"; s.GatewayLatencyMs = null; }), "probele ICMP nu au primit rÄƒspuns");
-            Test(results, "all independent probes fail", WindowWith(delegate(Sample s) { s.InternetPingStatus = "TimedOut"; s.HttpsStatus = "AllFailed"; s.HttpsSucceeded = 0; s.HttpsAttempted = 3; }), "toate tintele ICMP IPv4/IPv6 si cele trei endpointuri HTTPS au esuat impreuna");
-            Test(results, "one HTTPS endpoint fails but others work", WindowWith(delegate(Sample s) { s.InternetPingStatus = "TimedOut"; s.HttpsStatus = "Success"; s.HttpsSucceeded = 2; s.HttpsAttempted = 3; }), "nu confirma o cadere de Internet");
-            Test(results, "dns failure", WindowWith(delegate(Sample s) { s.DnsStatus = "Failed"; }), "DNS");
-            Test(results, "all DNS names fail", WindowWith(delegate(Sample s) { s.DnsStatus = "AllFailed"; s.DnsSucceeded = 0; s.DnsAttempted = 3; }), "toate cele trei nume de test");
-            Test(results, "partial DNS results", WindowWith(delegate(Sample s) { s.DnsSucceeded = 2; s.DnsAttempted = 3; }), "raspunsuri diferite");
-            Test(results, "per endpoint breakdown", WindowWith(delegate(Sample s) { s.HttpsEndpointResults = "www.msftconnecttest.com=Timeout;www.google.com=Success@24ms;cp.cloudflare.com=Failed"; s.HttpsAttempted = 3; s.HttpsSucceeded = 1; }), "www.google.com 6/6");
-            Test(results, "icmp filtered but https works", WindowWith(delegate(Sample s) { s.InternetPingStatus = "Unavailable"; s.HttpsStatus = "Success"; }), "nu confirma o cadere de Internet");
-            IList<Sample> gatewaySpikeWindow = HealthyWindow().Cast<Sample>().ToList();
-            for (int i = 0; i < gatewaySpikeWindow.Count; i++) gatewaySpikeWindow[i].GatewayLatencyMs = i == gatewaySpikeWindow.Count - 1 ? 180 : 8;
-            gatewaySpikeWindow[gatewaySpikeWindow.Count - 1].Events = String.Join(";", NetworkProbe.FindSampleEvents(gatewaySpikeWindow[gatewaySpikeWindow.Count - 1],
-                gatewaySpikeWindow.Take(gatewaySpikeWindow.Count - 1).ToList()));
-            Test(results, "gateway latency spike relative to recent baseline", gatewaySpikeWindow, "CreÈ™tere bruscÄƒ a latenÈ›ei locale");
-            ProbeResult majorityTargets = NetworkProbe.AggregateInternetTargets(new InternetTargetObservation[]
-            {
-                new InternetTargetObservation { Name = "Cloudflare", Status = "Success", LatencyMs = 20 },
-                new InternetTargetObservation { Name = "Google", Status = "Success", LatencyMs = 40 },
-                new InternetTargetObservation { Name = "Quad9", Status = "TimedOut" }
-            });
-            bool majorityTargetAggregation = majorityTargets.Status == "Success" && majorityTargets.LatencyMs == 30;
-            results.Add((majorityTargetAggregation ? "PASS" : "FAIL") + " | multi-target majority and median | " + (majorityTargetAggregation ? "2/3 targets reachable; median latency selected" : "target aggregation mismatch"));
-            ProbeResult oneTarget = NetworkProbe.AggregateInternetTargets(new InternetTargetObservation[]
-            {
-                new InternetTargetObservation { Name = "Cloudflare", Status = "Success", LatencyMs = 18 },
-                new InternetTargetObservation { Name = "Google", Status = "TimedOut" },
-                new InternetTargetObservation { Name = "Quad9", Status = "TimedOut" }
-            });
-            ProbeResult noTargets = NetworkProbe.AggregateInternetTargets(new InternetTargetObservation[]
-            {
-                new InternetTargetObservation { Name = "Cloudflare", Status = "TimedOut" },
-                new InternetTargetObservation { Name = "Google", Status = "TimedOut" },
-                new InternetTargetObservation { Name = "Quad9", Status = "TimedOut" }
-            });
-            bool targetFailureStates = oneTarget.Status == "Partial" && oneTarget.LatencyMs == 18 && noTargets.Status == "AllFailed" && !noTargets.LatencyMs.HasValue;
-            results.Add((targetFailureStates ? "PASS" : "FAIL") + " | partial and total target failure | " + (targetFailureStates ? "single target stays reachable; all-failed stays distinct" : "target failure classification mismatch"));
-            Sample filteredTarget = BaseSample();
-            filteredTarget.InternetTargetResults = new List<InternetTargetObservation>
-            {
-                new InternetTargetObservation { Name = "Cloudflare", Status = "Success", LatencyMs = 20 },
-                new InternetTargetObservation { Name = "Google", Status = "Success", LatencyMs = 24 },
-                new InternetTargetObservation { Name = "Quad9", Status = "TimedOut" }
-            };
-            filteredTarget.Events = "InternetTargetDisagreement";
-            Sample oneTargetNoHttps = BaseSample();
-            oneTargetNoHttps.InternetTargetResults = new List<InternetTargetObservation>
-            {
-                new InternetTargetObservation { Name = "Cloudflare", Status = "Success", LatencyMs = 20 },
-                new InternetTargetObservation { Name = "Google", Status = "TimedOut" },
-                new InternetTargetObservation { Name = "Quad9", Status = "TimedOut" }
-            };
-            oneTargetNoHttps.HttpsStatus = "AllFailed";
-            oneTargetNoHttps.Events = "InternetTargetDisagreement";
-            Sample allUnavailable = BaseSample();
-            allUnavailable.InternetTargetResults = new List<InternetTargetObservation>
-            {
-                new InternetTargetObservation { Name = "Cloudflare", Status = "TimedOut" },
-                new InternetTargetObservation { Name = "Google", Status = "TimedOut" },
-                new InternetTargetObservation { Name = "Quad9", Status = "TimedOut" }
-            };
-            allUnavailable.HttpsStatus = "AllFailed";
-            bool connectivityConsensus = NetworkProbe.DetermineConnectivity(filteredTarget) == "Partial" &&
-                NetworkProbe.DetermineConnectivity(oneTargetNoHttps) == "Partial" && NetworkProbe.DetermineConnectivity(allUnavailable) == "OutageSuspected";
-            results.Add((connectivityConsensus ? "PASS" : "FAIL") + " | endpoint disagreement and outage states | " + (connectivityConsensus ? "partial endpoint reachability is separated from suspected total outage" : "connectivity consensus mismatch"));
-            IList<Sample> differingTargets = WindowWith(delegate(Sample s)
-            {
-                s.InternetPingStatus = "Success";
-                s.InternetTargetResults = new List<InternetTargetObservation>
-                {
-                    new InternetTargetObservation { Name = "Cloudflare", Status = "Success", LatencyMs = 20 },
-                    new InternetTargetObservation { Name = "Google", Status = "TimedOut" },
-                    new InternetTargetObservation { Name = "Quad9", Status = "Success", LatencyMs = 24 }
-                };
-            });
-            bool destinationFinding = DiagnosticEngine.AssessLikelySegment(differingTargets, AppLanguage.English).IndexOf("Some external destinations", StringComparison.Ordinal) >= 0;
-            results.Add((destinationFinding ? "PASS" : "FAIL") + " | destination-specific response disagreement | " + (destinationFinding ? "does not mislabel a single filtered target as full outage" : "destination disagreement not diagnosed"));
-            IList<Sample> upstreamOutage = WindowWith(delegate(Sample s)
-            {
-                s.InternetPingStatus = "AllFailed";
-                s.InternetTargetResults = new List<InternetTargetObservation>
-                {
-                    new InternetTargetObservation { Name = "Cloudflare", Status = "TimedOut" },
-                    new InternetTargetObservation { Name = "Google", Status = "TimedOut" },
-                    new InternetTargetObservation { Name = "Quad9", Status = "TimedOut" }
-                };
-                s.HttpsStatus = "AllFailed";
-            });
-            bool upstreamFinding = DiagnosticEngine.AssessLikelySegment(upstreamOutage, AppLanguage.English).IndexOf("Beyond the gateway", StringComparison.Ordinal) >= 0;
-            results.Add((upstreamFinding ? "PASS" : "FAIL") + " | gateway-isolated external outage | " + (upstreamFinding ? "gateway success separates upstream-path suspicion" : "upstream segment not identified"));
-            IList<Sample> localOutage = WindowWith(delegate(Sample s)
-            {
-                s.GatewayPingStatus = "TimedOut";
-                s.GatewayLatencyMs = null;
-                s.InternetPingStatus = "AllFailed";
-                s.InternetTargetResults = new List<InternetTargetObservation>
-                {
-                    new InternetTargetObservation { Name = "Cloudflare", Status = "TimedOut" },
-                    new InternetTargetObservation { Name = "Google", Status = "TimedOut" },
-                    new InternetTargetObservation { Name = "Quad9", Status = "TimedOut" }
-                };
-                s.HttpsStatus = "AllFailed";
-            });
-            bool localFinding = DiagnosticEngine.AssessLikelySegment(localOutage, AppLanguage.English).IndexOf("Local link to gateway", StringComparison.Ordinal) >= 0;
-            results.Add((localFinding ? "PASS" : "FAIL") + " | local gateway-correlated outage | " + (localFinding ? "classifies the first failing segment as local" : "local segment not identified"));
-            IList<Sample> routeSwitch = WindowWith(delegate(Sample s) { s.ActiveInterfaceChanged = true; });
-            bool routeSwitchFinding = DiagnosticEngine.AssessLikelySegment(routeSwitch, AppLanguage.English).IndexOf("switched the active route interface", StringComparison.Ordinal) >= 0;
-            results.Add((routeSwitchFinding ? "PASS" : "FAIL") + " | active route switch diagnosis | " + (routeSwitchFinding ? "notes route transitions without inferring cause" : "route switch not surfaced"));
-            IList<Sample> dnsOnly = WindowWith(delegate(Sample s) { s.DnsStatus = "AllFailed"; s.InternetPingStatus = "Success"; });
-            bool dnsFinding = DiagnosticEngine.AssessLikelySegment(dnsOnly, AppLanguage.English).IndexOf("DNS", StringComparison.Ordinal) >= 0;
-            results.Add((dnsFinding ? "PASS" : "FAIL") + " | DNS failure while external IP remains reachable | " + (dnsFinding ? "separates name resolution from IP reachability" : "DNS segment not identified"));
-            bool traceArgumentsSafe = RouteTrace.BuildArguments() == "/d /4 /h 8 /w 350 1.1.1.1" &&
-                RouteTrace.BuildArguments(true) == "/d /6 /h 8 /w 350 2606:4700:4700::1111" &&
-                RouteTrace.SelectIpv6Route(false, true) && !RouteTrace.SelectIpv6Route(true, true);
-            results.Add((traceArgumentsSafe ? "PASS" : "FAIL") + " | bounded route trace arguments | " + (traceArgumentsSafe ? "fixed target; eight hops; 350 ms per probe" : "route trace options changed"));
-            string traceFixture = "Tracing route to 1.1.1.1 over a maximum of 8 hops\r\n  1    1 ms    2 ms    3 ms  192.168.1.1\r\n  2     *       *       *     Request timed out.\r\n  3    8 ms    9 ms   10 ms  1.1.1.1\r\nTrace complete.";
-            List<RouteTraceHop> parsedTrace = RouteTrace.ParseHops(traceFixture);
-            bool traceParser = parsedTrace.Count == 3 && parsedTrace[0].Responded && parsedTrace[0].Address == "192.168.1.1" &&
-                !parsedTrace[1].Responded && String.IsNullOrEmpty(parsedTrace[1].Address) && parsedTrace[2].Responded &&
-                RouteTrace.Summarize(parsedTrace, "1.1.1.1", AppLanguage.English) == Localization.Get(AppLanguage.English, "RouteTraceSummaryReached");
-            results.Add((traceParser ? "PASS" : "FAIL") + " | route trace hop parsing | " + (traceParser ? "latencies, addresses, and unanswered hops are separated" : "route trace rows were not parsed correctly"));
-            List<RouteTraceHop> partialTrace = RouteTrace.ParseHops("  1    2 ms    3 ms    4 ms  192.168.1.1\r\n  2     *       *       *     Request timed out.");
-            string partialTraceSummary = RouteTrace.Summarize(partialTrace, "1.1.1.1", AppLanguage.English);
-            bool partialTraceIsCautious = partialTrace.Count == 2 && partialTraceSummary.IndexOf("not reached", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                partialTraceSummary.IndexOf("outage", StringComparison.OrdinalIgnoreCase) < 0;
-            results.Add((partialTraceIsCautious ? "PASS" : "FAIL") + " | route trace partial result interpretation | " + (partialTraceIsCautious ? "timeouts are described without claiming an outage" : "partial trace was overinterpreted"));
-            List<RouteTraceHop> noReplyTrace = RouteTrace.ParseHops("  1     *       *       *     Request timed out.");
-            bool noReplyTraceIsCautious = noReplyTrace.Count == 1 &&
-                RouteTrace.Summarize(noReplyTrace, "1.1.1.1", AppLanguage.Romanian) == Localization.Get(AppLanguage.Romanian, "RouteTraceSummaryNoReplies") &&
-                RouteTrace.Summarize(new List<RouteTraceHop>(), "1.1.1.1", AppLanguage.English) == Localization.Get(AppLanguage.English, "RouteTraceSummaryUnavailable");
-            results.Add((noReplyTraceIsCautious ? "PASS" : "FAIL") + " | route trace no-response and empty states | " + (noReplyTraceIsCautious ? "both states are explained without a false outage diagnosis" : "route trace empty-state handling mismatch"));
-            bool interfaceTypes = NetworkProbe.DescribeInterfaceType(NetworkInterfaceType.Wireless80211) == "Wi-Fi" &&
-                NetworkProbe.DescribeInterfaceType(NetworkInterfaceType.Ethernet) == "Ethernet" &&
-                NetworkProbe.DescribeInterfaceType(NetworkInterfaceType.Tunnel) == "Tunnel" &&
-                NetworkProbe.DescribeInterfaceType(NetworkInterfaceType.Loopback) == "Other";
-            results.Add((interfaceTypes ? "PASS" : "FAIL") + " | active interface categories | " + (interfaceTypes ? "Wi-Fi, Ethernet, and other types distinguished without names" : "interface type mapping mismatch"));
-            Sample ethernetWifiOff = BaseSample(); ethernetWifiOff.ActiveInterfaceType = "Ethernet"; ethernetWifiOff.WifiRelevant = false; ethernetWifiOff.WifiState = "Disconnected";
-            ethernetWifiOff.Events = String.Join(";", NetworkProbe.FindSampleEvents(ethernetWifiOff, new List<Sample>()));
-            bool ethernetIgnoresWifi = !NetworkProbe.HasWifiIssue(ethernetWifiOff) &&
-                DiagnosticEngine.Analyze(new List<Sample> { ethernetWifiOff }).IndexOf("adaptorul deconectat", StringComparison.OrdinalIgnoreCase) < 0 &&
-                NetworkProbe.DetermineConnectivity(ethernetWifiOff) == "OK";
-            results.Add((ethernetIgnoresWifi ? "PASS" : "FAIL") + " | Ethernet with Wi-Fi disconnected | " + (ethernetIgnoresWifi ? "inactive Wi-Fi is not diagnosed as the active fault" : "inactive Wi-Fi created a false finding"));
-            Sample wifiDisconnected = BaseSample(); wifiDisconnected.WifiState = "Disconnected"; wifiDisconnected.ActiveInterfaceType = "Wi-Fi"; wifiDisconnected.WifiRelevant = true;
-            wifiDisconnected.Events = String.Join(";", NetworkProbe.FindSampleEvents(wifiDisconnected, new List<Sample>()));
-            bool activeWifiRecognized = NetworkProbe.HasWifiIssue(wifiDisconnected) && wifiDisconnected.Events.Contains("WiFiDisconnected") &&
-                NetworkProbe.DetermineConnectivity(wifiDisconnected) == "Degraded";
-            results.Add((activeWifiRecognized ? "PASS" : "FAIL") + " | active Wi-Fi disconnect | " + (activeWifiRecognized ? "disconnect affects status only when Wi-Fi is the active route" : "active Wi-Fi disconnect not diagnosed"));
-            Sample partialHttps = BaseSample(); partialHttps.HttpsStatus = "Success"; partialHttps.HttpsSucceeded = 2; partialHttps.HttpsAttempted = 3; partialHttps.Events = "HTTPSProbeDisagreement";
-            bool partialHttpsIsPartial = NetworkProbe.DetermineConnectivity(partialHttps) == "Partial";
-            results.Add((partialHttpsIsPartial ? "PASS" : "FAIL") + " | one HTTPS endpoint fails, others succeed | " + (partialHttpsIsPartial ? "reports partial endpoint evidence, not degraded Internet" : "partial HTTPS was overclassified"));
-            Sample gatewayPingFiltered = BaseSample(); gatewayPingFiltered.GatewayPingStatus = "TimedOut"; gatewayPingFiltered.Events = "GatewayUnreachable";
-            bool gatewayFilterIsNotOutage = NetworkProbe.DetermineConnectivity(gatewayPingFiltered) == "OK";
-            results.Add((gatewayFilterIsNotOutage ? "PASS" : "FAIL") + " | gateway ICMP filtered but Internet works | " + (gatewayFilterIsNotOutage ? "gateway ping alone does not lower Internet status" : "gateway ICMP was overinterpreted"));
-            Sample ipv6Only = BaseSample();
-            ipv6Only.InternetTargetResults = new List<InternetTargetObservation>
-            {
-                new InternetTargetObservation { Name = "Cloudflare", Status = "TimedOut" },
-                new InternetTargetObservation { Name = "Google", Status = "TimedOut" },
-                new InternetTargetObservation { Name = "Quad9", Status = "TimedOut" }
-            };
-            ipv6Only.InternetPingStatus = "AllFailed"; ipv6Only.InternetLatencyMs = null;
-            ipv6Only.Ipv6TargetResults = new List<InternetTargetObservation>
-            {
-                new InternetTargetObservation { Name = "Cloudflare IPv6", Status = "Success", LatencyMs = 31 },
-                new InternetTargetObservation { Name = "Google IPv6", Status = "Success", LatencyMs = 35 },
-                new InternetTargetObservation { Name = "Quad9 IPv6", Status = "Unavailable" }
-            };
-            ipv6Only.Ipv6LatencyMs = 33;
-            ipv6Only.Events = String.Join(";", NetworkProbe.FindSampleEvents(ipv6Only, new List<Sample>()));
-            bool ipv6Reachable = NetworkProbe.CountExternalSuccesses(ipv6Only) == 2 &&
-                NetworkProbe.DetermineConnectivity(ipv6Only) == "OK" &&
-                DiagnosticEngine.Analyze(new List<Sample> { ipv6Only }).Contains("Cloudflare IPv6");
-            results.Add((ipv6Reachable ? "PASS" : "FAIL") + " | IPv6-only Internet reachability | " + (ipv6Reachable ? "IPv6 success prevents a false total outage" : "IPv6 reachability was lost or mislabeled"));
-            bool scheduledHttps = NetworkProbe.ShouldCheckHttps(true, 3) && NetworkProbe.ShouldCheckHttps(false, 0) &&
-                !NetworkProbe.ShouldCheckHttps(false, 2);
-            results.Add((scheduledHttps ? "PASS" : "FAIL") + " | periodic HTTPS verification | " + (scheduledHttps ? "HTTPS runs every DNS interval and sooner on weak IP evidence" : "HTTPS schedule mismatch"));
-            bool portalResponse = NetworkProbe.ClassifyUnexpectedHttpsResponse(302, "text/html", false) == "PortalOrIntercept" &&
-                NetworkProbe.ClassifyUnexpectedHttpsResponse(200, "text/html; charset=utf-8", false) == "PortalOrIntercept" &&
-                NetworkProbe.ClassifyUnexpectedHttpsResponse(200, "text/plain", false) == "HTTP_200" &&
-                NetworkProbe.ClassifyUnexpectedHttpsResponse(204, "", true) == "Success";
-            results.Add((portalResponse ? "PASS" : "FAIL") + " | captive portal/interception response classification | " + (portalResponse ? "redirect/HTML flagged as a clue without treating it as success" : "HTTP response classification mismatch"));
-            bool portalConsensus = NetworkProbe.IsCaptivePortalSuspected(new ProbeResult[]
-            {
-                new ProbeResult { Status = "PortalOrIntercept" },
-                new ProbeResult { Status = "PortalOrIntercept" },
-                new ProbeResult { Status = "HTTP_403" }
-            }) && !NetworkProbe.IsCaptivePortalSuspected(new ProbeResult[] { new ProbeResult { Status = "PortalOrIntercept" }, new ProbeResult { Status = "Success" } });
-            Sample portalSample = BaseSample(); portalSample.InternetTargetResults = null; portalSample.InternetPingStatus = "AllFailed";
-            portalSample.HttpsStatus = "AllFailed"; portalSample.CaptivePortalSuspected = true; portalSample.Events = "CaptivePortalSuspected";
-            portalConsensus = portalConsensus && NetworkProbe.DetermineConnectivity(portalSample) == "Degraded" &&
-                DiagnosticEngine.AssessLikelySegment(new List<Sample> { portalSample }, AppLanguage.Romanian).IndexOf("Portal captiv", StringComparison.OrdinalIgnoreCase) >= 0;
-            results.Add((portalConsensus ? "PASS" : "FAIL") + " | portal needs multiple independent indications | " + (portalConsensus ? "single endpoint is not enough; portal is separated from total outage" : "portal evidence was over/under-classified"));
-            bool proxyDetection = NetworkProbe.IsUsingProxy(new WebProxy("http://127.0.0.1:8888"), new Uri("https://example.com/")) &&
-                !NetworkProbe.IsUsingProxy(new WebProxy(), new Uri("https://example.com/"));
-            results.Add((proxyDetection ? "PASS" : "FAIL") + " | system proxy use detection | " + (proxyDetection ? "records only proxy use, not its address" : "proxy mode detection mismatch"));
-            bool relativeSpike = NetworkProbe.IsLatencySpike(220, new double?[] { 78, 82, 80, 79 }) &&
-                !NetworkProbe.IsLatencySpike(180, new double?[] { 178, 181, 179, 180 }) &&
-                !NetworkProbe.IsLatencySpike(180, new double?[] { 25, 27 });
-            results.Add((relativeSpike ? "PASS" : "FAIL") + " | relative latency spike baseline | " + (relativeSpike ? "detects a jump, not a stable high RTT or a short baseline" : "relative latency classification mismatch"));
-            Sample ipv6Unavailable = BaseSample();
-            ipv6Unavailable.InternetPingStatus = "AllFailed";
-            ipv6Unavailable.InternetTargetResults = new List<InternetTargetObservation>
-            {
-                new InternetTargetObservation { Name = "Cloudflare", Status = "TimedOut" },
-                new InternetTargetObservation { Name = "Google", Status = "TimedOut" },
-                new InternetTargetObservation { Name = "Quad9", Status = "TimedOut" }
-            };
-            ipv6Unavailable.Ipv6TargetResults = new List<InternetTargetObservation>
-            {
-                new InternetTargetObservation { Name = "Cloudflare IPv6", Status = "Unavailable" },
-                new InternetTargetObservation { Name = "Google IPv6", Status = "Unavailable" },
-                new InternetTargetObservation { Name = "Quad9 IPv6", Status = "Unavailable" }
-            };
-            bool unsupportedIpv6IsNotLoss = NetworkProbe.CountExternalSuccesses(ipv6Unavailable) == 0 &&
-                !ipv6Unavailable.Ipv6TargetResults.Any(delegate(InternetTargetObservation result) { return result.Status != "Unavailable"; }) &&
-                NetworkProbe.Ipv6SockAddrSize() == 28;
-            results.Add((unsupportedIpv6IsNotLoss ? "PASS" : "FAIL") + " | IPv6 unavailable and sockaddr layout | " + (unsupportedIpv6IsNotLoss ? "unsupported IPv6 targets are excluded; Windows sockaddr layout is correct" : "IPv6 unavailable status or native layout mismatch"));
-            List<Sample> loadWindow = new List<Sample>();
-            for (int i = 0; i < 6; i++)
-            {
-                Sample quiet = BaseSample(); quiet.DownloadMbps = 0.1; quiet.UploadMbps = 0.1; quiet.InternetLatencyMs = 20; loadWindow.Add(quiet);
-                Sample active = BaseSample(); active.DownloadMbps = 5.0; active.UploadMbps = 0.1; active.InternetLatencyMs = 100; loadWindow.Add(active);
-            }
-            LoadLatencyComparison loadComparison = LoadLatencyAnalysis.Compare(loadWindow);
-            bool loadCorrelation = loadComparison.QuietSamples == 6 && loadComparison.ActiveSamples == 6 && loadComparison.QuietMedianMs == 20 && loadComparison.ActiveMedianMs == 100;
-            results.Add((loadCorrelation ? "PASS" : "FAIL") + " | passive quiet-vs-active latency comparison | " + (loadCorrelation ? "medians split by this PC's observed traffic; no generated test traffic" : "load correlation mismatch"));
-            bool loadReportCaveat = DiagnosticEngine.Analyze(loadWindow, AppLanguage.English).IndexOf("not a controlled test", StringComparison.OrdinalIgnoreCase) >= 0;
-            results.Add((loadReportCaveat ? "PASS" : "FAIL") + " | load comparison limits | " + (loadReportCaveat ? "clearly labels correlation as observational" : "missing observational limitation"));
-            bool englishReport = DiagnosticEngine.Analyze(HealthyWindow(), AppLanguage.English).IndexOf("NETWORK SESSION DIAGNOSIS", StringComparison.Ordinal) >= 0;
-            results.Add((englishReport ? "PASS" : "FAIL") + " | English report | " + (englishReport ? "default report language available" : "English report missing"));
-            string romanianReport = DiagnosticEngine.Analyze(HealthyWindow(), AppLanguage.Romanian);
-            bool romanianUi = Localization.Get(AppLanguage.Romanian, "ContinueChatGPT") == "ContinuÄƒ cu ChatGPT" &&
-                Localization.Get(AppLanguage.Romanian, "Romanian") == "RomÃ¢nÄƒ" &&
-                Localization.Get(AppLanguage.Romanian, "MetricGateway") == "Router" &&
-                Localization.Get(AppLanguage.Romanian, "NoValue") == "â€”" &&
-                Localization.Get(AppLanguage.Romanian, "MetricHeading") != Localization.Get(AppLanguage.English, "MetricHeading");
-            results.Add((romanianUi ? "PASS" : "FAIL") + " | Romanian UI labels | " + (romanianUi ? "previously hardcoded controls now have Romanian labels" : "one or more Romanian labels are missing"));
-            bool toolbarLabelsRomanian = Localization.Get(AppLanguage.Romanian, "RouteTraceButton") == "TesteazÄƒ ruta" &&
-                Localization.Get(AppLanguage.Romanian, "LoadButton") == "LatenÈ›Äƒ sub sarcinÄƒ" &&
-                Localization.Get(AppLanguage.Romanian, "OpenLogs") == "Deschide jurnalele" &&
-                Localization.Get(AppLanguage.Romanian, "CopyReport") == "CopiazÄƒ diagnosticul" &&
-                Localization.Get(AppLanguage.Romanian, "AISettings") == "SetÄƒri AI" &&
-                Localization.Get(AppLanguage.Romanian, "ContinueChatGPT") == "ContinuÄƒ cu ChatGPT" &&
-                Localization.Get(AppLanguage.Romanian, "DisconnectChatGPT") == "DeconecteazÄƒ ChatGPT";
-            results.Add((toolbarLabelsRomanian ? "PASS" : "FAIL") + " | Romanian toolbar action labels | " + (toolbarLabelsRomanian ? "all visible actions have Romanian labels" : "one or more toolbar labels are untranslated"));
-            Sample localizedRowSample = BaseSample();
-            localizedRowSample.WifiState = "Disconnected";
-            localizedRowSample.DnsStatus = "Failed";
-            localizedRowSample.Connectivity = "Degraded";
-            localizedRowSample.Events = "WiFiDisconnected;DNSFailure";
-            List<object[]> englishGridRows = MainForm.FormatSampleGridRows(new List<Sample> { localizedRowSample }, AppLanguage.English);
-            List<object[]> romanianGridRows = MainForm.FormatSampleGridRows(new List<Sample> { localizedRowSample }, AppLanguage.Romanian);
-            bool historicalGridRowsRelocalize = englishGridRows.Count == 1 && romanianGridRows.Count == 1 &&
-                Convert.ToString(englishGridRows[0][1]) == "Disconnected" && Convert.ToString(romanianGridRows[0][1]) == "Deconectat" &&
-                Convert.ToString(englishGridRows[0][8]).Contains("DNS failure") && Convert.ToString(romanianGridRows[0][8]).Contains("Esec DNS") &&
-                Convert.ToString(englishGridRows[0][8]) != Convert.ToString(romanianGridRows[0][8]);
-            results.Add((historicalGridRowsRelocalize ? "PASS" : "FAIL") + " | historical activity rows relocalize | " + (historicalGridRowsRelocalize ? "existing samples can be rendered in either selected language" : "sample rows retain their original language"));
-            bool customControlsInvalidateOnLocalizationChange = false;
-            try
-            {
-                bool buttonInvalidated = false;
-                bool chartInvalidated = false;
-                using (GlassButton button = new GlassButton())
-                {
-                    IntPtr buttonHandle = button.Handle;
-                    button.Invalidated += delegate { buttonInvalidated = true; };
-                    button.Text = Localization.Get(AppLanguage.Romanian, "OpenLogs");
-                }
-                using (LatencyChartPanel chart = new LatencyChartPanel())
-                {
-                    IntPtr chartHandle = chart.Handle;
-                    chart.Invalidated += delegate { chartInvalidated = true; };
-                    chart.Language = AppLanguage.Romanian;
-                }
-                customControlsInvalidateOnLocalizationChange = buttonInvalidated && chartInvalidated;
-            }
-            catch { customControlsInvalidateOnLocalizationChange = false; }
-            results.Add((customControlsInvalidateOnLocalizationChange ? "PASS" : "FAIL") + " | instant custom-control localization repaint | " + (customControlsInvalidateOnLocalizationChange ? "button text and chart invalidate immediately" : "a custom control did not request repaint"));
-            bool updateManifestValid = false;
-            bool updateManifestRejectsBadHash = false;
-            try
-            {
-                UpdateManifest parsedUpdate = AutoUpdater.ParseManifest("{\"version\":\"1.2.3\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}");
-                updateManifestValid = parsedUpdate.Version == new Version(1, 2, 3) && parsedUpdate.Sha256.Length == 64;
-                try { AutoUpdater.ParseManifest("{\"version\":\"1.2.3\",\"sha256\":\"not-a-hash\"}"); }
-                catch (InvalidDataException) { updateManifestRejectsBadHash = true; }
-            }
-            catch { }
-            bool updateMetadataValidation = updateManifestValid && updateManifestRejectsBadHash;
-            results.Add((updateMetadataValidation ? "PASS" : "FAIL") + " | updater manifest validation | " + (updateMetadataValidation ? "semantic version and SHA-256 checked; malformed hash rejected" : "manifest validation mismatch"));
-            Uri trustedReleaseUri, trustedRawUri, untrustedUpdateUri;
-            bool updaterReleaseRouting = AutoUpdater.IsTrustedUpdateUrl(AutoUpdater.GetPackageUrl(new Version(2, 1, 0)), out trustedReleaseUri) &&
-                trustedReleaseUri.AbsolutePath == "/Lexod24/network-monitor-diagnostic/releases/download/v2.1.0/NetworkMonitor-Portable.zip" &&
-                AutoUpdater.IsTrustedUpdateUrl("https://raw.githubusercontent.com/Lexod24/network-monitor-diagnostic/main/update.json", out trustedRawUri) &&
-                !AutoUpdater.IsTrustedUpdateUrl("https://github.com/attacker/example/releases/download/v2.1.0/NetworkMonitor-Portable.zip", out untrustedUpdateUri) &&
-                !AutoUpdater.IsTrustedUpdateUrl("http://github.com/Lexod24/network-monitor-diagnostic/releases/download/v2.1.0/NetworkMonitor-Portable.zip", out untrustedUpdateUri);
-            results.Add((updaterReleaseRouting ? "PASS" : "FAIL") + " | updater release asset routing | " + (updaterReleaseRouting ? "portable updates use this repository's HTTPS release asset; only the update manifest uses its trusted raw source" : "release asset URL or HTTPS host validation mismatch"));
-            byte[] hashInput = Encoding.ASCII.GetBytes("abc");
-            string knownHash;
-            using (MemoryStream hashStream = new MemoryStream(hashInput)) knownHash = AutoUpdater.ComputeSha256(hashStream);
-            bool updateHashCorrect = knownHash == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-            results.Add((updateHashCorrect ? "PASS" : "FAIL") + " | updater SHA-256 verification | " + (updateHashCorrect ? "matches the published standard test vector" : "SHA-256 mismatch"));
-            string[] untranslatedReportLabels = new string[] { "gateway", " median ", "jitter", "n/a", "success/attempts", "no successful samples" }
-                .Where(delegate(string englishText) { return romanianReport.IndexOf(englishText, StringComparison.OrdinalIgnoreCase) >= 0; }).ToArray();
-            bool romanianReportLocalized = untranslatedReportLabels.Length == 0;
-            results.Add((romanianReportLocalized ? "PASS" : "FAIL") + " | Romanian report localization | " + (romanianReportLocalized ? "statistics and endpoint summaries do not leak English labels" : "untranslated labels: " + String.Join(", ", untranslatedReportLabels)));
-            string romanianLoadReport = DiagnosticEngine.Analyze(loadWindow, AppLanguage.Romanian);
-            string[] untranslatedLoadLabels = new string[] { "gateway", " median ", "jitter", "n/a", "success/attempts", "no successful samples" }
-                .Where(delegate(string englishText) { return romanianLoadReport.IndexOf(englishText, StringComparison.OrdinalIgnoreCase) >= 0; }).ToArray();
-            bool romanianLoadLocalized = untranslatedLoadLabels.Length == 0 && romanianLoadReport.Contains("Mediana routerului");
-            results.Add((romanianLoadLocalized ? "PASS" : "FAIL") + " | Romanian load comparison localization | " + (romanianLoadLocalized ? "active and quiet period labels are Romanian" : "untranslated load report text: " + String.Join(", ", untranslatedLoadLabels)));
-            bool pkce = ChatGptPlanClient.CreateCodeChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-            results.Add((pkce ? "PASS" : "FAIL") + " | PKCE S256 | " + (pkce ? "RFC challenge vector matches" : "challenge mismatch"));
-            bool loopbackCallback = false;
-            string loopbackError = "";
-            try { loopbackCallback = ChatGptPlanClient.SelfTestLoopbackCallback(); }
-            catch (Exception exception) { loopbackError = exception.Message; }
-            results.Add((loopbackCallback ? "PASS" : "FAIL") + " | OAuth loopback callback | " + (loopbackCallback ? "local callback received and parsed" : "local callback failed: " + loopbackError));
-            bool pendingClientIdRetained = ChatGptPlanClient.ResolveIssuedClientId(null, "issued-client", "new-callback-client") == "issued-client" &&
-                ChatGptPlanClient.ResolveIssuedClientId("saved-client", "pending-client", "callback-client") == "saved-client";
-            results.Add((pendingClientIdRetained ? "PASS" : "FAIL") + " | OAuth client registration retry | " + (pendingClientIdRetained ? "saved registration ID wins on retry" : "retry registration ID selection failed"));
-            string invalidGrantMessage = ChatGptPlanClient.BuildSignInFailureMessage("invalid_grant", "exchanging the authorization code", "(HTTP 400; OAuth error: invalid_grant)");
-            bool actionableInvalidGrant = invalidGrantMessage.IndexOf("fresh sign-in", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                invalidGrantMessage.IndexOf("kept", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                invalidGrantMessage.IndexOf("expired or was already used", StringComparison.OrdinalIgnoreCase) < 0;
-            results.Add((actionableInvalidGrant ? "PASS" : "FAIL") + " | OAuth invalid_grant recovery | " + (actionableInvalidGrant ? "retry guidance preserves registration" : "invalid_grant retry guidance missing"));
-            bool requestIdSanitized = ChatGptPlanClient.SanitizeRequestId("req_ABC-123") == "req_ABC-123" &&
-                ChatGptPlanClient.SanitizeRequestId("req_ABC;secret") == null;
-            results.Add((requestIdSanitized ? "PASS" : "FAIL") + " | OAuth request ID display | " + (requestIdSanitized ? "safe request IDs retained; other text rejected" : "request ID sanitization failed"));
-            TestOidc(results);
-            IList<Sample> privacySamples = HealthyWindow();
-            privacySamples[0].Ipv6TargetResults = new List<InternetTargetObservation> { new InternetTargetObservation { Name = "Cloudflare IPv6", Status = "Success" } };
-            privacySamples[0].WifiChannel = 44; privacySamples[0].WifiBand = "5 GHz"; privacySamples[0].WifiRadioType = "802.11ax";
-            privacySamples[0].WifiReceiveRateMbps = 1201; privacySamples[0].WifiTransmitRateMbps = 960;
-            privacySamples[0].Events = "WindowsWifiDisconnected:2;WindowsDhcpIssue:1;WifiAccessPointChanged;MyPrivateWifi;WindowsRawMessage:secret";
-            string summary = ChatGptPlanClient.BuildAggregatedSummary(privacySamples, AppLanguage.English);
-            bool sanitized = summary.IndexOf("192.0.2.45", StringComparison.Ordinal) < 0 && summary.IndexOf("MyPrivateWifi", StringComparison.Ordinal) < 0 &&
-                summary.IndexOf("1.1.1.1", StringComparison.Ordinal) < 0 && summary.IndexOf("8.8.8.8", StringComparison.Ordinal) < 0 &&
-                summary.IndexOf("2606:4700:4700::1111", StringComparison.Ordinal) < 0 && summary.IndexOf("AA-BB-CC-DD-EE-FF", StringComparison.Ordinal) < 0 &&
-                summary.IndexOf("WindowsRawMessage", StringComparison.Ordinal) < 0 && summary.Contains("WindowsWifiDisconnected:2") && summary.Contains("wifi_channel=44");
-            results.Add((sanitized ? "PASS" : "FAIL") + " | AI summary privacy | " + (sanitized ? "no raw network identifiers" : "raw identifier present"));
-            privacySamples[privacySamples.Count - 1].WifiSsid = "Private Test Network";
-            privacySamples[privacySamples.Count - 1].WifiBssid = "AA-BB-CC-DD-EE-FF";
-            string reportPreviewDefault = ReportExportFormatter.BuildPreview("base report", privacySamples, false, AppLanguage.English);
-            string reportPreviewDisclosed = ReportExportFormatter.BuildPreview("base report", privacySamples, true, AppLanguage.English);
-            bool reportPrivacyGate = reportPreviewDefault == "base report" && reportPreviewDisclosed.Contains("Private Test Network") && reportPreviewDisclosed.Contains("AA-BB-CC-DD-EE-FF");
-            results.Add((reportPrivacyGate ? "PASS" : "FAIL") + " | report export identifier disclosure | " + (reportPrivacyGate ? "identifiers hidden by default and revealed only by explicit preview choice" : "report identifier disclosure policy failed"));
-            Dictionary<string, object> aiPayload = ChatGptPlanClient.CreateResponsesPayload("test-model",
-                new Dictionary<string, object> { { "role", "developer" }, { "content", "instructions" } },
-                new Dictionary<string, object> { { "role", "user" }, { "content", summary } });
-            bool noStoreStreaming = aiPayload.ContainsKey("store") && aiPayload["store"].Equals(false) && aiPayload.ContainsKey("stream") && aiPayload["stream"].Equals(true);
-            results.Add((noStoreStreaming ? "PASS" : "FAIL") + " | Responses privacy flags | " + (noStoreStreaming ? "store=false and stream=true" : "required request flags missing"));
-            bool aiEndpoints = AiProviderClient.GetEndpoint(AiProvider.Ollama) == "http://127.0.0.1:11434/api/chat" &&
-                AiProviderClient.GetEndpoint(AiProvider.Gemini).StartsWith("https://generativelanguage.googleapis.com/", StringComparison.Ordinal) &&
-                AiProviderClient.GetEndpoint(AiProvider.Groq) == "https://api.groq.com/openai/v1/chat/completions";
-            results.Add((aiEndpoints ? "PASS" : "FAIL") + " | alternate AI provider endpoints | " + (aiEndpoints ? "local Ollama and HTTPS cloud providers configured" : "provider endpoint mismatch"));
-            bool aiPrompt = AiProviderClient.BuildPrompt("aggregate-only-test", AppLanguage.Romanian).StartsWith("Explain this network-monitoring report in plain Romanian.", StringComparison.Ordinal) &&
-                AiProviderClient.BuildPrompt("aggregate-only-test", AppLanguage.English).Contains("aggregate-only-test");
-            results.Add((aiPrompt ? "PASS" : "FAIL") + " | alternate AI prompt language and report | " + (aiPrompt ? "language and aggregated report included" : "prompt content mismatch"));
-            bool rejectsMissingCloudKey = false;
-            try { AiProviderClient.Validate(new AiProviderSettings { Provider = AiProvider.Groq, Model = "test-model", ApiKey = "" }); }
-            catch (InvalidOperationException) { rejectsMissingCloudKey = true; }
-            bool acceptsOllamaWithoutKey = true;
-            try { AiProviderClient.Validate(new AiProviderSettings { Provider = AiProvider.Ollama, Model = "qwen3:4b", ApiKey = "" }); }
-            catch { acceptsOllamaWithoutKey = false; }
-            bool providerValidation = rejectsMissingCloudKey && acceptsOllamaWithoutKey;
-            results.Add((providerValidation ? "PASS" : "FAIL") + " | alternate AI credential validation | " + (providerValidation ? "cloud key required; local Ollama key not required" : "provider credential validation failed"));
-            bool aiResponseParsing = AiProviderClient.ParseOllamaResponse("{\"message\":{\"content\":\"local answer\"}}") == "local answer" &&
-                AiProviderClient.ParseGeminiResponse("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"gemini answer\"}]}}]}") == "gemini answer" &&
-                AiProviderClient.ParseOpenAiCompatibleResponse("{\"choices\":[{\"message\":{\"content\":\"groq answer\"}}]}") == "groq answer";
-            results.Add((aiResponseParsing ? "PASS" : "FAIL") + " | alternate AI response parsing | " + (aiResponseParsing ? "Ollama, Gemini, and Groq response shapes parsed" : "provider response parsing mismatch"));
-            bool dpapiSettingsRoundTrip = false;
-            try
-            {
-                string testSettings = "{\"provider\":\"Groq\",\"apiKey\":\"test-secret\"}";
-                byte[] protectedSettings = AiProviderClient.ProtectSettings(testSettings);
-                dpapiSettingsRoundTrip = Encoding.UTF8.GetString(protectedSettings) != testSettings && AiProviderClient.UnprotectSettings(protectedSettings) == testSettings;
-            }
-            catch { dpapiSettingsRoundTrip = false; }
-            results.Add((dpapiSettingsRoundTrip ? "PASS" : "FAIL") + " | AI settings DPAPI protection | " + (dpapiSettingsRoundTrip ? "per-user encrypted settings round trip" : "settings encryption round trip failed"));
-            LatencyStatistics latencyStats = LatencyStatistics.Calculate(new double?[] { 10, 20, null, 40, 50 });
-            bool robustLatencyStats = latencyStats.Count == 4 && latencyStats.Minimum == 10 && latencyStats.Median == 30 && latencyStats.P95 == 50 && latencyStats.Maximum == 50 && latencyStats.Jitter == 10;
-            results.Add((robustLatencyStats ? "PASS" : "FAIL") + " | latency percentile and jitter calculations | " + (robustLatencyStats ? "median/p95 and gap-aware jitter match known values" : "latency statistics mismatch"));
-            string statsReport = DiagnosticEngine.Analyze(new List<Sample> { HealthyWindow()[0], HealthyWindow()[1] }, AppLanguage.English);
-            bool reportIncludesStats = statsReport.IndexOf("median", StringComparison.OrdinalIgnoreCase) >= 0 && statsReport.IndexOf("p95", StringComparison.OrdinalIgnoreCase) >= 0 && statsReport.IndexOf("jitter", StringComparison.OrdinalIgnoreCase) >= 0;
-            results.Add((reportIncludesStats ? "PASS" : "FAIL") + " | local report latency statistics | " + (reportIncludesStats ? "percentiles and jitter included" : "latency statistics missing"));
-            bool rateCalculation = NetworkProbe.CalculateMegabitsPerSecond(2000000, 1000000, 1) == 8.0 &&
-                !NetworkProbe.CalculateMegabitsPerSecond(100, 200, 1).HasValue &&
-                !NetworkProbe.CalculateMegabitsPerSecond(200, 100, 0).HasValue;
-            results.Add((rateCalculation ? "PASS" : "FAIL") + " | passive network traffic rates | " + (rateCalculation ? "Mbps conversion and counter resets handled" : "traffic rate calculation mismatch"));
-            bool csvSchema = CsvLogger.HeaderMatches("\uFEFF" + "TimestampLocal,WifiState,WifiSignalPercent,WifiChannel,WifiBand,WifiRadioType,WifiReceiveRateMbps,WifiTransmitRateMbps,WifiSignalSource,WifiSignalPrecision,WifiChannelSource,WifiChannelPrecision,WifiBandSource,WifiBandPrecision,WifiRadioSource,WifiRadioPrecision,WifiRateSource,WifiRatePrecision,ActiveInterfaceType,GatewayPingStatus,GatewayLatencyMs,GatewayIcmpNonResponsePctRolling60s,InternetPingStatus,InternetIpv4LatencyMs,InternetIpv4IcmpNonResponsePctRolling60s,InternetIpv4Targets,InternetIpv4TargetsSucceeded,InternetIpv4TargetsAttempted,InternetIpv6LatencyMs,InternetIpv6Targets,InternetIpv6TargetsSucceeded,InternetIpv6TargetsAttempted,HttpsStatus,HttpsLatencyMs,HttpsEndpoints,HttpsSucceeded,HttpsAttempted,HttpsUsedWindowsProxy,CaptivePortalSuspected,DnsStatus,DnsLatencyMs,DnsEndpoints,DnsSucceeded,DnsAttempted,Connectivity,Events,WindowsEventAccess,WindowsEventMarkers,NetworkDownloadMbps,NetworkUploadMbps") &&
-                !CsvLogger.HeaderMatches("TimestampLocal,WifiState,Events");
-            Sample csvPrivacy = BaseSample();
-            csvPrivacy.InternetTargetResults = new List<InternetTargetObservation> { new InternetTargetObservation { Name = "Cloudflare", Status = "Success" } };
-            csvPrivacy.Ipv6TargetResults = new List<InternetTargetObservation> { new InternetTargetObservation { Name = "Cloudflare IPv6", Status = "Success" } };
-            string csvRow = CsvLogger.FormatSampleRow(csvPrivacy);
-            csvSchema = csvSchema && CsvLogger.CsvColumnCount == csvRow.Split(',').Length &&
-                csvRow.IndexOf("1.1.1.1", StringComparison.Ordinal) < 0 && csvRow.IndexOf("2606:4700:4700::1111", StringComparison.Ordinal) < 0 &&
-                csvRow.IndexOf("PrivateNetwork", StringComparison.Ordinal) < 0 && csvRow.IndexOf("AA-BB-CC-DD-EE-FF", StringComparison.Ordinal) < 0;
-            results.Add((csvSchema ? "PASS" : "FAIL") + " | CSV schema migration guard | " + (csvSchema ? "new schema recognized; old file will be rotated intact" : "CSV schema guard failed"));
-
-            bool speedProviderPolicy = SpeedTestProviderCatalog.All.Count == 4 &&
-                SpeedTestProviderCatalog.Find("Ookla") != null && SpeedTestProviderCatalog.Find("Netograf") != null &&
-                SpeedTestProviderCatalog.Find("DIGI") != null && SpeedTestProviderCatalog.Find("Vodafone") != null &&
-                SpeedTestProviderCatalog.All.All(delegate(SpeedTestProvider provider) { Uri uri; return Uri.TryCreate(provider.Url, UriKind.Absolute, out uri) && uri.Scheme == Uri.UriSchemeHttps; }) &&
-                SpeedTestNavigationPolicy.IsAllowedTopLevelUri(SpeedTestProviderCatalog.Find("DIGI"), "https://speedcheck-b.rcs-rds.ro/") &&
-                !SpeedTestNavigationPolicy.IsAllowedTopLevelUri(SpeedTestProviderCatalog.Find("DIGI"), "http://www.digi.ro/") &&
-                !SpeedTestNavigationPolicy.IsAllowedTopLevelUri(SpeedTestProviderCatalog.Find("Ookla"), "https://example.com/");
-            bool speedFallbackPolicy = SpeedTestNavigationPolicy.ShouldFallback(false, 0) &&
-                SpeedTestNavigationPolicy.ShouldFallback(true, 404) &&
-                SpeedTestNavigationPolicy.ShouldFallback(true, 500) &&
-                !SpeedTestNavigationPolicy.ShouldFallback(true, 200) &&
-                !SpeedTestNavigationPolicy.ShouldFallback(true, 302);
-            bool speedPageLocalization = Localization.Get(AppLanguage.English, "SpeedTab") == "Speed test" &&
-                Localization.Get(AppLanguage.Romanian, "SpeedTab") == "Test de vitezÄƒ" &&
-                Localization.Get(AppLanguage.Romanian, "SpeedDisclosure").IndexOf("nu citeÈ™te È™i nu salveazÄƒ rezultatele", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                Localization.Get(AppLanguage.English, "SpeedDisclosure").IndexOf("does not read or save results", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                Localization.Get(AppLanguage.Romanian, "SpeedDisclosure").IndexOf("se È™terge la Ã®nchiderea aplicaÈ›iei", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                Localization.Get(AppLanguage.English, "SpeedDisclosure").IndexOf("removed when the app closes", StringComparison.OrdinalIgnoreCase) >= 0;
-            results.Add((speedProviderPolicy ? "PASS" : "FAIL") + " | speed provider and HTTPS navigation policy | " + (speedProviderPolicy ? "four fixed providers, HTTPS-only, provider hosts allowlisted" : "provider catalog or navigation allowlist mismatch"));
-            results.Add((speedFallbackPolicy ? "PASS" : "FAIL") + " | speed-page error and browser-fallback policy | " + (speedFallbackPolicy ? "navigation errors and HTTP 4xx/5xx offer fallback; successful responses do not" : "fallback classification mismatch"));
-            results.Add((speedPageLocalization ? "PASS" : "FAIL") + " | speed-test notices and localization | " + (speedPageLocalization ? "English and Romanian disclose traffic, provider processing, no result storage, and no AI transfer" : "speed-test translations or privacy notice missing"));
-
-            bool speedPageStartup = false;
-            string speedPageStartupDetails = "not run";
-            try
-            {
-                using (MainForm form = new MainForm())
-                {
-                    SpeedTestPage page = (SpeedTestPage)typeof(MainForm).GetField("speedTestPage", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                    FieldInfo webViewField = typeof(SpeedTestPage).GetField("webView", BindingFlags.Instance | BindingFlags.NonPublic);
-                    GlassComboBox providerSelector = (GlassComboBox)typeof(SpeedTestPage).GetField("providerSelector", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(page);
-                    GlassButton fallbackButton = (GlassButton)typeof(SpeedTestPage).GetField("browserButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(page);
-                    MemoryManagementPage memoryPage = (MemoryManagementPage)typeof(MainForm).GetField("memoryPage", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                    GlassButton adminHelperButton = (GlassButton)typeof(MemoryManagementPage).GetField("adminHelperButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(memoryPage);
-                    GlassComboBox languageSelector = (GlassComboBox)typeof(MainForm).GetField("languageSelector", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                    bool noStartupWebView = webViewField.GetValue(page) == null;
-                    languageSelector.SelectedIndex = 1;
-                    bool romanian = page.Controls.OfType<Label>().Any(delegate(Label label) { return label.Text == "Test de vitezÄƒ"; });
-                    bool memoryHelperRomanian = adminHelperButton.Text == "PorneÈ™te helperul Admin";
-                    languageSelector.SelectedIndex = 0;
-                    bool english = page.Controls.OfType<Label>().Any(delegate(Label label) { return label.Text == "Speed test"; });
-                    bool memoryHelperEnglish = adminHelperButton.Text == "Start Admin helper";
-                    providerSelector.SelectedIndex = 2;
-                    page.ApplyNavigationResult(false, 0);
-                    bool errorShowsFallback = fallbackButton.Enabled;
-                    page.ApplyNavigationResult(true, 200);
-                    bool fallbackAvailableAfterLoad = fallbackButton.Enabled;
-                    bool historyRemoved = typeof(MainForm).GetField("historyPage", BindingFlags.Instance | BindingFlags.NonPublic) == null && typeof(SpeedTestPage).GetField("historyButton", BindingFlags.Instance | BindingFlags.NonPublic) == null;
-                    bool providerUsesGlassStyle = providerSelector.GetType() == typeof(GlassComboBox) && providerSelector.Items.Count == SpeedTestProviderCatalog.All.Count;
-                    speedPageStartup = noStartupWebView && romanian && english && memoryHelperRomanian && memoryHelperEnglish && errorShowsFallback && fallbackAvailableAfterLoad && historyRemoved && providerUsesGlassStyle;
-                    speedPageStartupDetails = "webview=" + noStartupWebView + ", ro=" + romanian + ", en=" + english + ", memoryHelperRo=" + memoryHelperRomanian + ", memoryHelperEn=" + memoryHelperEnglish + ", errorFallback=" + errorShowsFallback + ", fallbackAfterLoad=" + fallbackAvailableAfterLoad + ", historyRemoved=" + historyRemoved + ", providerStyle=" + providerUsesGlassStyle;
-                }
-            }
-            catch (Exception ex) { speedPageStartup = false; speedPageStartupDetails = ex.GetType().Name + ": " + ex.Message; }
-            results.Add((speedPageStartup ? "PASS" : "FAIL") + " | speed page startup, language switch, and history removal | " + (speedPageStartup ? "only the provider test remains; language switches and browser fallback work" : speedPageStartupDetails));
-
-            bool dashboardRedesign = false;
-            string dashboardRedesignDetails = "not run";
-            try
-            {
-                using (MainForm form = new MainForm())
-                {
-                    BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-                    Panel overview = (Panel)typeof(MainForm).GetField("overviewHeader", flags).GetValue(form);
-                    Panel settings = (Panel)typeof(MainForm).GetField("settingsPage", flags).GetValue(form);
-                    Panel report = (Panel)typeof(MainForm).GetField("reportPage", flags).GetValue(form);
-                    Panel system = (Panel)typeof(MainForm).GetField("systemPage", flags).GetValue(form);
-                    TableLayoutPanel metricGrid = (TableLayoutPanel)typeof(MainForm).GetField("metricsLayout", flags).GetValue(form);
-                    GlassButton routeAction = (GlassButton)typeof(MainForm).GetField("routeTraceButton", flags).GetValue(form);
-                    GlassButton loadLatencyAction = (GlassButton)typeof(MainForm).GetField("loadLatencyButton", flags).GetValue(form);
-                    GlassButton systemAction = (GlassButton)typeof(MainForm).GetField("systemViewButton", flags).GetValue(form);
-                    GlassButton aiSettings = (GlassButton)typeof(MainForm).GetField("aiSettingsButton", flags).GetValue(form);
-                    GlassButton appSettings = (GlassButton)typeof(MainForm).GetField("appSettingsButton", flags).GetValue(form);
-                    GlassComboBox languagePicker = (GlassComboBox)typeof(MainForm).GetField("languageSelector", flags).GetValue(form);
-                    Label languageLabel = (Label)typeof(MainForm).GetField("settingsLanguageLabel", flags).GetValue(form);
-                    Label internetCardValue = (Label)typeof(MainForm).GetField("internetLabel", flags).GetValue(form);
-                    Label internetCardDetail = (Label)typeof(MainForm).GetField("internetDetailLabel", flags).GetValue(form);
-                    FlowLayoutPanel networkActions = report.Controls["NetworkTools"] as FlowLayoutPanel;
-                    GlassButton openLogs = (GlassButton)typeof(MainForm).GetField("openLogsButton", flags).GetValue(form);
-                    GlassButton copyDiagnosis = (GlassButton)typeof(MainForm).GetField("copyReportButton", flags).GetValue(form);
-                    GlassButton continueAi = (GlassButton)typeof(MainForm).GetField("aiButton", flags).GetValue(form);
-                    GlassButton disconnectAi = (GlassButton)typeof(MainForm).GetField("disconnectAiButton", flags).GetValue(form);
-                    Label aiStatus = (Label)typeof(MainForm).GetField("aiStatusLabel", flags).GetValue(form);
-                    bool networkActionsPlaced = networkActions != null && routeAction.Parent == networkActions && loadLatencyAction.Parent == networkActions && openLogs.Parent == networkActions && copyDiagnosis.Parent == networkActions && continueAi.Parent == networkActions && disconnectAi.Parent == networkActions && aiStatus.Parent == networkActions;
-                    bool preferencesPlaced = aiSettings.Parent is FlowLayoutPanel && aiSettings.Parent == appSettings.Parent && aiSettings.Parent.Parent.Parent == settings;
-                    bool languagePlacedInSettings = languagePicker.Parent != overview && languagePicker.Parent.Name == "SettingsPreferences" && languageLabel.Parent == languagePicker.Parent;
-                    bool systemHasSidebarTab = systemAction.Parent != null && systemAction.Parent.Name == "AppNavigationSidebar";
-                    bool metricTextFits = internetCardValue.Bottom <= 60 && internetCardDetail.Bottom <= 95;
-                    Sample metricSample = new Sample { InternetTargetSucceeded = 3, InternetTargetAttempted = 3, InternetLatencyMs = 13, InternetPingStatus = "Success" };
-                    bool internetMetricIsConcise = MainForm.FormatInternetCardValue(metricSample, AppLanguage.English) == "3/3 targets" && MainForm.FormatInternetCardDetail(metricSample, AppLanguage.English).Contains("13.0 ms");
-                    bool fourAcross = metricGrid.ColumnCount == 4 && metricGrid.RowCount == 1 && metricGrid.Controls.Count == 4;
-                    MethodInfo showReport = typeof(MainForm).GetMethod("ShowReportView", flags);
-                    MethodInfo showOverview = typeof(MainForm).GetMethod("ShowMonitorView", flags);
-                    MethodInfo showSettings = typeof(MainForm).GetMethod("ShowSettingsView", flags);
-                    MethodInfo showSystem = typeof(MainForm).GetMethod("ShowSystemView", flags);
-                    MethodInfo getControlState = typeof(Control).GetMethod("GetState", BindingFlags.Instance | BindingFlags.NonPublic);
-                    showReport.Invoke(form, null);
-                    bool headerHiddenOnNetwork = !(bool)getControlState.Invoke(overview, new object[] { 2 }) && (bool)getControlState.Invoke(report, new object[] { 2 });
-                    showOverview.Invoke(form, null);
-                    bool overviewHeaderRestored = (bool)getControlState.Invoke(overview, new object[] { 2 });
-                    showSettings.Invoke(form, null);
-                    bool settingsVisible = (bool)getControlState.Invoke(settings, new object[] { 2 }) && preferencesPlaced;
-                    showSystem.Invoke(form, null);
-                    bool systemAccessible = (bool)getControlState.Invoke(system, new object[] { 2 }) && !(bool)getControlState.Invoke(settings, new object[] { 2 }) && !(bool)getControlState.Invoke(overview, new object[] { 2 });
-                    bool actionsRemovedFromOverview = !overview.Controls.Cast<Control>().Any(delegate(Control c) { return c is FlowLayoutPanel && c.Name == "OverviewActions"; }) && !aiStatus.Parent.Equals(overview);
-                    dashboardRedesign = networkActionsPlaced && actionsRemovedFromOverview && preferencesPlaced && languagePlacedInSettings && systemHasSidebarTab && fourAcross && metricTextFits && internetMetricIsConcise && headerHiddenOnNetwork && overviewHeaderRestored && settingsVisible && systemAccessible;
-                    dashboardRedesignDetails = "networkTools=" + networkActionsPlaced + ", overviewActionsRemoved=" + actionsRemovedFromOverview + ", preferences=" + preferencesPlaced + ", languageInSettings=" + languagePlacedInSettings + ", systemTab=" + systemHasSidebarTab + ", cards=" + fourAcross + ", metricTextFits=" + metricTextFits + ", conciseInternet=" + internetMetricIsConcise + ", networkPage=" + headerHiddenOnNetwork + ", settings=" + settingsVisible + ", system=" + systemAccessible;
-                }
-            }
-            catch (Exception ex) { dashboardRedesignDetails = ex.GetType().Name + ": " + ex.Message; }
-            results.Add((dashboardRedesign ? "PASS" : "FAIL") + " | module placement and metric card content | " + (dashboardRedesign ? "Network tools and System have their own tabs; language selector and app preferences are in Settings; metric labels fit and Internet summary is concise" : dashboardRedesignDetails));
-
-            bool chartRenders = false;
-            try
-            {
-                using (LatencyChartPanel chart = new LatencyChartPanel())
-                using (Bitmap bitmap = new Bitmap(500, 150))
-                {
-                    chart.Size = new Size(500, 150);
-                    chart.SetSamples(new Sample[]
-                    {
-                        new Sample { GatewayLatencyMs = 4, InternetLatencyMs = 24 },
-                        new Sample { GatewayLatencyMs = 8, InternetLatencyMs = 51 }
-                    });
-                    chart.DrawToBitmap(bitmap, new Rectangle(0, 0, 500, 150));
-                    chartRenders = true;
-                }
-            }
-            catch { chartRenders = false; }
-            results.Add((chartRenders ? "PASS" : "FAIL") + " | latency chart rendering | " + (chartRenders ? "draws gateway and Internet samples" : "chart rendering failed"));
-            string text = String.Join(Environment.NewLine, results.ToArray());
-            if (!String.IsNullOrWhiteSpace(outputPath))
-                File.WriteAllText(outputPath, text, new UTF8Encoding(true));
-            else
-                Console.WriteLine(text);
-
-            return results.Any(delegate(string line) { return line.StartsWith("FAIL", StringComparison.Ordinal); }) ? 1 : 0;
-        }
-
-        private static void Test(List<string> results, string name, IList<Sample> samples, string expectedText)
-        {
-            string report = DiagnosticEngine.Analyze(samples);
-            bool passed = report.IndexOf(expectedText, StringComparison.OrdinalIgnoreCase) >= 0;
-            results.Add((passed ? "PASS" : "FAIL") + " | " + name + " | " + (passed ? "expected finding present" : "expected finding missing"));
-        }
-
-        private static void TestOidc(List<string> results)
-        {
-            string jwt, jwks;
-            CreateTestJwt(out jwt, out jwks, "test-client", "test-nonce", DateTime.UtcNow.AddMinutes(5));
-            bool valid = true;
-            string validationError = "";
-            try { OidcTokenValidator.Validate(jwt, jwks, "test-client", "test-nonce", DateTime.UtcNow); }
-            catch (Exception exception) { valid = false; validationError = exception.Message; }
-            results.Add((valid ? "PASS" : "FAIL") + " | OIDC token signature and claims | " + (valid ? "valid synthetic token accepted" : "valid token rejected: " + validationError));
-            bool badNonceRejected = false;
-            try { OidcTokenValidator.Validate(jwt, jwks, "test-client", "wrong-nonce", DateTime.UtcNow); }
-            catch { badNonceRejected = true; }
-            results.Add((badNonceRejected ? "PASS" : "FAIL") + " | OIDC nonce validation | " + (badNonceRejected ? "mismatched nonce rejected" : "mismatched nonce accepted"));
-            bool badAudienceRejected = false;
-            try { OidcTokenValidator.Validate(jwt, jwks, "other-client", "test-nonce", DateTime.UtcNow); }
-            catch { badAudienceRejected = true; }
-            results.Add((badAudienceRejected ? "PASS" : "FAIL") + " | OIDC audience validation | " + (badAudienceRejected ? "wrong audience rejected" : "wrong audience accepted"));
-            string expired, expiredJwks;
-            CreateTestJwt(out expired, out expiredJwks, "test-client", "test-nonce", DateTime.UtcNow.AddMinutes(-5));
-            bool expiredRejected = false;
-            try { OidcTokenValidator.Validate(expired, expiredJwks, "test-client", "test-nonce", DateTime.UtcNow); }
-            catch { expiredRejected = true; }
-            results.Add((expiredRejected ? "PASS" : "FAIL") + " | OIDC expiry validation | " + (expiredRejected ? "expired token rejected" : "expired token accepted"));
-        }
-
-        private static void CreateTestJwt(out string jwt, out string jwks, string audience, string nonce, DateTime expires)
-        {
-            using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider(2048))
-            using (SHA256 sha = SHA256.Create())
-            {
-                RSAParameters key = rsa.ExportParameters(false);
-                JavaScriptSerializer serializer = new JavaScriptSerializer();
-                Dictionary<string, object> header = new Dictionary<string, object> { { "alg", "RS256" }, { "kid", "test-key" } };
-                Dictionary<string, object> claims = new Dictionary<string, object>
-                {
-                    { "iss", "https://auth.openai.com" }, { "aud", audience },
-                    { "exp", new DateTimeOffset(expires).ToUnixTimeSeconds() }, { "nonce", nonce }, { "sub", "synthetic-user" }
-                };
-                string first = Base64UrlTest(Encoding.UTF8.GetBytes(serializer.Serialize(header)));
-                string second = Base64UrlTest(Encoding.UTF8.GetBytes(serializer.Serialize(claims)));
-                string signed = first + "." + second;
-                jwt = signed + "." + Base64UrlTest(rsa.SignData(Encoding.ASCII.GetBytes(signed), sha));
-                Dictionary<string, object> jwk = new Dictionary<string, object>
-                {
-                    { "kid", "test-key" }, { "kty", "RSA" }, { "n", Base64UrlTest(key.Modulus) }, { "e", Base64UrlTest(key.Exponent) }
-                };
-                jwks = serializer.Serialize(new Dictionary<string, object> { { "keys", new object[] { jwk } } });
-            }
-        }
-
-        private static string Base64UrlTest(byte[] bytes)
-        {
-            return Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        }
-
-        private static IList<Sample> HealthyWindow()
-        {
-            List<Sample> samples = new List<Sample>();
-            for (int i = 0; i < 6; i++)
-            {
-                Sample s = BaseSample();
-                s.Timestamp = DateTimeOffset.Now.AddSeconds(-30 + i * 5);
-                samples.Add(s);
-            }
-            return samples;
-        }
-
-        private static IList<Sample> WindowWith(Action<Sample> change)
-        {
-            List<Sample> samples = HealthyWindow().Cast<Sample>().ToList();
-            foreach (Sample s in samples) change(s);
-            return samples;
-        }
-
-        private static Sample BaseSample()
-        {
-            return new Sample
-            {
-                Timestamp = DateTimeOffset.Now,
-                WifiState = "Connected",
-                ActiveInterfaceType = "Wi-Fi",
-                WifiRelevant = true,
-                WifiSignalPercent = 75,
-                GatewayPingStatus = "Success",
-                GatewayLatencyMs = 2,
-                GatewayLossPct = 0,
-                InternetPingStatus = "Success",
-                InternetLatencyMs = 20,
-                InternetLossPct = 0,
-                HttpsStatus = "NotNeeded",
-                DnsStatus = "Success",
-                DnsLatencyMs = 8,
-                Connectivity = "OK",
-                Events = ""
-            };
-        }
-    }
-
-    internal static class Program
-    {
-        [STAThread]
-        private static int Main(string[] args)
-        {
-            WebView2EmbeddedRuntime.RegisterAssemblyResolver();
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            if (args.Length > 0 && String.Equals(args[0], "--apply-update", StringComparison.OrdinalIgnoreCase))
-                return AutoUpdater.ApplyStagedUpdate(args);
-            if (args.Length > 0 && String.Equals(args[0], "--self-test", StringComparison.OrdinalIgnoreCase))
-            {
-                string outputPath = args.Length > 1 ? args[1] : null;
-                return SelfTests.Run(outputPath);
-            }
-
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            bool createdNew;
-            using (Mutex instance = new Mutex(true, @"Local\NetworkSystemMonitor.Main", out createdNew))
-            {
-                if (!createdNew) return 0;
-                try
-                {
-                    Application.Run(new MainForm());
-                    return 0;
-                }
-                catch (Exception ex)
-                {
-                    GlassMessageDialog.Show("Network & System Monitor could not start:\r\n\r\n" + ex, "Network & System Monitor - Startup error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return 1;
-                }
-                finally { instance.ReleaseMutex(); }
-            }
-        }
-    }
-}
-
-
-
-
+YªçŠx-®éÜj×¢ëiºÚ+Š§j[h‘éÜ¢éí×Ÿ8Ódèµ©hºÚn¶X§zÍ]\Ú[™ÈÞ\Ý[NÃB\Ú[™ÈÞ\Ý[KÛÛXÝ[ÛœË‘Ù[™\šXÎÃB\Ú[™ÈÞ\Ý[K‘XYÛ›ÜÝXÜÎÃB\Ú[™ÈÞ\Ý[K‘XYÛ›ÜÝXÜË‘]™[[™Ë”™XY\ŽÃB\Ú[™ÈÞ\Ý[K‘˜]Ú[™ÎÃB\Ú[™ÈÞ\Ý[K‘˜]Ú[™Ë‘˜]Ú[™Ì‘ÃB\Ú[™ÈÞ\Ý[K‘ÛØ˜[^˜][ÛŽÃB\Ú[™ÈÞ\Ý[K’SÎÃB\Ú[™ÈÞ\Ý[K“[œNÃB\Ú[™ÈÞ\Ý[K“™]ÃB\Ú[™ÈÞ\Ý[K“™]“™]ÛÜšÒ[™›Ü›X][ÛŽÃB\Ú[™ÈÞ\Ý[K“™]”ÛØÚÙ]ÎÃB\Ú[™ÈÞ\Ý[K”™Y›XÝ[ÛŽÃB\Ú[™ÈÞ\Ý[K”[[YK’[\›ÜÙ\šXÙ\ÎÃB\Ú[™ÈÞ\Ý[K”ÙXÝ\š]KÜž\ÙÜ˜\NÃB\Ú[™ÈÞ\Ý[K•^ÃB\Ú[™ÈÞ\Ý[K•^”™YÝ[\‘^™\ÜÚ[ÛœÎÃB\Ú[™ÈÞ\Ý[K•ÙX‹”ØÜš\”Ù\šX[^˜][ÛŽÃB\Ú[™ÈÞ\Ý[K•™XY[™ÎÃB\Ú[™ÈÞ\Ý[K•™XY[™Ë•\ÚÜÎÃB\Ú[™ÈÞ\Ý[K•Ú[™ÝÜË‘›Ü›\ÎÃB\Ú[™ÈZXÜ›ÜÛÙ•Ú[ŒÌŽÃBƒB›˜[Y\ÜXÙH™]ÛÜšÓ[Ûš]Ü\BžÃBˆ[\›˜[ÙX[YÛ\ÜÈ›Ø™T™\Ý[BˆÃBˆX›XÈÝš[™ÈÝ]\ÎÃBˆX›XÈÝX›OÈ][˜ÞS\ÎÃBˆX›XÈ›ÛÛ\ÙY›ÞNÃBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈ[\›™]\™Ù]ØœÙ\˜][ÛƒBˆÃBˆX›XÈÝš[™È˜[YNÃBˆX›XÈÝš[™ÈÝ]\ÎÃBˆX›XÈÝX›OÈ][˜ÞS\ÎÃBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈ[\›™]\™Ù]Yš[š][ÛƒBˆÃBˆX›XÈÝš[™È˜[YNÃBˆX›XÈÝš[™ÈY™\ÜÎÃBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈØ[\CBˆÃBˆX›XÈ]U[YSÙ™œÙ][Y\Ý[\ÃBˆX›XÈÝš[™ÈÚYšTÝ]NÃBˆX›XÈ[ÈÚYšTÚYÛ˜[\˜Ù[ÃBˆX›XÈ[ÈÚYšPÚ[›™[ÃBˆX›XÈÝš[™ÈÚYšP˜[™ÃBˆX›XÈÝš[™ÈÚYšT˜Y[Õ\NÃBˆX›XÈÝX›OÈÚYšT™XÙZ]™T˜]SXœÎÃBˆX›XÈÝX›OÈÚYšU˜[œÛZ]˜]SXœÎÃBˆX›XÈÝš[™ÈÚYšTÚYÛ˜[ÛÝ\˜ÙNÃBˆX›XÈÝš[™ÈÚYšTÚYÛ˜[™XÚ\Ú[ÛŽÃBˆX›XÈÝš[™ÈÚYšPÚ[›™[ÛÝ\˜ÙNÃBˆX›XÈÝš[™ÈÚYšPÚ[›™[™XÚ\Ú[ÛŽÃBˆX›XÈÝš[™ÈÚYšP˜[™ÛÝ\˜ÙNÃBˆX›XÈÝš[™ÈÚYšP˜[™™XÚ\Ú[ÛŽÃBˆX›XÈÝš[™ÈÚYšT˜Y[ÔÛÝ\˜ÙNÃBˆX›XÈÝš[™ÈÚYšT˜Y[Ô™XÚ\Ú[ÛŽÃBˆX›XÈÝš[™ÈÚYšT˜]TÛÝ\˜ÙNÃBˆX›XÈÝš[™ÈÚYšT˜]T™XÚ\Ú[ÛŽÃBˆX›XÈÝš[™ÈÚYšTÜÚYÈËÈY[[ÜžHÛ›NÈ^ÛYYœ›ÛHÔÕˆ[™RCBˆX›XÈÝš[™ÈÚYšPœÜÚYÈËÈY[[ÜžHÛ›NÈ^ÛYYœ›ÛHÔÕˆ[™RCBˆX›XÈÝš[™ÈØ]]Ø^T[™ÔÝ]\ÎÃBˆX›XÈÝX›OÈØ]]Ø^S][˜ÞS\ÎÃBˆX›XÈÝX›OÈØ]]Ø^SÜÜÔÝÃBˆX›XÈÝš[™È[\›™][™ÔÝ]\ÎÃBˆX›XÈÝX›OÈ[\›™]][˜ÞS\ÎÃBˆX›XÈÝX›OÈ[\›™]ÜÜÔÝÃBˆX›XÈ\Ý[\›™]\™Ù]ØœÙ\˜][Ûˆ[\›™]\™Ù]™\Ý[ÎÃBˆX›XÈÝX›OÈ\“][˜ÞS\ÎÃBˆX›XÈ\Ý[\›™]\™Ù]ØœÙ\˜][Ûˆ\•\™Ù]™\Ý[ÎÃBˆX›XÈ[È[\›™]\™Ù]ÝXØÙYYYÃBˆX›XÈ[È[\›™]\™Ù]][\YÃBˆX›XÈÝš[™ÈXÝ]™R[\™˜XÙU\NÃBˆX›XÈ›ÛÛXÝ]™R[\™˜XÙPÚ[™ÙYÃBˆX›XÈ›ÛÛÚYšT™[]˜[ÃBˆX›XÈ›ÛÛÕ\ÙY›ÞNÃBˆX›XÈ›ÛÛØ\]™TÜ[Ý\ÜXÝYÃBˆX›XÈÛ™ÏÈ™]ÛÜšÐž]\Ô™XÙZ]™YÃBˆX›XÈÛ™ÏÈ™]ÛÜšÐž]\ÔÙ[ÃBˆX›XÈÝX›OÈÝÛ›ØYXœÎÃBˆX›XÈÝX›OÈ\ØYXœÎÃBˆX›XÈÝš[™È™]ÛÜšÒ[\™˜XÙRYÈËÈ™]Z[™YÛ›H[ˆY[[ÜžHÈ]XÝY\\ˆÝÚ]Ú\ÎÈ™]™\ˆÜš][ˆÈÙÜÈÜˆÙ[ÈRCBˆX›XÈÝš[™ÈÔÝ]\ÎÃBˆX›XÈÝX›OÈÓ][˜ÞS\ÎÃBˆX›XÈÝš[™ÈÑ[™Ú[™\Ý[ÎÃBˆX›XÈ[ÈÔÝXØÙYYYÃBˆX›XÈ[ÈÐ][\YÃBˆX›XÈÝš[™ÈœÔÝ]\ÎÃBˆX›XÈÝX›OÈœÓ][˜ÞS\ÎÃBˆX›XÈÝš[™ÈœÑ[™Ú[™\Ý[ÎÃBˆX›XÈ[ÈœÔÝXØÙYYYÃBˆX›XÈ[ÈœÐ][\YÃBˆX›XÈÝš[™ÈÛÛ›™XÝ]š]NÃBˆX›XÈÝš[™È]™[ÎÃBˆX›XÈ\ÝÚ[™ÝÜÑ]™[ØœÙ\˜][ÛˆÚ[™ÝÜÑ]™[X\šÙ\œÈH™]È\ÝÚ[™ÝÜÑ]™[ØœÙ\˜][ÛŠ
+NÃBˆX›XÈÝš[™ÈÚ[™ÝÜÑ]™[XØÙ\ÜÎÃBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈÚ[™ÝÜÑ]™[ØœÙ\˜][ÛƒBˆÃBˆX›XÈ]U[YSÙ™œÙ][Y\Ý[\ÃBˆX›XÈÝš[™ÈØ]YÛÜžNÃBˆX›XÈÝš[™ÈÚ[›™[Ø]YÛÜžNÃBˆX›XÈ[]™[YÃBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈÚYšU[[Y]žCBˆÃBˆX›XÈ[ÈÚYÛ˜[\˜Ù[ÃBˆX›XÈ[ÈÚ[›™[ÃBˆX›XÈÝš[™È˜[™ÃBˆX›XÈÝš[™È˜Y[Õ\NÃBˆX›XÈÝX›OÈ™XÙZ]™T˜]SXœÎÃBˆX›XÈÝX›OÈ˜[œÛZ]˜]SXœÎÃBˆX›XÈÝš[™ÈÚYÛ˜[ÛÝ\˜ÙNÃBˆX›XÈÝš[™ÈÚYÛ˜[™XÚ\Ú[ÛŽÃBˆX›XÈÝš[™ÈÚ[›™[ÛÝ\˜ÙNÃBˆX›XÈÝš[™ÈÚ[›™[™XÚ\Ú[ÛŽÃBˆX›XÈÝš[™È˜[™ÛÝ\˜ÙNÃBˆX›XÈÝš[™È˜[™™XÚ\Ú[ÛŽÃBˆX›XÈÝš[™È˜Y[ÔÛÝ\˜ÙNÃBˆX›XÈÝš[™È˜Y[Ô™XÚ\Ú[ÛŽÃBˆX›XÈÝš[™È˜]TÛÝ\˜ÙNÃBˆX›XÈÝš[™È˜]T™XÚ\Ú[ÛŽÃBˆX›XÈÝš[™ÈÜÚYÃBˆX›XÈÝš[™ÈœÜÚYÃBˆX›XÈ›ÛÛXØÙ\ÜÔÚ[Ú[™ÙYÃBˆCBƒBˆ[\›˜[Ý]XÈÛ\ÜÈÚYšU[[Y]žT™XY\ƒBˆÃBˆš]˜]HÝ]XÈ™XYÛ›HØš™XÝØ]HH™]ÈØš™XÝ
+
+NÃBˆš]˜]HÝ]XÈÝš[™È\ÝœÜÚYÃBƒBˆ[\›˜[Ý]XÈ›ÚY™YÚ[”Ù\ÜÚ[ÛŠ
+CBˆÃBˆØÚÈ
+Ø]JH\ÝœÜÚYH[ÃBˆ˜]]™UÚYšT™XY\‹™YÚ[”Ù\ÜÚ[ÛŠ
+NÃBˆCBƒBˆ[\›˜[Ý]XÈÚYšU[[Y]žH\œÙJÝš[™ÈÝ]]
+CBˆÃBˆ™]\›ˆ\œÙJÝ]][
+NÃBˆCBƒBˆ[\›˜[Ý]XÈÚYšU[[Y]žH\œÙJÝš[™ÈÝ]]Ýš[™È[\™˜XÙS˜[YJCBˆÃBˆÚYšU[[Y]žH™\Ý[H™]ÈÚYšU[[Y]žJ
+NÃBˆYˆ
+Ýš[™Ë’\Ó[Ü•Ú]TÜXÙJÝ]]
+JH™]\›ˆ™\Ý[ÃBˆÝ]]HÙ[XÝ[\™˜XÙP›ØÚÊÝ]][\™˜XÙS˜[YJNÃBˆYˆ
+Ýš[™Ë’\Ó[Ü•Ú]TÜXÙJÝ]]
+JH™]\›ˆ™\Ý[ÃBˆX]ÚX]ÚH™YÙ^“X]Ú
+Ý]]ŠÚ[JW—ÊŠÎ”ÚYÛ˜[Ù[[˜[
+WÊŽ—ÊŠÌKßJWÊ‰HŠNÃBˆ[[YÙ\ŽÃBˆYˆ
+X]Ú”ÝXØÙ\ÜÈ	‰ˆ[Ì‹•žT\œÙJX]Ú‘Ü›Ý\ÖÌWK•˜[YK[X™\”Ý[\Ë“›Û™KÝ[\™R[™›Ë’[˜\šX[Ý[\™KÝ][YÙ\ŠH	‰ˆ[YÙ\ˆHL
+CBˆ™\Ý[”ÚYÛ˜[\˜Ù[H[YÙ\ŽÃBˆX]ÚH™YÙ^“X]Ú
+Ý]]ŠÚ[JW—ÊŠÎÚ[›™[Ø[˜[
+WÊŽ—ÊŠÌKßJWÊ‰ŠNÃBˆYˆ
+X]Ú”ÝXØÙ\ÜÈ	‰ˆ[Ì‹•žT\œÙJX]Ú‘Ü›Ý\ÖÌWK•˜[YK[X™\”Ý[\Ë“›Û™KÝ[\™R[™›Ë’[˜\šX[Ý[\™KÝ][YÙ\ŠH	‰ˆ[YÙ\ˆˆ	‰ˆ[YÙ\ˆHŒÌÊCBˆ™\Ý[Ú[›™[H[YÙ\ŽÃBˆX]ÚH™YÙ^“X]Ú
+Ý]]ŠÚ[JW—ÊŠÎ˜[™˜[™JWÊŽ—ÊŠ—_ŠWÊ‘Ò—Ê‰ŠNÃBˆYˆ
+X]Ú”ÝXØÙ\ÜÊH™\Ý[˜[™HX]Ú‘Ü›Ý\ÖÌWK•˜[YH
+ÈˆÒˆŽÃBˆ[ÙCBˆÃBˆX]ÚH™YÙ^“X]Ú
+Ý]]ŠÚ[JW—ÊŠÎ‘œ™\]Y[˜Þ_œ™XÝ™[ŠÎ˜ß2&Êq ÊWÊŽ—ÊŠÍ_JWÊ“R—Ê‰ŠNÃBˆÝX›Hœ™\]Y[˜ÞNÃBˆYˆ
+X]Ú”ÝXØÙ\ÜÈ	‰ˆÝX›K•žT\œÙJX]Ú‘Ü›Ý\ÖÌWK•˜[YK[X™\”Ý[\Ë“›Û™KÝ[\™R[™›Ë’[˜\šX[Ý[\™KÝ]œ™\]Y[˜ÞJJCBˆ™\Ý[˜[™Hœ™\]Y[˜ÞHLÈŒ‹Òˆˆˆ
+œ™\]Y[˜ÞHNLHÈHÒˆˆˆ
+œ™\]Y[˜ÞHHÌLHÈˆÒˆˆˆ[
+JNÃBˆCBˆX]ÚH™YÙ^“X]Ú
+Ý]]ŠÚ[JW—ÊŠÎ”˜Y[È\_\˜Y[ß\H˜Y[ÊWÊŽ—ÊŠŠÊWÊ‰ŠNÃBˆYˆ
+X]Ú”ÝXØÙ\ÜÈ	‰ˆ™YÙ^’\ÓX]Ú
+X]Ú‘Ü›Ý\ÖÌWK•˜[YK•š[J
+K—Ž—ŒLVØK^ŒNKˆW^ÌMŸI‹™YÙ^Ü[ÛœË’YÛ›Ü™PØ\ÙH™YÙ^Ü[ÛœËÝ[\™R[˜\šX[
+JH™\Ý[”˜Y[Õ\HHX]Ú‘Ü›Ý\ÖÌWK•˜[YK•š[J
+NÃBˆ™\Ý[”™XÙZ]™T˜]SXœÈH\œÙT˜]JÝ]]ŠÎ”™XÙZ]™H˜]_˜]HHš[Z\™_˜]HH™XÙ\
+Î2&ÊZYJWÊ—
+Xœ×
+HŠNÃBˆ™\Ý[•˜[œÛZ]˜]SXœÈH\œÙT˜]JÝ]]ŠÎ•˜[œÛZ]˜]_˜]HH˜[œÛZ]\™_˜]HH˜[œÛZ\ÚYJWÊ—
+Xœ×
+HŠNÃBˆ™]\›ˆ™\Ý[ÃBˆCBƒBˆ[\›˜[Ý]XÈÚYšU[[Y]žH™XY
+Ýš[™È[\™˜XÙRYÝš[™È[\™˜XÙS˜[YJCBˆÃBˆ˜]]™UÚYšTÛ˜\ÚÝ˜]]™HH˜]]™UÚYšT™XY\‹”™XY
+[\™˜XÙRY
+NÃBˆÚYšU[[Y]žH™\Ý[H™]ÈÚYšU[[Y]žCBˆÃBˆÚYÛ˜[\˜Ù[H˜]]™K”ÚYÛ˜[\˜Ù[BˆÚ[›™[H˜]]™KÚ[›™[Bˆ˜[™H˜]]™K˜[™Bˆ˜Y[Õ\HH˜]]™K”˜Y[Õ\KBˆÚYÛ˜[ÛÝ\˜ÙHH˜]]™K”ÚYÛ˜[ÛÝ\˜ÙKBˆÚYÛ˜[™XÚ\Ú[ÛˆH˜]]™K”ÚYÛ˜[™XÚ\Ú[Û‹BˆÚ[›™[ÛÝ\˜ÙHH˜]]™KÚ[›™[ÛÝ\˜ÙKBˆÚ[›™[™XÚ\Ú[ÛˆH˜]]™KÚ[›™[™XÚ\Ú[Û‹Bˆ˜[™ÛÝ\˜ÙHH˜]]™K˜[™ÛÝ\˜ÙKBˆ˜[™™XÚ\Ú[ÛˆH˜]]™K˜[™™XÚ\Ú[Û‹Bˆ˜Y[ÔÛÝ\˜ÙHH˜]]™K”˜Y[ÔÛÝ\˜ÙKBˆ˜Y[Ô™XÚ\Ú[ÛˆH˜]]™K”˜Y[Ô™XÚ\Ú[Û‹Bˆ˜]TÛÝ\˜ÙHH[Bˆ˜]T™XÚ\Ú[ÛˆH[BˆÜÚYH˜]]™K”ÜÚYBˆœÜÚYH˜]]™KœÜÚYBˆXØÙ\ÜÔÚ[Ú[™ÙYH˜]]™KXØÙ\ÜÔÚ[Ú[™ÙYBˆNÃBˆžCBˆÃBˆÝš[™È™]ÚH]ÛÛXš[™J[š\›Û›Y[”Þ\Ý[Q\™XÝÜžK›™]Ú™^HŠNÃBˆYˆ
+Qš[K‘^\ÝÊ™]Ú
+JH™]\›ˆ™\Ý[ÃBˆ›ØÙ\ÜÔÝ\[™›È[™›ÈH™]È›ØÙ\ÜÔÝ\[™›Ê™]ÚÛ[ˆÚÝÈ[\™˜XÙ\ÈŠNÃBˆ[™›Ë•\ÙTÚ[^XÝ]HH˜[ÙNÃBˆ[™›ËÜ™X]S›ÕÚ[™ÝÈHYNÃBˆ[™›Ë”™Y\™XÝÝ[™\™Ý]]HYNÃBˆ[™›Ë”™Y\™XÝÝ[™\™\œ›ÜˆHYNÃBˆ\Ú[™È
+›ØÙ\ÜÈ›ØÙ\ÜÈH›ØÙ\ÜË”Ý\
+[™›ÊJCBˆÃBˆYˆ
+\›ØÙ\ÜË•ØZ]›Ü‘^]
+ML
+JHÈžHÈ›ØÙ\ÜË’Ú[
+
+NÈHØ]ÚÈH™]\›ˆ™\Ý[ÈCBˆÝš[™ÈÝ]]HÙ[XÝ[\™˜XÙP›ØÚÊ›ØÙ\ÜË”Ý[™\™Ý]]”™XYÑ[™
+
+K[\™˜XÙS˜[YJNÃBˆÚYšU[[Y]žH˜[˜XÚÈH\œÙJÝ]]
+NÃBˆYˆ
+\™\Ý[”ÚYÛ˜[\˜Ù[’\Õ˜[YH	‰ˆ˜[˜XÚË”ÚYÛ˜[\˜Ù[’\Õ˜[YJCBˆÃBˆ™\Ý[”ÚYÛ˜[\˜Ù[H˜[˜XÚË”ÚYÛ˜[\˜Ù[ÃBˆ™\Ý[”ÚYÛ˜[ÛÝ\˜ÙHH•Ú[™ÝÜÈ™]Ú˜[˜XÚÈ
+Û[ˆÚÝÈ[\™˜XÙ\ÊHŽÃBˆ™\Ý[”ÚYÛ˜[™XÚ\Ú[ÛˆH•ÚÛK[[X™\ˆ\˜Ù[YÙH™\ÜYžHHÚ[™ÝÜÈÓSˆš]™\ŽÈ›ÝH\™XÝYX\Ý\™HÙˆ[\™™\™[˜ÙKˆŽÃBˆCBˆYˆ
+\™\Ý[Ú[›™[’\Õ˜[YH	‰ˆ˜[˜XÚËÚ[›™[’\Õ˜[YJCBˆÃBˆ™\Ý[Ú[›™[H˜[˜XÚËÚ[›™[ÃBˆ™\Ý[Ú[›™[ÛÝ\˜ÙHH•Ú[™ÝÜÈ™]Ú˜[˜XÚÈ
+Û[ˆÚÝÈ[\™˜XÙ\ÊHŽÃBˆ™\Ý[Ú[›™[™XÚ\Ú[ÛˆH•ÚÛK[[X™\ˆÚ[›™[™\ÜYžHÚ[™ÝÜÎÈ˜[™\È›Ý[™™\œ™Yœ›ÛHÚ[›™[ˆŽÃBˆCBˆYˆ
+Ýš[™Ë’\Ó[Ü‘[\J™\Ý[˜[™
+H	‰ˆTÝš[™Ë’\Ó[Ü‘[\J˜[˜XÚË˜[™
+JCBˆÃBˆ™\Ý[˜[™H˜[˜XÚË˜[™ÃBˆ™\Ý[˜[™ÛÝ\˜ÙHH•Ú[™ÝÜÈ™]Ú˜[˜XÚÈ
+^XÚ]˜[™Ùœ™\]Y[˜ÞHšY[
+HŽÃBˆ™\Ý[˜[™™XÚ\Ú[ÛˆH˜[™\È\ÙYÛ›HÚ[ˆÚ[™ÝÜÈ^XÚ]H™\ÜÈ]Üˆ™\ÜÈœ™\]Y[˜ÞKˆŽÃBˆCBˆYˆ
+Ýš[™Ë’\Ó[Ü‘[\J™\Ý[”˜Y[Õ\JH	‰ˆTÝš[™Ë’\Ó[Ü‘[\J˜[˜XÚË”˜Y[Õ\JJCBˆÃBˆ™\Ý[”˜Y[Õ\HH˜[˜XÚË”˜Y[Õ\NÃBˆ™\Ý[”˜Y[ÔÛÝ\˜ÙHH•Ú[™ÝÜÈ™]Ú˜[˜XÚÈ
+Û[ˆÚÝÈ[\™˜XÙ\ÊHŽÃBˆ™\Ý[”˜Y[Ô™XÚ\Ú[ÛˆH”˜Y[È\H™\ÜYžHHÚ[™ÝÜÈÓSˆš]™\‹ˆŽÃBˆCBˆYˆ
+\™\Ý[”™XÙZ]™T˜]SXœË’\Õ˜[YH	‰ˆ˜[˜XÚË”™XÙZ]™T˜]SXœË’\Õ˜[YJH™\Ý[”™XÙZ]™T˜]SXœÈH˜[˜XÚË”™XÙZ]™T˜]SXœÎÃBˆYˆ
+\™\Ý[•˜[œÛZ]˜]SXœË’\Õ˜[YH	‰ˆ˜[˜XÚË•˜[œÛZ]˜]SXœË’\Õ˜[YJH™\Ý[•˜[œÛZ]˜]SXœÈH˜[˜XÚË•˜[œÛZ]˜]SXœÎÃBˆYˆ
+˜[˜XÚË”™XÙZ]™T˜]SXœË’\Õ˜[YH˜[˜XÚË•˜[œÛZ]˜]SXœË’\Õ˜[YJCBˆÃBˆ™\Ý[”˜]TÛÝ\˜ÙHH•Ú[™ÝÜÈ™]Ú
+^XÚ]XœÈšY[
+HŽÃBˆ™\Ý[”˜]T™XÚ\Ú[ÛˆH”›Ý[™YXœÈ˜[YH™\ÜYžHÚ[™ÝÜËÙš]™\ŽÈ[šÈ˜]K›ÝYX\Ý\™Y[\›™]›ÝYÚ]ˆŽÃBˆCBˆX]ÚœÜÚYH™YÙ^“X]Ú
+Ý]]ÏÈˆ‹ŠÚ[JW—Ê”ÔÒQÊŽ—ÊŠÌNXKY—^ÌŸJÎ‹VÌNXKY—^ÌŸJ^Í_JWÊ‰ŠNÃBˆYˆ
+Ýš[™Ë’\Ó[Ü‘[\J™\Ý[œÜÚY
+H	‰ˆœÜÚY”ÝXØÙ\ÜÊCBˆÃBˆ™\Ý[œÜÚYHœÜÚY‘Ü›Ý\ÖÌWK•˜[YK•Õ\\’[˜\šX[
+
+NÃBˆX]ÚÜÚYH™YÙ^“X]Ú
+Ý]]ÏÈˆ‹ŠÚ[JW—Ê”ÔÒQÊŽ—ÊŠÎ—
+×ÊŠOÊŠÊWÊ‰ŠNÃBˆYˆ
+ÜÚY”ÝXØÙ\ÜÊH™\Ý[”ÜÚYHÜÚY‘Ü›Ý\ÖÌWK•˜[YK•š[J
+NÃBˆÝš[™ÈÝ\œ™[ÃBˆ\Ú[™È
+ÒLMˆÚHHÒLM‹Ü™X]J
+JCBˆÝ\œ™[HÛÛ™\•Ð˜\ÙMÝš[™ÊÚKÛÛ\]R\Ú
+[˜ÛÙ[™ËTÐÒRK‘Ù]ž]\Ê™\Ý[œÜÚY
+JJNÃBˆØÚÈ
+Ø]JCBˆÃBˆ™\Ý[XØÙ\ÜÔÚ[Ú[™ÙYH™\Ý[XØÙ\ÜÔÚ[Ú[™ÙY
+TÝš[™Ë’\Ó[Ü‘[\J\ÝœÜÚY
+H	‰ˆTÝš[™Ë‘\]X[Ê\ÝœÜÚYÝ\œ™[Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[
+JNÃBˆ\ÝœÜÚYHÝ\œ™[ÃBˆCBˆCBˆ™]\›ˆ™\Ý[ÃBˆCBˆCBˆØ]ÚÈ™]\›ˆ™\Ý[ÈCBˆCBƒBˆš]˜]HÝ]XÈÝX›OÈ\œÙT˜]JÝš[™ÈÝ]]Ýš[™ÈX™[]\›ŠCBˆÃBˆX]ÚX]ÚH™YÙ^“X]Ú
+Ý]]ŠÚ[JW—Êˆˆ
+ÈX™[]\›ˆ
+È—ÊŽ—ÊŠ
+ÊÎ–Ë‹W
+ÊOÊHŠNÃBˆÝX›H˜[YNÃBˆYˆ
+[X]Ú”ÝXØÙ\ÜÈQÝX›K•žT\œÙJX]Ú‘Ü›Ý\ÖÌWK•˜[YK”™\XÙJ	Ë	Ë	Ë‰ÊK[X™\”Ý[\Ë[ÝÑXÚ[X[Ú[Ý[\™R[™›Ë’[˜\šX[Ý[\™KÝ]˜[YJH˜[YH˜[YHˆL
+CBˆ™]\›ˆ[ÃBˆ™]\›ˆ˜[YNÃBˆCBƒBˆš]˜]HÝ]XÈÝš[™ÈÙ[XÝ[\™˜XÙP›ØÚÊÝš[™ÈÝ]]Ýš[™È[\™˜XÙS˜[YJCBˆÃBˆYˆ
+Ýš[™Ë’\Ó[Ü•Ú]TÜXÙJÝ]]
+JH™]\›ˆˆŽÃBˆX]ÚÛÛXÝ[Ûˆ˜[Y\ÈH™YÙ^“X]Ú\ÊÝ]]ŠÚ[JW—ÊŠÎ“˜[Y_[YJWÊŽ—ÊŠŠÊWÊ‰ŠNÃBˆYˆ
+˜[Y\ËÛÝ[OH
+H™]\›ˆÝ]]ÃBˆYˆ
+TÝš[™Ë’\Ó[Ü•Ú]TÜXÙJ[\™˜XÙS˜[YJJCBˆÃBˆ›Üˆ
+[HHÈH˜[Y\ËÛÝ[ÈJÊÊCBˆÃBˆ[Ý\H˜[Y\ÖÚWK’[™^ÃBˆ[[™HH
+ÈH˜[Y\ËÛÝ[È˜[Y\ÖÚH
+ÈWK’[™^ˆÝ]]“[™ÝÃBˆYˆ
+Ýš[™Ë‘\]X[Ê˜[Y\ÖÚWK‘Ü›Ý\ÖÌWK•˜[YK•š[J
+K[\™˜XÙS˜[YK•š[J
+KÝš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJJCBˆ™]\›ˆÝ]]”ÝXœÝš[™ÊÝ\[™HÝ\
+NÃBˆCBˆCBˆYˆ
+˜[Y\ËÛÝ[OHJH™]\›ˆÝ]]”ÝXœÝš[™Ê˜[Y\ÖÌK’[™^
+NÃBˆ™]\›ˆˆŽÃBˆCBˆCBƒBˆ[\›˜[Ý]XÈÛ\ÜÈÚ[™ÝÜÓ™]ÛÜšÑ]™[ÃBˆÃBˆš]˜]HÝ]XÈ™XYÛ›HØš™XÝØ]HH™]ÈØš™XÝ
+
+NÃBˆš]˜]HÝ]XÈ™XYÛ›H\ÚÙ]Ýš[™ÏˆÙY[”™XÛÜ™ÈH™]È\ÚÙ]Ýš[™ÏŠÝš[™ÐÛÛ\\™\‹“Ü™[˜[
+NÃBˆš]˜]HÝ]XÈ™XYÛ›H]Y]YOÝš[™ÏˆÙY[“Ü™\ˆH™]È]Y]YOÝš[™ÏŠ
+NÃBˆš]˜]HÝ]XÈ]U[YSÙ™œÙ]™^ÛH]U[YSÙ™œÙ]“Z[•˜[YNÃBˆš]˜]HÝ]XÈ]U[YSÙ™œÙ]Ù\ÜÚ[Û”Ý\YH]U[YSÙ™œÙ]“Z[•˜[YNÃBˆš]˜]HÝ]XÈ›ÛÛ™XYX›U\ÔÙ\ÜÚ[ÛŽÃBˆš]˜]HÝ]XÈ›ÛÛXØÙ\ÜÑ[šYY\ÔÙ\ÜÚ[ÛŽÃBˆš]˜]HÝ]XÈ›ÛÛ[˜X›Y\ÔÙ\ÜÚ[ÛŽÃBƒBˆ[\›˜[Ý]XÈ›ÛÛ™XYX›U\ÔÙ\ÜÚ[ÛˆÈÙ]ÈØÚÈ
+Ø]JH™]\›ˆ™XYX›U\ÔÙ\ÜÚ[ÛŽÈHCBˆ[\›˜[Ý]XÈ›ÛÛXØÙ\ÜÑ[šYY\ÔÙ\ÜÚ[ÛˆÈÙ]ÈØÚÈ
+Ø]JH™]\›ˆXØÙ\ÜÑ[šYY\ÔÙ\ÜÚ[ÛŽÈHCBˆ[\›˜[Ý]XÈ›ÛÛ[˜X›Y\ÔÙ\ÜÚ[ÛˆÈÙ]ÈØÚÈ
+Ø]JH™]\›ˆ[˜X›Y\ÔÙ\ÜÚ[ÛŽÈHCBƒBˆ[\›˜[Ý]XÈÝš[™ÈXØÙ\ÜÔÝ]\ÒÙ^J›ÛÛ[˜X›Y›ÛÛ[šYY›ÛÛ™XYX›JCBˆÃBˆ™]\›ˆY[˜X›YÈ•Ú[™ÝÜÑ]™[XØÙ\ÜÓ›ÝÛÛœÙ[Yˆˆ[šYYÈ•Ú[™ÝÜÑ]™[XØÙ\ÜÑ[šYYˆˆ™XYX›HÈ•Ú[™ÝÜÑ]™[XØÙ\ÜÔ™XYX›Hˆˆ•Ú[™ÝÜÑ]™[XØÙ\ÜÕ[˜]˜Z[X›HŽÃBˆCBƒBˆ[\›˜[Ý]XÈ›ÚY™YÚ[”Ù\ÜÚ[ÛŠ]U[YSÙ™œÙ]Ý\›ÛÛ[˜X›YHYJCBˆÃBˆØÚÈ
+Ø]JCBˆÃBˆÙ\ÜÚ[Û”Ý\YHÝ\ÃBˆ™^ÛH]U[YSÙ™œÙ]“Z[•˜[YNÃBˆ™XYX›U\ÔÙ\ÜÚ[ÛˆH˜[ÙNÃBˆXØÙ\ÜÑ[šYY\ÔÙ\ÜÚ[ÛˆH˜[ÙNÃBˆ[˜X›Y\ÔÙ\ÜÚ[ÛˆH[˜X›YÃBˆÙY[”™XÛÜ™ËÛX\Š
+NÃBˆÙY[“Ü™\‹ÛX\Š
+NÃBˆCBˆCBƒBˆ[\›˜[Ý]XÈÝš[™ÈÛ\ÜÚYžJÝš[™ÈÚ[›™[Ýš[™È›ÝšY\‹[Yž]OÈ]™[
+CBˆÃBˆÝš[™ÈÛÝ\˜ÙHH
+Ú[›™[ÏÈˆŠH
+Èˆˆ
+È
+›ÝšY\ˆÏÈˆŠNÃBˆYˆ
+ÛÝ\˜ÙK’[™^ÙŠ•ÓS‹P]]ÐÛÛ™šYÈ‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJHH
+CBˆÃBˆYˆ
+YOHJH™]\›ˆ•Ú[™ÝÜÕÚYšPÛÛ›™XÝYŽÃBˆYˆ
+YOHŠH™]\›ˆ•Ú[™ÝÜÕÚYšPÛÛ›™XÝ˜Z[YŽÃBˆYˆ
+YOHÊH™]\›ˆ•Ú[™ÝÜÕÚYšQ\ØÛÛ›™XÝYŽÃBˆCBˆYˆ
+ÛÝ\˜ÙK’[™^ÙŠ‘”ËPÛY[‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJHH	‰ˆYOHLM
+H™]\›ˆ•Ú[™ÝÜÑœÕ[Y[Ý]ŽÃBˆYˆ
+ÛÝ\˜ÙK’[™^ÙŠ‘ÜPÛY[‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJHH	‰ˆ]™[’\Õ˜[YH	‰ˆ
+]™[•˜[YHOHˆ]™[•˜[YHOHÊJH™]\›ˆ•Ú[™ÝÜÑÜ\ÜÝYHŽÃBˆYˆ
+ÛÝ\˜ÙK’[™^ÙŠ•Ü\‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJHH	‰ˆYOHŒŠH™]\›ˆ•Ú[™ÝÜÒ[\™˜XÙQ\ØÛÛ›™XÝYŽÃBˆYˆ
+ÛÝ\˜ÙK’[™^ÙŠ•Ü\‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJHH	‰ˆYOHŒJH™]\›ˆ•Ú[™ÝÜÒ[\™˜XÙPÛÛ›™XÝYŽÃBˆYˆ
+ÛÝ\˜ÙK’[™^ÙŠ“‘TÈ‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJHH	‰ˆ
+YOHLYOHLJJH™]\›ˆ•Ú[™ÝÜÐY\\”™\Ù]ŽÃBˆ™]\›ˆ[ÃBˆCBƒBˆ[\›˜[Ý]XÈÝš[™ÈÛ\ÜÚYžJÝš[™ÈÚ[›™[Ýš[™È›ÝšY\‹[Y
+CBˆÃBˆ™]\›ˆÛ\ÜÚYžJÚ[›™[›ÝšY\‹Y[
+NÃBˆCBƒBˆ[\›˜[Ý]XÈ\ÝÝš[™ÏˆØ\\™J]U[YSÙ™œÙ][Y\Ý[\
+CBˆÃBˆ\ÝÚ[™ÝÜÑ]™[ØœÙ\˜][ÛˆYÛ›Ü™YÃBˆ™]\›ˆØ\\™J[Y\Ý[\Ý]YÛ›Ü™Y
+NÃBˆCBƒBˆ[\›˜[Ý]XÈ\ÝÝš[™ÏˆØ\\™J]U[YSÙ™œÙ][Y\Ý[\Ý]\ÝÚ[™ÝÜÑ]™[ØœÙ\˜][ÛˆØœÙ\˜][ÛœÊCBˆÃBˆØœÙ\˜][ÛœÈH™]È\ÝÚ[™ÝÜÑ]™[ØœÙ\˜][ÛŠ
+NÃBˆØÚÈ
+Ø]JHYˆ
+Y[˜X›Y\ÔÙ\ÜÚ[ÛŠH™]\›ˆ™]È\ÝÝš[™ÏŠ
+NÃBˆØÚÈ
+Ø]JCBˆÃBˆYˆ
+[Y\Ý[\™^Û
+H™]\›ˆ™]È\ÝÝš[™ÏŠ
+NÃBˆ™^ÛH[Y\Ý[\YÙXÛÛ™ÊMJNÃBˆCBˆXÝ[Û˜\žOÝš[™Ë[ˆÛÝ[ÈH™]ÈXÝ[Û˜\žOÝš[™Ë[ŠÝš[™ÐÛÛ\\™\‹“Ü™[˜[
+NÃBˆ™XYÚ[›™[
+“ZXÜ›ÜÛÙUÚ[™ÝÜËUÓS‹P]]ÐÛÛ™šYËÓÜ\˜][Û˜[‹ÛÝ[ËØœÙ\˜][ÛœË[Y\Ý[\
+NÃBˆ™XYÚ[›™[
+“ZXÜ›ÜÛÙUÚ[™ÝÜËQÜPÛY[ÓÜ\˜][Û˜[‹ÛÝ[ËØœÙ\˜][ÛœË[Y\Ý[\
+NÃBˆ™XYÚ[›™[
+“ZXÜ›ÜÛÙUÚ[™ÝÜËQÜPÛY[ÐYZ[ˆ‹ÛÝ[ËØœÙ\˜][ÛœË[Y\Ý[\
+NÃBˆ™XYÚ[›™[
+“ZXÜ›ÜÛÙUÚ[™ÝÜËQ”ËPÛY[ÓÜ\˜][Û˜[‹ÛÝ[ËØœÙ\˜][ÛœË[Y\Ý[\
+NÃBˆ™XYÚ[›™[
+”Þ\Ý[H‹ÛÝ[ËØœÙ\˜][ÛœË[Y\Ý[\
+NÃBˆ™]\›ˆÛÝ[Ë“Ü™\žJ[YØ]JÙ^U˜[YTZ\Ýš[™Ë[ˆ][JHÈ™]\›ˆ][K’Ù^NÈJCBˆ”Ù[XÝ
+[YØ]JÙ^U˜[YTZ\Ýš[™Ë[ˆ][JHÈ™]\›ˆ][K’Ù^H
+ÈŽˆˆ
+È][K•˜[YK•ÔÝš[™ÊÝ[\™R[™›Ë’[˜\šX[Ý[\™JNÈJK•Ó\Ý
+
+NÃBˆCBƒBˆš]˜]HÝ]XÈ›ÚY™XYÚ[›™[
+Ýš[™ÈÚ[›™[XÝ[Û˜\žOÝš[™Ë[ˆÛÝ[Ë\ÝÚ[™ÝÜÑ]™[ØœÙ\˜][ÛˆØœÙ\˜][ÛœË]U[YSÙ™œÙ]Ù\ÜÚ[Û‘[™
+CBˆÃBˆžCBˆÃBˆÝš[™ÈÝ\YHÙ\ÜÚ[Û”Ý\Y•]Ñ]U[YK•ÔÝš[™Êž^^^KSSKY	Õ	Ò›[NœÜË™™™™™™™‰Ö‰È‹Ý[\™R[™›Ë’[˜\šX[Ý[\™JNÃBˆÝš[™Èš[\ˆHŠ–ÔÞ\Ý[VÕ[YPÜ™X]YÐÞ\Ý[U[YHH	Èˆ
+ÈÝ\Y
+È‰×WWHŽÃBˆ]™[ÙÔ]Y\žH]Y\žHH™]È]™[ÙÔ]Y\žJÚ[›™[]\K“ÙÓ˜[YKš[\ŠHÈ™]™\œÙQ\™XÝ[ÛˆHYHNÃBˆ\Ú[™È
+]™[ÙÔ™XY\ˆ™XY\ˆH™]È]™[ÙÔ™XY\Š]Y\žJJCBˆÃBˆØÚÈ
+Ø]JH™XYX›U\ÔÙ\ÜÚ[ÛˆHYNÃBˆ›Üˆ
+[HHÈHLŽÈJÊÊCBˆÃBˆ\Ú[™È
+]™[™XÛÜ™™XÛÜ™H™XY\‹”™XY]™[
+
+JCBˆÃBˆYˆ
+™XÛÜ™OH[
+Hœ™XZÎÃBˆÝš[™ÈØ]YÛÜžHHÛ\ÜÚYžJÚ[›™[™XÛÜ™”›ÝšY\“˜[YK™XÛÜ™’Y™XÛÜ™“]™[
+NÃBˆYˆ
+Ø]YÛÜžHOH[\™XÛÜ™”™XÛÜ™Y’\Õ˜[YJHÛÛ[YNÃBˆ]U[YHÜ™X]YØØ[H™XÛÜ™•[YPÜ™X]Y’\Õ˜[YHÈ™XÛÜ™•[YPÜ™X]Y•˜[YHˆÙ\ÜÚ[Û”Ý\Y“ØØ[]U[YNÃBˆ]U[YSÙ™œÙ]Ü™X]YH™]È]U[YSÙ™œÙ]
+Ü™X]YØØ[
+K•Õ[š]™\œØ[[YJ
+NÃBˆYˆ
+Ü™X]YÙ\ÜÚ[Û”Ý\Y•Õ[š]™\œØ[[YJ
+HÜ™X]YˆÙ\ÜÚ[Û‘[™•Õ[š]™\œØ[[YJ
+JHÛÛ[YNÃBˆÝš[™ÈÙ^HHÚ[›™[
+ÈŸˆ
+È™XÛÜ™”™XÛÜ™Y•˜[YK•ÔÝš[™ÊÝ[\™R[™›Ë’[˜\šX[Ý[\™JNÃBˆ›ÛÛœ™\ÚÃBˆØÚÈ
+Ø]JCBˆÃBˆœ™\ÚHÙY[”™XÛÜ™ËY
+Ù^JNÃBˆYˆ
+œ™\Ú
+HÈÙY[“Ü™\‹‘[œ]Y]YJÙ^JNÈÚ[H
+ÙY[“Ü™\‹ÛÝ[ˆMŠHÙY[”™XÛÜ™Ë”™[[Ý™JÙY[“Ü™\‹‘\]Y]YJ
+JNÈCBˆCBˆYˆ
+Yœ™\Ú
+HÛÛ[YNÃBˆYˆ
+XÛÝ[ËÛÛZ[œÒÙ^JØ]YÛÜžJJHÛÝ[ÖØØ]YÛÜžWHHÃBˆÛÝ[ÖØØ]YÛÜžWJÊÎÃBˆØœÙ\˜][ÛœËY
+™]ÈÚ[™ÝÜÑ]™[ØœÙ\˜][ÛƒBˆÃBˆ[Y\Ý[\HÜ™X]YBˆØ]YÛÜžHHØ]YÛÜžKBˆÚ[›™[Ø]YÛÜžHH]™[Ú[›™[Ø]YÛÜžJÚ[›™[
+KBˆ]™[YH™XÛÜ™’YBˆJNÃBˆCBˆCBˆCBˆCBˆØ]Ú
+[˜]]Üš^™YXØÙ\ÜÑ^Ù\[ÛŠHÈØÚÈ
+Ø]JHXØÙ\ÜÑ[šYY\ÔÙ\ÜÚ[ÛˆHYNÈCBˆØ]Ú
+]™[ÙÑ^Ù\[Ûˆ^
+CBˆÃBˆYˆ
+
+^’™\Ý[	ˆ‘‘‘ŠHOHJHØÚÈ
+Ø]JHXØÙ\ÜÑ[šYY\ÔÙ\ÜÚ[ÛˆHYNÃBˆCBˆØ]Ú
+Þ\Ý[K”ÙXÝ\š]K”ÙXÝ\š]Q^Ù\[ÛŠHÈØÚÈ
+Ø]JHXØÙ\ÜÑ[šYY\ÔÙ\ÜÚ[ÛˆHYNÈCBˆØ]ÚÈÊˆ\ØX›YZ\ÜÚ[™ËX[›Ü›YYÜˆ[œ™XYX›HÚ[›™[È™]™\ˆÝÜXÝ]™H[Ûš]Üš[™Ëˆ
+‹ÈCBˆCBƒBˆš]˜]HÝ]XÈÝš[™È]™[Ú[›™[Ø]YÛÜžJÝš[™ÈÚ[›™[
+CBˆÃBˆYˆ
+
+Ú[›™[ÏÈˆŠK’[™^ÙŠ•ÓSˆ‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJHH
+H™]\›ˆ•ÚKQšHŽÃBˆYˆ
+
+Ú[›™[ÏÈˆŠK’[™^ÙŠ‘Ô‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJHH
+H™]\›ˆ‘ÔŽÃBˆYˆ
+
+Ú[›™[ÏÈˆŠK’[™^ÙŠ‘”È‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJHH
+H™]\›ˆ‘”ÈŽÃBˆ™]\›ˆY\\‹ÔÞ\Ý[HŽÃBˆCBˆCBƒBˆ[\›˜[Ý]XÈÛ\ÜÈ™]ÛÜšÔ›Ø™CBˆÃBˆš]˜]HÛÛœÝ[[™Õ[Y[Ý]\ÈHLÃBˆš]˜]HÛÛœÝ[Õ[Y[Ý]\ÈHÌÃBˆš]˜]HÛÛœÝ[œÕ[Y[Ý]\ÈHLÃBˆš]˜]HÛÛœÝ[][˜ÞTÜZÙSZ[š[][S\ÈHMLÃBˆš]˜]HÛÛœÝ[][˜ÞTÜZÙSZ[š[][TØ[\\ÈHÎÃBˆš]˜]HÛÛœÝ[][˜ÞTÜZÙR\ÝÜžTØ[\\ÈHLŽÃBˆš]˜]HÛÛœÝ[][˜ÞTÜZÙQ[S\ÈHLÃBˆš]˜]HÛÛœÝÝX›H][˜ÞTÜZÙT™[]]™R[˜Ü™X\ÙHHNÃBˆÑ[\Ü
+š\\K™‹^XÝÜ[[™ÈHYJWCBˆš]˜]HÝ]XÈ^\›ˆ[Ù]™\Ý[\™˜XÙJZ[\Ý[˜][ÛY™\ÜËÝ]Z[[\™˜XÙR[™^
+NÃBˆÑ[\Ü
+š\\K™‹^XÝÜ[[™ÈHYJWCBˆš]˜]HÝ]XÈ^\›ˆ[Ù]™\Ý[\™˜XÙQ^
+™YˆÛØÚÐY’[ˆ\Ý[˜][ÛY™\ÜËÝ]Z[[\™˜XÙR[™^
+NÃBˆÔÝXÝ^[Ý]
+^[Ý]Ú[™”Ù\]Y[X[
+WCBˆš]˜]HÝXÝÛØÚÐY’[ƒBˆÃBˆX›XÈ\ÚÜ˜[Z[NÃBˆX›XÈ\ÚÜÜÃBˆX›XÈZ[›ÝÒ[™›ÎÃBˆÓX\œÚ[\Ê[›X[˜YÙY\KžU˜[\œ˜^KÚ^™PÛÛœÝHMŠWCBˆX›XÈž]V×HY™\ÜÎÃBˆX›XÈZ[ØÛÜRYÃBˆCBˆš]˜]HÝ]XÈ™XYÛ›H[\›™]\™Ù]Yš[š][Û–×H[\›™][™Õ\™Ù]ÈH™]È[\›™]\™Ù]Yš[š][Û–×CBˆÃBˆ™]È[\›™]\™Ù]Yš[š][ÛˆÈ˜[YHHÛÝY›\™H‹Y™\ÜÈHŒKŒKŒKŒHˆKBˆ™]È[\›™]\™Ù]Yš[š][ÛˆÈ˜[YHH‘ÛÛÙÛH‹Y™\ÜÈHŽŽŽŽˆKBˆ™]È[\›™]\™Ù]Yš[š][ÛˆÈ˜[YHH”]XYH‹Y™\ÜÈHŽKŽKŽKŽHˆCBˆNÃBˆš]˜]HÝ]XÈ™XYÛ›H[\›™]\™Ù]Yš[š][Û–×H[\›™]\•\™Ù]ÈH™]È[\›™]\™Ù]Yš[š][Û–×CBˆÃBˆ™]È[\›™]\™Ù]Yš[š][ÛˆÈ˜[YHHÛÝY›\™HTˆ‹Y™\ÜÈHŒŒŽÌÌŽŒLLLHˆKBˆ™]È[\›™]\™Ù]Yš[š][ÛˆÈ˜[YHH‘ÛÛÙÛHTˆ‹Y™\ÜÈHŒŒNŒŒŽŽˆKBˆ™]È[\›™]\™Ù]Yš[š][ÛˆÈ˜[YHH”]XYHTˆ‹Y™\ÜÈHŒŒŒ™™NŽ™™HˆCBˆNÃBˆš]˜]HÝ]XÈ™XYÛ›HÝš[™Ö×HœÔ›Ø™RÜÝÈH™]ÈÝš[™Ö×HÈÝÝË›ZXÜ›ÜÛÙ˜ÛÛH‹ÝÝË™ÛÛÙÛK˜ÛÛH‹ÝÝË˜ÛÝY›\™K˜ÛÛHˆNÃBˆš]˜]HÝ]XÈ™XYÛ›HÝš[™Ö×HÔ›Ø™U\›ÈH™]ÈÝš[™Ö×CBˆÃBˆšÎ‹ËÝÝÝË›\ÙÛÛ›™XÝ\Ý˜ÛÛKØÛÛ›™XÝ\Ý‹BˆšÎ‹ËÝÝÝË™ÛÛÙÛK˜ÛÛKÙÙ[™\˜]WÌŒ‹BˆšÎ‹ËØÜ˜ÛÝY›\™K˜ÛÛKÙÙ[™\˜]WÌŒƒBˆNÃBƒBˆX›XÈÝ]XÈØ[\HØ\\™J\ÝØ[\Oˆ™]š[Ý\ÔØ[\\Ë]U[YSÙ™œÙ][Y\Ý[\›ÛÛÚXÚÑœÊCBˆÃBˆ[ÈÚYÛ˜[ÃBˆÚYšU[[Y]žHÚYšU[[Y]žNÃBˆÝš[™ÈØ]]Ø^NÃBˆÝš[™ÈXÝ]™R[\™˜XÙU\NÃBˆÝš[™ÈÚYšTÝ]HHÙ]™]ÛÜšÔÛ˜\ÚÝ
+Ý]ÚYÛ˜[Ý]ÚYšU[[Y]žKÝ]Ø]]Ø^KÝ]XÝ]™R[\™˜XÙU\JNÃBˆÛ™ÏÈž]\Ô™XÙZ]™YÃBˆÛ™ÏÈž]\ÔÙ[ÃBˆÝš[™È[\™˜XÙRYÃBˆÙ]˜Y™šXÐÛÝ[\œÊØ]]Ø^KÝ]ž]\Ô™XÙZ]™YÝ]ž]\ÔÙ[Ý][\™˜XÙRY
+NÃBˆØ[\H\ÝØ[\HH™]š[Ý\ÔØ[\\ÈOH[È[ˆ™]š[Ý\ÔØ[\\Ë“\ÝÜ‘Y˜][
+
+NÃBˆÝX›H[\ÙYÙXÛÛ™ÈH\ÝØ[\HOH[Èˆ
+[Y\Ý[\H\ÝØ[\K•[Y\Ý[\
+K•Ý[ÙXÛÛ™ÎÃBˆ›ÛÛØ[YR[\™˜XÙHH\ÝØ[\HOH[	‰ˆTÝš[™Ë’\Ó[Ü‘[\J[\™˜XÙRY
+H	‰ˆÝš[™Ë‘\]X[Ê[\™˜XÙRY\ÝØ[\K“™]ÛÜšÒ[\™˜XÙRYÝš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[
+NÃBˆ\ÚÏ›Ø™T™\Ý[ˆØ]]Ø^U\ÚÈHØ]]Ø^HOH[È[ˆ\ÚË‘˜XÝÜžK”Ý\™]Ê[YØ]HÈ™]\›ˆ[™Õ\™Ù]
+Ø]]Ø^JNÈJNÃBˆ\ÚÏ›Ø™T™\Ý[–×H[\›™]\ÚÜÈH[\›™][™Õ\™Ù]Ë”Ù[XÝ
+[YØ]J[\›™]\™Ù]Yš[š][Ûˆ\™Ù]
+CBˆÃBˆ™]\›ˆ\ÚË‘˜XÝÜžK”Ý\™]Ê[YØ]HÈ™]\›ˆ[™Õ\™Ù]
+\™Ù]Y™\ÜÊNÈJNÃBˆJK•Ð\œ˜^J
+NÃBˆ\ÚÏ›Ø™T™\Ý[–×H\•\ÚÜÈH[\›™]\•\™Ù]Ë”Ù[XÝ
+[YØ]J[\›™]\™Ù]Yš[š][Ûˆ\™Ù]
+CBˆÃBˆ™]\›ˆ\ÚË‘˜XÝÜžK”Ý\™]Ê[YØ]HÈ™]\›ˆ[™Õ\™Ù]
+\™Ù]Y™\ÜÊNÈJNÃBˆJK•Ð\œ˜^J
+NÃBˆ\ÚÏ\Ý›Ø™T™\Ý[ˆœÕ\ÚÈHÚXÚÑœÈÈ\ÚË‘˜XÝÜžK”Ý\™]Ê[YØ]HÈ™]\›ˆ›Ø™QœÒÜÝÊ
+NÈJHˆ[ÃBˆžCBˆÃBˆ\Ý\ÚÏˆ[™Õ\ÚÓ\ÝH[\›™]\ÚÜËØ\Ý\ÚÏŠ
+K•Ó\Ý
+
+NÃBˆ[™Õ\ÚÓ\ÝY˜[™ÙJ\•\ÚÜËØ\Ý\ÚÏŠ
+JNÃBˆYˆ
+Ø]]Ø^U\ÚÈOH[
+H[™Õ\ÚÓ\ÝY
+Ø]]Ø^U\ÚÊNÃBˆ\ÚÖ×H[™Õ\ÚÜÈH[™Õ\ÚÓ\Ý•Ð\œ˜^J
+NÃBˆ\ÚË•ØZ][
+[™Õ\ÚÜË[™Õ[Y[Ý]\È
+ÈL
+NÃBˆCBˆØ]ÚÈCBˆ›Ø™T™\Ý[Ø]]Ø^T›Ø™HHØ]]Ø^HOH[È™]È›Ø™T™\Ý[ÈÝ]\ÈH“›ÑØ]]Ø^H‹][˜ÞS\ÈH[CBˆˆ
+Ø]]Ø^U\ÚË’\ÐÛÛ\]Y	‰ˆYØ]]Ø^U\ÚË’\Ñ˜][YÈØ]]Ø^U\ÚË”™\Ý[ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈH•[Y[Ý]‹][˜ÞS\ÈH[™Õ[Y[Ý]\ÈJNÃBˆ\Ý[\›™]\™Ù]ØœÙ\˜][Ûˆ\™Ù]™\Ý[ÈH™]È\Ý[\›™]\™Ù]ØœÙ\˜][ÛŠ
+NÃBˆ›Üˆ
+[HHÈH[\›™]\ÚÜË“[™ÝÈJÊÊCBˆÃBˆ›Ø™T™\Ý[™\Ý[H[\›™]\ÚÜÖÚWK’\ÐÛÛ\]Y	‰ˆZ[\›™]\ÚÜÖÚWK’\Ñ˜][YBˆÈ[\›™]\ÚÜÖÚWK”™\Ý[ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈH•[Y[Ý]‹][˜ÞS\ÈH[™Õ[Y[Ý]\ÈNÃBˆ\™Ù]™\Ý[ËY
+™]È[\›™]\™Ù]ØœÙ\˜][ÛˆÈ˜[YHH[\›™][™Õ\™Ù]ÖÚWK“˜[YKÝ]\ÈH™\Ý[”Ý]\Ë][˜ÞS\ÈH™\Ý[“][˜ÞS\ÈJNÃBˆCBˆ›Ø™T™\Ý[[\›™]›Ø™HHYÙÜ™YØ]R[\›™]\™Ù]Ê\™Ù]™\Ý[ÊNÃBˆ\Ý[\›™]\™Ù]ØœÙ\˜][Ûˆ\•\™Ù]™\Ý[ÈH™]È\Ý[\›™]\™Ù]ØœÙ\˜][ÛŠ
+NÃBˆ›Üˆ
+[HHÈH\•\ÚÜË“[™ÝÈJÊÊCBˆÃBˆ›Ø™T™\Ý[™\Ý[H\•\ÚÜÖÚWK’\ÐÛÛ\]Y	‰ˆZ\•\ÚÜÖÚWK’\Ñ˜][YBˆÈ\•\ÚÜÖÚWK”™\Ý[ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈH•[Y[Ý]‹][˜ÞS\ÈH[™Õ[Y[Ý]\ÈNÃBˆ\•\™Ù]™\Ý[ËY
+™]È[\›™]\™Ù]ØœÙ\˜][ÛˆÈ˜[YHH[\›™]\•\™Ù]ÖÚWK“˜[YKÝ]\ÈH™\Ý[”Ý]\Ë][˜ÞS\ÈH™\Ý[“][˜ÞS\ÈJNÃBˆCBˆ›Ø™T™\Ý[\”›Ø™HHYÙÜ™YØ]R[\›™]\™Ù]Ê\•\™Ù]™\Ý[ÊNÃBƒBˆ\Ý›Ø™T™\Ý[ˆÔ™\Ý[ÈH™]È\Ý›Ø™T™\Ý[Š
+NÃBˆ[Ý[\™Ù]ÝXØÙ\ÜÙ\ÈH\™Ù]™\Ý[ËÛÝ[
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[”Ý]\ÈOH”ÝXØÙ\ÜÈŽÈJH
+ÃBˆ\•\™Ù]™\Ý[ËÛÝ[
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[”Ý]\ÈOH”ÝXØÙ\ÜÈŽÈJNÃBˆYˆ
+ÚÝ[ÚXÚÒÊÚXÚÑœËÝ[\™Ù]ÝXØÙ\ÜÙ\ÊJCBˆÃBˆ\ÚÏ›Ø™T™\Ý[–×H™\]Y\ÝÈHÔ›Ø™U\›Ë”Ù[XÝ
+[YØ]JÝš[™È\›
+CBˆÃBˆ™]\›ˆ\ÚË‘˜XÝÜžK”Ý\™]Ê[YØ]HÈ™]\›ˆÔ›Ø™J\›
+NÈJNÃBˆJK•Ð\œ˜^J
+NÃBˆžHÈ\ÚË•ØZ][
+™\]Y\ÝËÕ[Y[Ý]\È
+ÈL
+NÈHØ]ÚÈCBˆ›Ü™XXÚ
+\ÚÏ›Ø™T™\Ý[ˆ\ÚÈ[ˆ™\]Y\ÝÊCBˆÔ™\Ý[ËY
+\ÚË’\ÐÛÛ\]Y	‰ˆ]\ÚË’\Ñ˜][YÈ\ÚË”™\Ý[ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈH•[Y[Ý]‹][˜ÞS\ÈHÕ[Y[Ý]\ÈJNÃBˆCBˆ[ÔÝXØÙYYYHÔ™\Ý[ËÛÝ[
+[YØ]J›Ø™T™\Ý[
+HÈ™]\›ˆ”Ý]\ÈOH”ÝXØÙ\ÜÈŽÈJNÃBˆ›Ø™T™\Ý[ÈH™]È›Ø™T™\Ý[BˆÃBˆÝ]\ÈHÔ™\Ý[ËÛÝ[OHÈ“›Ý™YYYˆˆ
+ÔÝXØÙYYYˆÈ”ÝXØÙ\ÜÈˆˆ[˜Z[YŠKBˆ][˜ÞS\ÈHÔ™\Ý[Ë•Ú\™J[YØ]J›Ø™T™\Ý[
+HÈ™]\›ˆ”Ý]\ÈOH”ÝXØÙ\ÜÈˆ	‰ˆ“][˜ÞS\Ë’\Õ˜[YNÈJCBˆ”Ù[XÝ
+[YØ]J›Ø™T™\Ý[
+HÈ™]\›ˆ“][˜ÞS\Ë•˜[YNÈJK‘Y˜][Y‘[\J
+K“Z[Š
+CBˆNÃBƒBˆYˆ
+œÕ\ÚÈOH[	‰ˆYœÕ\ÚË’\ÐÛÛ\]Y
+HœÕ\ÚË•ØZ]
+œÕ[Y[Ý]\È
+ÈL
+NÃBˆ\Ý›Ø™T™\Ý[ˆœÔ™\Ý[ÈHœÕ\ÚÈOH[	‰ˆœÕ\ÚË’\ÐÛÛ\]Y	‰ˆYœÕ\ÚË’\Ñ˜][YÈœÕ\ÚË”™\Ý[ˆ™]È\Ý›Ø™T™\Ý[Š
+NÃBˆ[œÔÝXØÙYYYHœÔ™\Ý[ËÛÝ[
+[YØ]J›Ø™T™\Ý[
+HÈ™]\›ˆ”Ý]\ÈOH”ÝXØÙ\ÜÈŽÈJNÃBˆ›Ø™T™\Ý[œÈHXÚXÚÑœÈÈ™]È›Ø™T™\Ý[ÈÝ]\ÈH“›ÝÚXÚÙY‹][˜ÞS\ÈH[CBˆˆ™]È›Ø™T™\Ý[ÈÝ]\ÈHœÔÝXØÙYYYˆÈ”ÝXØÙ\ÜÈˆˆ[˜Z[Y‹][˜ÞS\ÈHœÔ™\Ý[Ë”Ù[XÝ
+[YØ]J›Ø™T™\Ý[
+HÈ™]\›ˆ“][˜ÞS\ÈÏÈÈJK‘Y˜][Y‘[\J
+K“X^
+
+HNÃBƒBˆØ[\HØ[\HH™]ÈØ[\J
+NÃBˆØ[\K•[Y\Ý[\H[Y\Ý[\ÃBˆØ[\K•ÚYšTÝ]HHÚYšTÝ]NÃBˆØ[\K•ÚYšTÚYÛ˜[\˜Ù[HÚYÛ˜[ÃBˆØ[\K•ÚYšPÚ[›™[HÚYšU[[Y]žKÚ[›™[ÃBˆØ[\K•ÚYšP˜[™HÚYšU[[Y]žK˜[™ÃBˆØ[\K•ÚYšT˜Y[Õ\HHÚYšU[[Y]žK”˜Y[Õ\NÃBˆØ[\K•ÚYšT™XÙZ]™T˜]SXœÈHÚYšU[[Y]žK”™XÙZ]™T˜]SXœÎÃBˆØ[\K•ÚYšU˜[œÛZ]˜]SXœÈHÚYšU[[Y]žK•˜[œÛZ]˜]SXœÎÃBˆØ[\K•ÚYšTÚYÛ˜[ÛÝ\˜ÙHHÚYšU[[Y]žK”ÚYÛ˜[ÛÝ\˜ÙNÃBˆØ[\K•ÚYšTÚYÛ˜[™XÚ\Ú[ÛˆHÚYšU[[Y]žK”ÚYÛ˜[™XÚ\Ú[ÛŽÃBˆØ[\K•ÚYšPÚ[›™[ÛÝ\˜ÙHHÚYšU[[Y]žKÚ[›™[ÛÝ\˜ÙNÃBˆØ[\K•ÚYšPÚ[›™[™XÚ\Ú[ÛˆHÚYšU[[Y]žKÚ[›™[™XÚ\Ú[ÛŽÃBˆØ[\K•ÚYšP˜[™ÛÝ\˜ÙHHÚYšU[[Y]žK˜[™ÛÝ\˜ÙNÃBˆØ[\K•ÚYšP˜[™™XÚ\Ú[ÛˆHÚYšU[[Y]žK˜[™™XÚ\Ú[ÛŽÃBˆØ[\K•ÚYšT˜Y[ÔÛÝ\˜ÙHHÚYšU[[Y]žK”˜Y[ÔÛÝ\˜ÙNÃBˆØ[\K•ÚYšT˜Y[Ô™XÚ\Ú[ÛˆHÚYšU[[Y]žK”˜Y[Ô™XÚ\Ú[ÛŽÃBˆØ[\K•ÚYšT˜]TÛÝ\˜ÙHHÚYšU[[Y]žK”˜]TÛÝ\˜ÙNÃBˆØ[\K•ÚYšT˜]T™XÚ\Ú[ÛˆHÚYšU[[Y]žK”˜]T™XÚ\Ú[ÛŽÃBˆØ[\K•ÚYšTÜÚYHÚYšU[[Y]žK”ÜÚYÃBˆØ[\K•ÚYšPœÜÚYHÚYšU[[Y]žKœÜÚYÃBˆØ[\K‘Ø]]Ø^T[™ÔÝ]\ÈHØ]]Ø^T›Ø™K”Ý]\ÎÃBˆØ[\K‘Ø]]Ø^S][˜ÞS\ÈHØ]]Ø^T›Ø™K“][˜ÞS\ÎÃBˆØ[\K’[\›™][™ÔÝ]\ÈH[\›™]›Ø™K”Ý]\ÎÃBˆØ[\K’[\›™]][˜ÞS\ÈH[\›™]›Ø™K“][˜ÞS\ÎÃBˆØ[\K’[\›™]\™Ù]™\Ý[ÈH\™Ù]™\Ý[ÎÃBˆØ[\K’\“][˜ÞS\ÈH\”›Ø™K“][˜ÞS\ÎÃBˆØ[\K’\•\™Ù]™\Ý[ÈH\•\™Ù]™\Ý[ÎÃBˆØ[\K’[\›™]\™Ù]ÝXØÙYYYH\™Ù]™\Ý[ËÛÝ[
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[”Ý]\ÈOH”ÝXØÙ\ÜÈŽÈJNÃBˆØ[\K’[\›™]\™Ù]][\YH\™Ù]™\Ý[ËÛÝ[ÃBˆØ[\KXÝ]™R[\™˜XÙU\HHXÝ]™R[\™˜XÙU\NÃBˆØ[\K•ÚYšT™[]˜[HXÝ]™R[\™˜XÙU\HOH•ÚKQšHˆBˆ
+XÝ]™R[\™˜XÙU\HOH•[˜]˜Z[X›Hˆ	‰ˆ\ÝØ[\HOH[	‰ˆ
+\ÝØ[\KXÝ]™R[\™˜XÙU\HOH•ÚKQšHˆ\ÝØ[\K•ÚYšT™[]˜[
+JNÃBˆØ[\KXÝ]™R[\™˜XÙPÚ[™ÙYH\ÝØ[\HOH[	‰ˆTÝš[™Ë’\Ó[Ü‘[\J[\™˜XÙRY
+H	‰ˆTÝš[™Ë’\Ó[Ü‘[\J\ÝØ[\K“™]ÛÜšÒ[\™˜XÙRY
+H	‰ˆTÝš[™Ë‘\]X[Ê[\™˜XÙRY\ÝØ[\K“™]ÛÜšÒ[\™˜XÙRYÝš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[
+NÃBˆØ[\K“™]ÛÜšÐž]\Ô™XÙZ]™YHž]\Ô™XÙZ]™YÃBˆØ[\K“™]ÛÜšÐž]\ÔÙ[Hž]\ÔÙ[ÃBˆØ[\K“™]ÛÜšÒ[\™˜XÙRYH[\™˜XÙRYÃBˆØ[\K‘ÝÛ›ØYXœÈHØ[Ý[]SYYØXš]Ô\”ÙXÛÛ™
+ž]\Ô™XÙZ]™YØ[YR[\™˜XÙHÈ\ÝØ[\K“™]ÛÜšÐž]\Ô™XÙZ]™Yˆ
+Û™ÏÊ[[[\ÙYÙXÛÛ™ÊNÃBˆØ[\K•\ØYXœÈHØ[Ý[]SYYØXš]Ô\”ÙXÛÛ™
+ž]\ÔÙ[Ø[YR[\™˜XÙHÈ\ÝØ[\K“™]ÛÜšÐž]\ÔÙ[ˆ
+Û™ÏÊ[[[\ÙYÙXÛÛ™ÊNÃBˆØ[\K’ÔÝ]\ÈHË”Ý]\ÎÃBˆØ[\K’Ó][˜ÞS\ÈHÔ™\Ý[Ë[žJ[YØ]J›Ø™T™\Ý[
+HÈ™]\›ˆ”Ý]\ÈOH”ÝXØÙ\ÜÈŽÈJHÈË“][˜ÞS\Èˆ
+ÝX›OÊ[[ÃBˆØ[\K’ÔÝXØÙYYYHÔ™\Ý[ËÛÝ[OHÈ
+[Ê[[ˆÔÝXØÙYYYÃBˆØ[\K’Ð][\YHÔ™\Ý[ËÛÝ[OHÈ
+[Ê[[ˆÔ™\Ý[ËÛÝ[ÃBˆØ[\K’Õ\ÙY›ÞHHÔ™\Ý[Ë[žJ[YØ]J›Ø™T™\Ý[™\Ý[
+HÈ™]\›ˆ™\Ý[•\ÙY›ÞNÈJNÃBˆØ[\KØ\]™TÜ[Ý\ÜXÝYH\ÐØ\]™TÜ[Ý\ÜXÝY
+Ô™\Ý[ÊNÃBˆØ[\K’Ñ[™Ú[™\Ý[ÈHÔ™\Ý[ËÛÝ[OHÈ“›Ý™YYYˆˆÝš[™Ë’›Ú[ŠŽÈ‹Ô™\Ý[Ë”Ù[XÝ
+[YØ]J›Ø™T™\Ý[[JCBˆÃBˆ™]\›ˆ™]È\šJÔ›Ø™U\›ÖÚWJK’ÜÝ
+ÈHˆ
+È”Ý]\È
+È
+“][˜ÞS\Ë’\Õ˜[YHÈˆ
+È“][˜ÞS\Ë•˜[YK•ÔÝš[™ÊŒ‹Ý[\™R[™›Ë’[˜\šX[Ý[\™JH
+È›\ÈˆˆˆŠNÃBˆJK•Ð\œ˜^J
+JNÃBˆØ[\K‘œÔÝ]\ÈHœË”Ý]\ÎÃBˆØ[\K‘œÓ][˜ÞS\ÈHœË“][˜ÞS\ÎÃBˆØ[\K‘œÔÝXØÙYYYHÚXÚÑœÈÈœÔÝXØÙYYYˆ
+[Ê[[ÃBˆØ[\K‘œÐ][\YHÚXÚÑœÈÈœÔ™\Ý[ËÛÝ[ˆ
+[Ê[[ÃBˆØ[\K‘œÑ[™Ú[™\Ý[ÈHXÚXÚÑœÈÈ“›ÝÚXÚÙYˆˆÝš[™Ë’›Ú[ŠŽÈ‹œÔ™\Ý[Ë”Ù[XÝ
+[YØ]J›Ø™T™\Ý[[JHÈ™]\›ˆœÔ›Ø™RÜÝÖÚWH
+ÈHˆ
+È”Ý]\ÎÈJK•Ð\œ˜^J
+JNÃBƒBˆ\ÝØ[\OˆÚ[™ÝÈH™]š[Ý\ÔØ[\\Ë”ÚÚ\
+X]“X^
+™]š[Ý\ÔØ[\\ËÛÝ[H][˜ÞTÜZÙR\ÝÜžTØ[\\ÊJK•Ó\Ý
+
+NÃBˆÚ[™ÝËY
+Ø[\JNÃBˆØ[\K‘Ø]]Ø^SÜÜÔÝH›Û[™ÓÜÜÊÚ[™ÝË[YØ]JØ[\HÊHÈ™]\›ˆË‘Ø]]Ø^T[™ÔÝ]\ÎÈJNÃBˆØ[\K’[\›™]ÜÜÔÝH›Û[™Õ\™Ù]ÜÜÊÚ[™ÝÊNÃBˆØ[\K‘]™[ÈHÝš[™Ë’›Ú[ŠŽÈ‹š[™Ø[\Q]™[ÊØ[\KÚ[™ÝË•ZÙJÚ[™ÝËÛÝ[HJK•Ó\Ý
+
+JJNÃBˆYˆ
+ÚYšU[[Y]žKXØÙ\ÜÔÚ[Ú[™ÙY
+CBˆØ[\K‘]™[ÈHÝš[™Ë’›Ú[ŠŽÈ‹™]Ö×HÈØ[\K‘]™[Ë•ÚYšPXØÙ\ÜÔÚ[Ú[™ÙYˆK•Ú\™J[YØ]JÝš[™È˜[YJHÈ™]\›ˆTÝš[™Ë’\Ó[Ü‘[\J˜[YJNÈJK•Ð\œ˜^J
+JNÃBˆ\ÝÚ[™ÝÜÑ]™[ØœÙ\˜][Ûˆ]™[X\šÙ\œÎÃBˆ\ÝÝš[™ÏˆÚ[™ÝÜÑ]™[ÈHÚ[™ÝÜÓ™]ÛÜšÑ]™[ËØ\\™J[Y\Ý[\Ý]]™[X\šÙ\œÊNÃBˆØ[\K•Ú[™ÝÜÑ]™[X\šÙ\œÈH]™[X\šÙ\œÎÃBˆYˆ
+Ú[™ÝÜÑ]™[ËÛÝ[ˆ
+CBˆØ[\K‘]™[ÈHÝš[™Ë’›Ú[ŠŽÈ‹™]Ö×HÈØ[\K‘]™[ÈKÛÛ˜Ø]
+Ú[™ÝÜÑ]™[ÊK•Ú\™J[YØ]JÝš[™È˜[YJHÈ™]\›ˆTÝš[™Ë’\Ó[Ü‘[\J˜[YJNÈJK•Ð\œ˜^J
+JNÃBˆØ[\K•Ú[™ÝÜÑ]™[XØÙ\ÜÈHÚ[™ÝÜÓ™]ÛÜšÑ]™[ËXØÙ\ÜÔÝ]\ÒÙ^JÚ[™ÝÜÓ™]ÛÜšÑ]™[Ë‘[˜X›Y\ÔÙ\ÜÚ[Û‹BˆÚ[™ÝÜÓ™]ÛÜšÑ]™[ËXØÙ\ÜÑ[šYY\ÔÙ\ÜÚ[Û‹Ú[™ÝÜÓ™]ÛÜšÑ]™[Ë”™XYX›U\ÔÙ\ÜÚ[ÛŠNÃBƒBˆØ[\KÛÛ›™XÝ]š]HH]\›Z[™PÛÛ›™XÝ]š]JØ[\JNÃBƒBˆ™]\›ˆØ[\NÃBˆCBƒBˆ[\›˜[Ý]XÈÝX›OÈØ[Ý[]SYYØXš]Ô\”ÙXÛÛ™
+Û™ÏÈÝ\œ™[ž]\ËÛ™ÏÈ™]š[Ý\Ðž]\ËÝX›H[\ÙYÙXÛÛ™ÊCBˆÃBˆYˆ
+XÝ\œ™[ž]\Ë’\Õ˜[YH\™]š[Ý\Ðž]\Ë’\Õ˜[YH[\ÙYÙXÛÛ™ÈHÝ\œ™[ž]\Ë•˜[YH™]š[Ý\Ðž]\Ë•˜[YJH™]\›ˆ[ÃBˆ™]\›ˆ
+Ý\œ™[ž]\Ë•˜[YHH™]š[Ý\Ðž]\Ë•˜[YJH
+ˆŒÈ[\ÙYÙXÛÛ™ÈÈLŒÃBˆCBƒBˆ[\›˜[Ý]XÈ›Ø™T™\Ý[YÙÜ™YØ]R[\›™]\™Ù]ÊS\Ý[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[ÊCBˆÃBˆYˆ
+™\Ý[ÈOH[™\Ý[ËÛÝ[OH
+H™]\›ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈH•[˜]˜Z[X›H‹][˜ÞS\ÈH[NÃBˆ\ÝÝX›OˆÝXØÙ\ÜÙ[][˜ÚY\ÈH™\Ý[Ë•Ú\™J[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[OH[	‰ˆ™\Ý[”Ý]\ÈOH”ÝXØÙ\ÜÈˆ	‰ˆ™\Ý[“][˜ÞS\Ë’\Õ˜[YNÈJCBˆ”Ù[XÝ
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[“][˜ÞS\Ë•˜[YNÈJK“Ü™\žJ[YØ]JÝX›H˜[YJHÈ™]\›ˆ˜[YNÈJK•Ó\Ý
+
+NÃBˆ[ÝXØÙ\ÜÙ\ÈH™\Ý[ËÛÝ[
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[OH[	‰ˆ™\Ý[”Ý]\ÈOH”ÝXØÙ\ÜÈŽÈJNÃBˆÝš[™ÈÝ]\ÈHÝXØÙ\ÜÙ\ÈOHÈ[˜Z[Yˆˆ
+ÝXØÙ\ÜÙ\ÈOH™\Ý[ËÛÝ[È”ÝXØÙ\ÜÈˆˆ
+ÝXØÙ\ÜÙ\ÈHˆÈ”ÝXØÙ\ÜÈˆˆ”\X[ŠJNÃBˆÝX›OÈ][˜ÞHH[ÃBˆYˆ
+ÝXØÙ\ÜÙ[][˜ÚY\ËÛÝ[ˆ
+CBˆ][˜ÞHHÝXØÙ\ÜÙ[][˜ÚY\ËÛÝ[	HˆOHBˆÈ
+ÝXØÙ\ÜÙ[][˜ÚY\ÖÜÝXØÙ\ÜÙ[][˜ÚY\ËÛÝ[ÈˆHWH
+ÈÝXØÙ\ÜÙ[][˜ÚY\ÖÜÝXØÙ\ÜÙ[][˜ÚY\ËÛÝ[È—JHÈ‹ŒBˆˆÝXØÙ\ÜÙ[][˜ÚY\ÖÜÝXØÙ\ÜÙ[][˜ÚY\ËÛÝ[È—NÃBˆ™]\›ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈHÝ]\Ë][˜ÞS\ÈH][˜ÞHNÃBˆCBƒBˆš]˜]HÝ]XÈÝX›OÈ›Û[™Õ\™Ù]ÜÜÊS\ÝØ[\OˆØ[\\ÊCBˆÃBˆ[][\YHÃBˆ[˜Z[YHÃBˆ›Ü™XXÚ
+Ø[\HØ[\H[ˆØ[\\ÊCBˆÃBˆYˆ
+Ø[\K’[\›™]\™Ù]™\Ý[ÈOH[	‰ˆØ[\K’[\›™]\™Ù]™\Ý[ËÛÝ[ˆ
+CBˆÃBˆ][\Y
+ÏHØ[\K’[\›™]\™Ù]™\Ý[ËÛÝ[
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[OH[	‰ˆ™\Ý[”Ý]\ÈOH•[˜]˜Z[X›HŽÈJNÃBˆ˜Z[Y
+ÏHØ[\K’[\›™]\™Ù]™\Ý[ËÛÝ[
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[OH[	‰ˆ™\Ý[”Ý]\ÈOH•[˜]˜Z[X›Hˆ	‰ˆ™\Ý[”Ý]\ÈOH”ÝXØÙ\ÜÈŽÈJNÃBˆCBˆ[ÙHYˆ
+Ø[\K’[\›™][™ÔÝ]\ÈOH•[˜]˜Z[X›Hˆ	‰ˆØ[\K’[\›™][™ÔÝ]\ÈOH“›ÑØ]]Ø^Hˆ	‰ˆØ[\K’[\›™][™ÔÝ]\ÈOH“›ÝÚXÚÙYŠCBˆÃBˆ][\Y
+ÊÎÃBˆYˆ
+Ø[\K’[\›™][™ÔÝ]\ÈOH”ÝXØÙ\ÜÈŠH˜Z[Y
+ÊÎÃBˆCBˆCBˆ™]\›ˆ][\YOHÈ
+ÝX›OÊ[[ˆX]”›Ý[™
+LŒ
+ˆ˜Z[YÈ][\YJNÃBˆCBƒBˆ[\›˜[Ý]XÈÝš[™È›Ü›X][\›™]\™Ù]ÊS\Ý[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[Ë\[™ÝXYÙH[™ÝXYÙJCBˆÃBˆYˆ
+™\Ý[ÈOH[™\Ý[ËÛÝ[OH
+H™]\›ˆØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK•[˜]˜Z[X›HŠNÃBˆ™]\›ˆÝš[™Ë’›Ú[ŠŽÈ‹™\Ý[Ë”Ù[XÝ
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+CBˆÃBˆÝš[™ÈÝ]HH™\Ý[”Ý]\ÈOH”ÝXØÙ\ÜÈˆ	‰ˆ™\Ý[“][˜ÞS\Ë’\Õ˜[YCBˆÈ™\Ý[“][˜ÞS\Ë•˜[YK•ÔÝš[™ÊŒ‹Ý[\™R[™›Ë’[˜\šX[Ý[\™JH
+Èˆ\ÈƒBˆˆØØ[^˜][Û‹”Ý]\Ê[™ÝXYÙK™\Ý[”Ý]\ÊNÃBˆ™]\›ˆ™\Ý[“˜[YH
+Èˆˆ
+ÈÝ]NÃBˆJK•Ð\œ˜^J
+JNÃBˆCBƒBˆ[\›˜[Ý]XÈÝš[™È›Ü›X][\›™]\™Ù]ÊS\Ý[\›™]\™Ù]ØœÙ\˜][Ûˆ\S\Ý[\›™]\™Ù]ØœÙ\˜][Ûˆ\‹\[™ÝXYÙH[™ÝXYÙJCBˆÃBˆÝš[™ÈH›Ü›X][\›™]\™Ù]Ê\[™ÝXYÙJNÃBˆÝš[™ÈˆH›Ü›X][\›™]\™Ù]Ê\‹[™ÝXYÙJNÃBˆYˆ
+\OH[\ÛÝ[OH
+H™]\›ˆ’TŽˆˆ
+ÈŽÃBˆYˆ
+\ˆOH[\‹ÛÝ[OH
+H™]\›ˆ’Tˆˆ
+ÈÃBˆ™]\›ˆ’Tˆˆ
+È
+ÈŽÈTŽˆˆ
+ÈŽÃBˆCBƒBˆ[\›˜[Ý]XÈÝš[™È]\›Z[™PÛÛ›™XÝ]š]JØ[\HØ[\JCBˆÃBˆ[\™Ù]ÝXØÙ\ÜÙ\ÈHÛÝ[^\›˜[ÝXØÙ\ÜÙ\ÊØ[\JNÃBˆ›ÛÛ[\›™]™XXÚX›HH\™Ù]ÝXØÙ\ÜÙ\ÈˆØ[\K’ÔÝ]\ÈOH”ÝXØÙ\ÜÈˆØ[\KØ\]™TÜ[Ý\ÜXÝYÃBˆYˆ
+Z[\›™]™XXÚX›JH™]\›ˆ“Ý]YÙTÝ\ÜXÝYŽÃBˆÝš[™Ö×H]™[ÈH
+Ø[\K‘]™[ÈÏÈˆŠK”Ü]
+™]ÈÚ\–×HÈ	ÎÉÈKÝš[™ÔÜ]Ü[ÛœË”™[[Ý™Q[\Q[šY\ÊNÃBˆ›ÛÛXÝ[Û˜X›Q]™[H]™[Ë[žJ[YØ]JÝš[™ÈÛÙJCBˆÃBˆ™]\›ˆÛÙHOH•ÚQšQ\ØÛÛ›™XÝYˆÛÙHOH‘”Ñ˜Z[\™HˆÛÙHOH‘Ø]]Ø^S][˜ÞTÜZÙHˆBˆÛÙHOH’[\›™]][˜ÞTÜZÙHˆÛÙHOH’Ó][˜ÞTÜZÙHˆÛÙHOHØ\]™TÜ[Ý\ÜXÝYŽÃBˆJNÃBˆYˆ
+XÝ[Û˜X›Q]™[Ø[\K‘œÔÝ]\ÈOH[˜Z[YŠH™]\›ˆ‘YÜ˜YYŽÃBˆYˆ
+]™[Ë[žJ[YØ]JÝš[™ÈÛÙJCBˆÃBˆ™]\›ˆÛÙHOH’[\›™]\™Ù]\ØYÜ™Y[Y[ˆÛÙHOH’T•\™Ù]\ØYÜ™Y[Y[ˆBˆÛÙHOH’Ô›Ø™Q\ØYÜ™Y[Y[ˆÛÙHOH‘”Ô›Ø™Q\ØYÜ™Y[Y[ˆBˆÛÙHOH’PÓT[˜]˜Z[X›RÓÚÈŽÃBˆJJH™]\›ˆ”\X[ŽÃBˆ™]\›ˆ“ÒÈŽÃBˆCBƒBˆ[\›˜[Ý]XÈ[ÛÝ[^\›˜[ÝXØÙ\ÜÙ\ÊØ[\HØ[\JCBˆÃBˆYˆ
+Ø[\HOH[
+H™]\›ˆÃBˆ[\HØ[\K’[\›™]\™Ù]™\Ý[ÈOH[È
+Ø[\K’[\›™][™ÔÝ]\ÈOH”ÝXØÙ\ÜÈˆÈHˆ
+HƒBˆØ[\K’[\›™]\™Ù]™\Ý[ËÛÝ[
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[OH[	‰ˆ™\Ý[”Ý]\ÈOH”ÝXØÙ\ÜÈŽÈJNÃBˆ[\ˆHØ[\K’\•\™Ù]™\Ý[ÈOH[ÈƒBˆØ[\K’\•\™Ù]™\Ý[ËÛÝ[
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[OH[	‰ˆ™\Ý[”Ý]\ÈOH”ÝXØÙ\ÜÈŽÈJNÃBˆ™]\›ˆ\
+È\ŽÃBˆCBƒBˆ[\›˜[Ý]XÈ[ÈÙ]™\Ý[\™˜XÙR[™^
+Ýš[™È\Ý[˜][ÛŠCBˆÃBˆžCBˆÃBˆTY™\ÜÈY™\ÜÈHTY™\ÜË”\œÙJ\Ý[˜][ÛŠNÃBˆZ[[™^ÃBˆYˆ
+Y™\ÜËY™\ÜÑ˜[Z[HOHY™\ÜÑ˜[Z[K’[\“™]ÛÜšÊCBˆÃBˆž]V×Hž]\ÈHY™\ÜË‘Ù]Y™\ÜÐž]\Ê
+NÃBˆYˆ
+Ù]™\Ý[\™˜XÙJš]ÛÛ™\\‹•ÕR[ÌŠž]\Ë
+KÝ][™^
+HOH[™^OH
+H™]\›ˆ[ÃBˆCBˆ[ÙHYˆ
+Y™\ÜËY™\ÜÑ˜[Z[HOHY™\ÜÑ˜[Z[K’[\“™]ÛÜšÕŠCBˆÃBˆÛØÚÐY’[ˆÛØÚÙ]Y™\ÜÈH™]ÈÛØÚÐY’[ƒBˆÃBˆ˜[Z[HH
+\ÚÜ
+PY™\ÜÑ˜[Z[K’[\“™]ÛÜšÕ‹BˆÜHBˆ›ÝÒ[™›ÈHBˆY™\ÜÈHY™\ÜË‘Ù]Y™\ÜÐž]\Ê
+KBˆØÛÜRYH
+Z[
+XY™\ÜË”ØÛÜRYBˆNÃBˆYˆ
+Ù]™\Ý[\™˜XÙQ^
+™YˆÛØÚÙ]Y™\ÜËÝ][™^
+HOH[™^OH
+H™]\›ˆ[ÃBˆCBˆ[ÙH™]\›ˆ[ÃBˆ™]\›ˆÚXÚÙY
+
+[
+Z[™^
+NÃBˆCBˆØ]ÚÈ™]\›ˆ[ÈCBˆCBƒBˆ[\›˜[Ý]XÈÝš[™È\ØÜšX™R[\™˜XÙU\J™]ÛÜšÒ[\™˜XÙU\H\JCBˆÃBˆYˆ
+\HOH™]ÛÜšÒ[\™˜XÙU\K•Ú\™[\ÜÎŒLJH™]\›ˆ•ÚKQšHŽÃBˆYˆ
+\HOH™]ÛÜšÒ[\™˜XÙU\K‘]\›™]\HOH™]ÛÜšÒ[\™˜XÙU\K‘ÚYØXš]]\›™]
+H™]\›ˆ‘]\›™]ŽÃBˆYˆ
+\HOH™]ÛÜšÒ[\™˜XÙU\K•[›™[
+H™]\›ˆ•[›™[ŽÃBˆ™]\›ˆ“Ý\ˆŽÃBˆCBƒBˆš]˜]HÝ]XÈ›ÚYÙ]˜Y™šXÐÛÝ[\œÊÝš[™ÈØ]]Ø^KÝ]Û™ÏÈž]\Ô™XÙZ]™YÝ]Û™ÏÈž]\ÔÙ[Ý]Ýš[™È[\™˜XÙRY
+CBˆÃBˆž]\Ô™XÙZ]™YH[ÃBˆž]\ÔÙ[H[ÃBˆ[\™˜XÙRYH[ÃBˆYˆ
+Ýš[™Ë’\Ó[Ü‘[\JØ]]Ø^JJH™]\›ŽÃBˆžCBˆÃBˆ™]ÛÜšÒ[\™˜XÙV×H[\™˜XÙ\ÈH™]ÛÜšÒ[\™˜XÙK‘Ù][™]ÛÜšÒ[\™˜XÙ\Ê
+NÃBˆ[È™\Ý[™^HÙ]™\Ý[\™˜XÙR[™^
+Ø]]Ø^JHÏÈÙ]™\Ý[\™˜XÙR[™^
+ŒKŒKŒKŒHŠHÏÈÙ]™\Ý[\™˜XÙR[™^
+ŒŒŽÌÌŽŒLLLHŠNÃBˆ™]ÛÜšÒ[\™˜XÙHÙ[XÝYH™\Ý[™^’\Õ˜[YHÈ[\™˜XÙ\Ë‘š\œÝÜ‘Y˜][
+[YØ]J™]ÛÜšÒ[\™˜XÙHšJCBˆÃBˆžHÈ™]\›ˆšK“Ü\˜][Û˜[Ý]\ÈOHÜ\˜][Û˜[Ý]\Ë•\	‰ˆšK‘Ù]T›Ü\Y\Ê
+K‘Ù]T›Ü\Y\Ê
+K’[™^OH™\Ý[™^•˜[YNÈCBˆØ]ÚÈ™]\›ˆ˜[ÙNÈCBˆJHˆ[ÃBˆYˆ
+Ù[XÝYOH[
+CBˆÙ[XÝYH[\™˜XÙ\Ë‘š\œÝÜ‘Y˜][
+[YØ]J™]ÛÜšÒ[\™˜XÙHšJCBˆÃBˆYˆ
+šK“Ü\˜][Û˜[Ý]\ÈOHÜ\˜][Û˜[Ý]\Ë•\
+H™]\›ˆ˜[ÙNÃBˆžCBˆÃBˆ™]\›ˆšK‘Ù]T›Ü\Y\Ê
+K‘Ø]]Ø^PY™\ÜÙ\Ë[žJ[YØ]JØ]]Ø^RTY™\ÜÒ[™›Ü›X][ÛˆY™\ÜÊCBˆÃBˆ™]\›ˆY™\ÜËY™\ÜËY™\ÜÑ˜[Z[HOHTY™\ÜË”\œÙJØ]]Ø^JKY™\ÜÑ˜[Z[H	‰ˆÝš[™Ë‘\]X[ÊY™\ÜËY™\ÜË•ÔÝš[™Ê
+KØ]]Ø^KÝš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJNÃBˆJNÃBˆCBˆØ]ÚÈ™]\›ˆ˜[ÙNÈCBˆJNÃBˆYˆ
+Ù[XÝYOH[
+CBˆÃBˆT[\™˜XÙTÝ]\ÝXÜÈÛÝ[\œÈHÙ[XÝY‘Ù]TÝ]\ÝXÜÊ
+NÃBˆž]\Ô™XÙZ]™YHÛÝ[\œËž]\Ô™XÙZ]™YÃBˆž]\ÔÙ[HÛÝ[\œËž]\ÔÙ[ÃBˆ[\™˜XÙRYHÙ[XÝY’YÃBˆCBˆCBˆØ]ÚÈž]\Ô™XÙZ]™YH[Èž]\ÔÙ[H[È[\™˜XÙRYH[ÈCBˆCBƒBˆš]˜]HÝ]XÈÝš[™ÈÙ]™]ÛÜšÔÛ˜\ÚÝ
+Ý][ÈÚYÛ˜[\˜Ù[Ý]ÚYšU[[Y]žHÚYšU[[Y]žKÝ]Ýš[™ÈØ]]Ø^KÝ]Ýš[™ÈXÝ]™R[\™˜XÙU\JCBˆÃBˆÚYÛ˜[\˜Ù[H[ÃBˆÚYšU[[Y]žHH™]ÈÚYšU[[Y]žJ
+NÃBˆØ]]Ø^HH[ÃBˆXÝ]™R[\™˜XÙU\HH•[˜]˜Z[X›HŽÃBˆ™]ÛÜšÒ[\™˜XÙV×H[\™˜XÙ\ÎÃBˆžHÈ[\™˜XÙ\ÈH™]ÛÜšÒ[\™˜XÙK‘Ù][™]ÛÜšÒ[\™˜XÙ\Ê
+NÈCBˆØ]ÚÈ™]\›ˆ•[˜]˜Z[X›HŽÈCBƒBˆ™]ÛÜšÒ[\™˜XÙV×HÚYšHH[\™˜XÙ\Ë•Ú\™J[YØ]J™]ÛÜšÒ[\™˜XÙHšJCBˆÃBˆ™]\›ˆšK“™]ÛÜšÒ[\™˜XÙU\HOH™]ÛÜšÒ[\™˜XÙU\K•Ú\™[\ÜÎŒLNÃBˆJK•Ð\œ˜^J
+NÃBƒBˆ™]ÛÜšÒ[\™˜XÙHÚYšU\HÚYšK‘š\œÝÜ‘Y˜][
+[YØ]J™]ÛÜšÒ[\™˜XÙHšJCBˆÃBˆ™]\›ˆšK“Ü\˜][Û˜[Ý]\ÈOHÜ\˜][Û˜[Ý]\Ë•\ÃBˆJNÃBƒBˆÝš[™ÈÝ]NÃBˆYˆ
+ÚYšK“[™ÝOH
+CBˆÝ]HH•[˜]˜Z[X›HŽÃBˆ[ÙHYˆ
+ÚYšU\OH[
+CBˆÝ]HHÛÛ›™XÝYŽÃBˆ[ÙCBˆÝ]HH‘\ØÛÛ›™XÝYŽÃBƒBˆ[È\›Ý]R[™^HÙ]™\Ý[\™˜XÙR[™^
+ŒKŒKŒKŒHŠNÃBˆ›ÛÛ\”›Ý]HHZ\›Ý]R[™^’\Õ˜[YH	‰ˆÙ]™\Ý[\™˜XÙR[™^
+ŒŒŽÌÌŽŒLLLHŠK’\Õ˜[YNÃBˆ[È™\Ý[™^H\›Ý]R[™^ÏÈ
+\”›Ý]HÈÙ]™\Ý[\™˜XÙR[™^
+ŒŒŽÌÌŽŒLLLHŠHˆ
+[Ê[[
+NÃBˆ™]ÛÜšÒ[\™˜XÙHXÝ]™R[\™˜XÙHH™\Ý[™^’\Õ˜[YHÈ[\™˜XÙ\Ë‘š\œÝÜ‘Y˜][
+[YØ]J™]ÛÜšÒ[\™˜XÙHšJCBˆÃBˆžHÈ™]\›ˆšK“Ü\˜][Û˜[Ý]\ÈOHÜ\˜][Û˜[Ý]\Ë•\	‰ˆšK‘Ù]T›Ü\Y\Ê
+K‘Ù]T›Ü\Y\Ê
+K’[™^OH™\Ý[™^•˜[YNÈCBˆØ]ÚÈ™]\›ˆ˜[ÙNÈCBˆJHˆ[ÃBˆYˆ
+XÝ]™R[\™˜XÙHOH[
+HXÝ]™R[\™˜XÙHHÚYšU\ÃBˆYˆ
+XÝ]™R[\™˜XÙHOH[
+CBˆÃBˆXÝ]™R[\™˜XÙU\HH\ØÜšX™R[\™˜XÙU\JXÝ]™R[\™˜XÙK“™]ÛÜšÒ[\™˜XÙU\JNÃBˆØ]]Ø^HHÙ]Ø]]Ø^JXÝ]™R[\™˜XÙK\”›Ý]HÈY™\ÜÑ˜[Z[K’[\“™]ÛÜšÕˆˆY™\ÜÑ˜[Z[K’[\“™]ÛÜšÊNÃBˆYˆ
+XÝ]™R[\™˜XÙK“™]ÛÜšÒ[\™˜XÙU\HOH™]ÛÜšÒ[\™˜XÙU\K•Ú\™[\ÜÎŒLJCBˆÃBˆÚYšU[[Y]žHHÚYšU[[Y]žT™XY\‹”™XY
+XÝ]™R[\™˜XÙK’YXÝ]™R[\™˜XÙK“˜[YJNÃBˆÚYÛ˜[\˜Ù[HÚYšU[[Y]žK”ÚYÛ˜[\˜Ù[ÃBˆCBˆCBƒBˆ›ÛÛ›Ý]R[\™˜XÙRÛ›ÝÛˆH™\Ý[™^’\Õ˜[YH	‰ˆXÝ]™R[\™˜XÙHOH[ÃBˆYˆ
+Ø]]Ø^HOH[	‰ˆ\›Ý]R[\™˜XÙRÛ›ÝÛŠCBˆÃBˆ™]ÛÜšÒ[\™˜XÙH˜[˜XÚÈH[\™˜XÙ\Ë‘š\œÝÜ‘Y˜][
+[YØ]J™]ÛÜšÒ[\™˜XÙHšJCBˆÃBˆ™]\›ˆšK“Ü\˜][Û˜[Ý]\ÈOHÜ\˜][Û˜[Ý]\Ë•\	‰ˆÙ]Ø]]Ø^JšKY™\ÜÑ˜[Z[K’[\“™]ÛÜšÊHOH[ÃBˆJNÃBˆYˆ
+˜[˜XÚÈOH[
+CBˆÃBˆØ]]Ø^HHÙ]Ø]]Ø^J˜[˜XÚËY™\ÜÑ˜[Z[K’[\“™]ÛÜšÊNÃBˆXÝ]™R[\™˜XÙU\HH\ØÜšX™R[\™˜XÙU\J˜[˜XÚË“™]ÛÜšÒ[\™˜XÙU\JNÃBˆCBˆCBˆ™]\›ˆÝ]NÃBˆCBƒBˆš]˜]HÝ]XÈÝš[™ÈÙ]Ø]]Ø^J™]ÛÜšÒ[\™˜XÙH™]ÛÜšÒ[\™˜XÙKY™\ÜÑ˜[Z[H™Y™\œ™Y˜[Z[JCBˆÃBˆžCBˆÃBˆ›Ü™XXÚ
+Ø]]Ø^RTY™\ÜÒ[™›Ü›X][Ûˆ][H[ˆ™]ÛÜšÒ[\™˜XÙK‘Ù]T›Ü\Y\Ê
+K‘Ø]]Ø^PY™\ÜÙ\ÊCBˆÃBˆTY™\ÜÈY™\ÜÈH][KY™\ÜÎÃBˆYˆ
+Y™\ÜË‘\]X[ÊTY™\ÜË[žJHY™\ÜË‘\]X[ÊTY™\ÜË’T[žJJHÛÛ[YNÃBˆYˆ
+Y™\ÜËY™\ÜÑ˜[Z[HOH™Y™\œ™Y˜[Z[JH™]\›ˆY™\ÜË•ÔÝš[™Ê
+NÃBˆCBˆCBˆØ]ÚÈCBˆ™]\›ˆ[ÃBˆCBƒBˆš]˜]HÝ]XÈ›Ø™T™\Ý[[™Õ\™Ù]
+Ýš[™ÈY™\ÜÊCBˆÃBˆžCBˆÃBˆ\Ú[™È
+[™È[™ÈH™]È[™Ê
+JCBˆÃBˆ[™Ô™\H™\HH[™Ë”Ù[™
+Y™\ÜË[™Õ[Y[Ý]\ÊNÃBˆYˆ
+™\K”Ý]\ÈOHTÝ]\Ë”ÝXØÙ\ÜÊCBˆ™]\›ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈH”ÝXØÙ\ÜÈ‹][˜ÞS\ÈH™\K”›Ý[™š\[YHNÃBˆ™]\›ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈH™\K”Ý]\Ë•ÔÝš[™Ê
+K][˜ÞS\ÈH[NÃBˆCBˆCBˆØ]ÚBˆÃBˆ™]\›ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈH•[˜]˜Z[X›H‹][˜ÞS\ÈH[NÃBˆCBˆCBƒBˆš]˜]HÝ]XÈ\Ý›Ø™T™\Ý[ˆ›Ø™QœÒÜÝÊ
+CBˆÃBˆ\ÚÏ›Ø™T™\Ý[–×H\ÚÜÈHœÔ›Ø™RÜÝË”Ù[XÝ
+[YØ]JÝš[™ÈÜÝ
+CBˆÃBˆ™]\›ˆ\ÚË‘˜XÝÜžK”Ý\™]Ê[YØ]CBˆÃBˆÝÜØ]ÚØ]ÚHÝÜØ]Ú”Ý\™]Ê
+NÃBˆžCBˆÃBˆTY™\ÜÖ×HY™\ÜÙ\ÈHœË‘Ù]ÜÝY™\ÜÙ\ÊÜÝ
+NÃBˆ™]\›ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈHY™\ÜÙ\ÈOH[	‰ˆY™\ÜÙ\Ë“[™ÝˆÈ”ÝXØÙ\ÜÈˆˆ‘˜Z[Y‹][˜ÞS\ÈHØ]Ú‘[\ÙY•Ý[Z[\ÙXÛÛ™ÈNÃBˆCBˆØ]ÚÈ™]\›ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈH‘˜Z[Y‹][˜ÞS\ÈHØ]Ú‘[\ÙY•Ý[Z[\ÙXÛÛ™ÈNÈCBˆJNÃBˆJK•Ð\œ˜^J
+NÃBˆžHÈ\ÚË•ØZ][
+\ÚÜËœÕ[Y[Ý]\ÊNÈHØ]ÚÈCBˆ\Ý›Ø™T™\Ý[ˆ™\Ý[ÈH™]È\Ý›Ø™T™\Ý[Š
+NÃBˆ›Ü™XXÚ
+\ÚÏ›Ø™T™\Ý[ˆ\ÚÈ[ˆ\ÚÜÊCBˆ™\Ý[ËY
+\ÚË’\ÐÛÛ\]Y	‰ˆ]\ÚË’\Ñ˜][YÈ\ÚË”™\Ý[ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈH•[Y[Ý]‹][˜ÞS\ÈHœÕ[Y[Ý]\ÈJNÃBˆ™]\›ˆ™\Ý[ÎÃBˆCBƒBˆš]˜]HÝ]XÈ›Ø™T™\Ý[Ô›Ø™JÝš[™È\›
+CBˆÃBˆÝÜØ]ÚØ]ÚHÝÜØ]Ú”Ý\™]Ê
+NÃBˆÙX”™\]Y\Ý™\]Y\ÝH[ÃBˆ›ÛÛ\ÙY›ÞHH˜[ÙNÃBˆžCBˆÃBˆ™\]Y\ÝH
+ÙX”™\]Y\Ý
+UÙX”™\]Y\ÝÜ™X]J\›
+NÃBˆ™\]Y\Ý“Y]ÙH‘ÑUŽÃBˆ™\]Y\Ý•[Y[Ý]HÕ[Y[Ý]\ÎÃBˆ™\]Y\Ý”™XYÜš]U[Y[Ý]HÕ[Y[Ý]\ÎÃBˆ™\]Y\Ý[ÝÐ]]Ô™Y\™XÝH˜[ÙNÃBˆ™\]Y\Ý•\Ù\YÙ[H•Ú[™ÝÜËS™]ÛÜšËS[Ûš]Ü‹ÌKŒŽÃBˆ\ÙY›ÞHH\Õ\Ú[™Ô›ÞJ™\]Y\Ý”›ÞK™]È\šJ\›
+JNÃBˆ\Ú[™È
+ÙX”™\ÜÛœÙH™\ÜÛœÙHH
+ÙX”™\ÜÛœÙJ\™\]Y\Ý‘Ù]™\ÜÛœÙJ
+JCBˆÃBˆÝš[™ÈÝ]\ÈHÛ\ÜÚYžRÔ™\ÜÛœÙJ\›™\ÜÛœÙJNÃBˆØ]Ú”ÝÜ
+
+NÃBˆ™]\›ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈHÝ]\Ë][˜ÞS\ÈHØ]Ú‘[\ÙY•Ý[Z[\ÙXÛÛ™Ë\ÙY›ÞHH\ÙY›ÞHNÃBˆCBˆCBˆØ]Ú
+ÙX‘^Ù\[Ûˆ^Ù\[ÛŠCBˆÃBˆÙX”™\ÜÛœÙH™\ÜÛœÙHH^Ù\[Û‹”™\ÜÛœÙH\ÈÙX”™\ÜÛœÙNÃBˆYˆ
+™\ÜÛœÙHOH[
+CBˆÃBˆÝš[™ÈÝ]\ÈHÛ\ÜÚYžRÔ™\ÜÛœÙJ\›™\ÜÛœÙJNÃBˆ™\ÜÛœÙKÛÜÙJ
+NÃBˆØ]Ú”ÝÜ
+
+NÃBˆ™]\›ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈHÝ]\Ë][˜ÞS\ÈHØ]Ú‘[\ÙY•Ý[Z[\ÙXÛÛ™Ë\ÙY›ÞHH\ÙY›ÞHNÃBˆCBˆ™]\›ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈH‘˜Z[Y‹][˜ÞS\ÈHØ]Ú‘[\ÙY•Ý[Z[\ÙXÛÛ™Ë\ÙY›ÞHH\ÙY›ÞHNÃBˆCBˆØ]ÚBˆÃBˆ™]\›ˆ™]È›Ø™T™\Ý[ÈÝ]\ÈH‘˜Z[Y‹][˜ÞS\ÈHØ]Ú‘[\ÙY•Ý[Z[\ÙXÛÛ™Ë\ÙY›ÞHH\ÙY›ÞHNÃBˆCBˆš[˜[CBˆÃBˆYˆ
+™\]Y\ÝOH[
+H™\]Y\ÝX›Ü
+
+NÃBˆCBˆCBƒBˆ[\›˜[Ý]XÈ›ÛÛ\Õ\Ú[™Ô›ÞJUÙX”›ÞH›ÞK\šH\Ý[˜][ÛŠCBˆÃBˆYˆ
+›ÞHOH[\Ý[˜][ÛˆOH[
+H™]\›ˆ˜[ÙNÃBˆžHÈ™]\›ˆ\›ÞK’\Ðž\\ÜÙY
+\Ý[˜][ÛŠNÈCBˆØ]ÚÈ™]\›ˆ˜[ÙNÈCBˆCBƒBˆ[\›˜[Ý]XÈ›ÛÛÚÝ[ÚXÚÒÊ›ÛÛÚXÚÑœË[ÝXØÙ\ÜÙ[\\™Ù]ÊCBˆÃBˆ™]\›ˆÚXÚÑœÈÝXØÙ\ÜÙ[\\™Ù]ÈŽÃBˆCBƒBˆ[\›˜[Ý]XÈ›ÛÛ\ÐØ\]™TÜ[Ý\ÜXÝY
+S\Ý›Ø™T™\Ý[ˆ™\Ý[ÊCBˆÃBˆ™]\›ˆ™\Ý[ÈOH[	‰ˆ™\Ý[ËÛÝ[
+[YØ]J›Ø™T™\Ý[™\Ý[
+HÈ™]\›ˆ™\Ý[OH[	‰ˆ™\Ý[”Ý]\ÈOH”Ü[Ü’[\˜Ù\ŽÈJHHŽÃBˆCBƒBˆ[\›˜[Ý]XÈ[\”ÛØÚÐY”Ú^™J
+CBˆÃBˆ™]\›ˆX\œÚ[”Ú^™SÙŠ\[ÙŠÛØÚÐY’[ŠJNÃBˆCBƒBˆ[\›˜[Ý]XÈÝš[™ÈÛ\ÜÚYžU[™^XÝYÔ™\ÜÛœÙJ[Ý]\ÐÛÙKÝš[™ÈÛÛ[\K›ÛÛ^XÝY™\ÜÛœÙJCBˆÃBˆYˆ
+^XÝY™\ÜÛœÙJH™]\›ˆ”ÝXØÙ\ÜÈŽÃBˆYˆ
+
+Ý]\ÐÛÙHHÌ	‰ˆÝ]\ÐÛÙH
+HBˆ
+Ý]\ÐÛÙHOHŒ	‰ˆ
+ÛÛ[\HÏÈˆŠK’[™^ÙŠ^Ú[‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJHH
+JCBˆ™]\›ˆ”Ü[Ü’[\˜Ù\ŽÃBˆ™]\›ˆ’Èˆ
+ÈÝ]\ÐÛÙK•ÔÝš[™ÊÝ[\™R[™›Ë’[˜\šX[Ý[\™JNÃBˆCBƒBˆ[\›˜[Ý]XÈÝš[™ÈÛ\ÜÚYžRÔ™\ÜÛœÙJÝš[™È\›ÙX”™\ÜÛœÙH™\ÜÛœÙJCBˆÃBˆYˆ
+™\ÜÛœÙHOH[
+H™]\›ˆ‘˜Z[YŽÃBˆ[ÛÙHH
+[
+\™\ÜÛœÙK”Ý]\ÐÛÙNÃBˆ™]\›ˆÛ\ÜÚYžU[™^XÝYÔ™\ÜÛœÙJÛÙK™\ÜÛœÙKÛÛ[\K\Ñ^XÝYÔ™\ÜÛœÙJ\›™\ÜÛœÙJJNÃBˆCBƒBˆš]˜]HÝ]XÈ›ÛÛ\Ñ^XÝYÔ™\ÜÛœÙJÝš[™È\›ÙX”™\ÜÛœÙH™\ÜÛœÙJCBˆÃBˆÝš[™ÈÜÝH™]È\šJ\›
+K’ÜÝÃBˆYˆ
+ÜÝOHÝÝË™ÛÛÙÛK˜ÛÛHˆÜÝOH˜Ü˜ÛÝY›\™K˜ÛÛHŠCBˆ™]\›ˆ
+[
+\™\ÜÛœÙK”Ý]\ÐÛÙHOHŒÃBˆYˆ
+ÜÝOHÝÝË›\ÙÛÛ›™XÝ\Ý˜ÛÛHˆ	‰ˆ
+[
+\™\ÜÛœÙK”Ý]\ÐÛÙHOHŒ
+CBˆÃBˆ\Ú[™È
+Ý™X[T™XY\ˆ™XY\ˆH™]ÈÝ™X[T™XY\Š™\ÜÛœÙK‘Ù]™\ÜÛœÙTÝ™X[J
+JJCBˆ™]\›ˆÝš[™Ë‘\]X[Ê™XY\‹”™XYÑ[™
+
+K•š[J
+K“ZXÜ›ÜÛÙÛÛ›™XÝ\Ý‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[
+NÃBˆCBˆ™]\›ˆ˜[ÙNÃBˆCBƒBˆš]˜]HÝ]XÈÝX›OÈ›Û[™ÓÜÜÊ\ÝØ[\OˆØ[\\Ë[˜ÏØ[\KÝš[™ÏˆÝ]\ÊCBˆÃBˆ\ÝÝš[™Ïˆ][\YHØ[\\Ë”Ù[XÝ
+Ý]\ÊK•Ú\™J[YØ]JÝš[™È˜[YJCBˆÃBˆ™]\›ˆ˜[YHOH•[˜]˜Z[X›Hˆ	‰ˆ˜[YHOH“›ÑØ]]Ø^Hˆ	‰ˆ˜[YHOH“›ÝÚXÚÙYŽÃBˆJK•Ó\Ý
+
+NÃBˆYˆ
+][\YÛÝ[OH
+H™]\›ˆ[ÃBˆ[˜Z[YH][\YÛÝ[
+[YØ]JÝš[™È˜[YJHÈ™]\›ˆ˜[YHOH”ÝXØÙ\ÜÈŽÈJNÃBˆ™]\›ˆX]”›Ý[™
+LŒ
+ˆ˜Z[YÈ][\YÛÝ[JNÃBˆCBƒBˆ[\›˜[Ý]XÈ›ÛÛ\Ó][˜ÞTÜZÙJÝX›OÈÝ\œ™[\ËQ[[Y\˜X›OÝX›OÏˆ\ÝÜžJCBˆÃBˆYˆ
+XÝ\œ™[\Ë’\Õ˜[YHÝ\œ™[\Ë•˜[YH][˜ÞTÜZÙSZ[š[][S\ÊH™]\›ˆ˜[ÙNÃBˆ\ÝÝX›Oˆ˜\Ù[[™HH
+\ÝÜžHÏÈ[[Y\˜X›K‘[\OÝX›OÏŠ
+JK•Ú\™J[YØ]JÝX›OÈ˜[YJHÈ™]\›ˆ˜[YK’\Õ˜[YNÈJCBˆ”Ù[XÝ
+[YØ]JÝX›OÈ˜[YJHÈ™]\›ˆ˜[YK•˜[YNÈJK“Ü™\žJ[YØ]JÝX›H˜[YJHÈ™]\›ˆ˜[YNÈJK•Ó\Ý
+
+NÃBˆYˆ
+˜\Ù[[™KÛÝ[][˜ÞTÜZÙSZ[š[][TØ[\\ÊH™]\›ˆ˜[ÙNÃBˆÝX›HYYX[ˆH˜\Ù[[™KÛÝ[	HˆOHBˆÈ
+˜\Ù[[™VØ˜\Ù[[™KÛÝ[ÈˆHWH
+È˜\Ù[[™VØ˜\Ù[[™KÛÝ[È—JHÈ‹ŒBˆˆ˜\Ù[[™VØ˜\Ù[[™KÛÝ[È—NÃBˆÝX›H™\]Z\™Y[˜Ü™X\ÙHHX]“X^
+][˜ÞTÜZÙQ[S\ËYYX[ˆ
+ˆ][˜ÞTÜZÙT™[]]™R[˜Ü™X\ÙJNÃBˆ™]\›ˆÝ\œ™[\Ë•˜[YHHYYX[ˆ
+È™\]Z\™Y[˜Ü™X\ÙNÃBˆCBƒBˆ[\›˜[Ý]XÈ›ÛÛ\ÕÚYšR\ÜÝYJØ[\HØ[\JCBˆÃBˆ™]\›ˆØ[\HOH[	‰ˆ
+Ø[\K•ÚYšT™[]˜[Ýš[™Ë‘\]X[ÊØ[\KXÝ]™R[\™˜XÙU\K•ÚKQšH‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJJH	‰ƒBˆØ[\K•ÚYšTÝ]HOH‘\ØÛÛ›™XÝYŽÃBˆCBƒBˆ[\›˜[Ý]XÈ\ÝÝš[™Ïˆš[™Ø[\Q]™[ÊØ[\HØ[\KS\ÝØ[\Oˆ™]š[Ý\ÔØ[\\ÊCBˆÃBˆ\ÝÝš[™Ïˆ]™[ÈH™]È\ÝÝš[™ÏŠ
+NÃBˆ[\™Ù]ÝXØÙ\ÜÙ\ÈHØ[\K’[\›™]\™Ù]™\Ý[ÈOH[È
+Ø[\K’[\›™][™ÔÝ]\ÈOH”ÝXØÙ\ÜÈˆÈHˆ
+HˆØ[\K’[\›™]\™Ù]™\Ý[ËÛÝ[
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[OH[	‰ˆ™\Ý[”Ý]\ÈOH”ÝXØÙ\ÜÈŽÈJNÃBˆ[\™Ù]][\ÈHØ[\K’[\›™]\™Ù]™\Ý[ÈOH[È
+Ø[\K’[\›™][™ÔÝ]\ÈOH•[˜]˜Z[X›HˆØ[\K’[\›™][™ÔÝ]\ÈOH“›ÝÚXÚÙYˆÈˆJHƒBˆØ[\K’[\›™]\™Ù]™\Ý[ËÛÝ[
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[OH[	‰ˆ™\Ý[”Ý]\ÈOH•[˜]˜Z[X›HŽÈJNÃBˆ[\”ÝXØÙ\ÜÙ\ÈHØ[\K’\•\™Ù]™\Ý[ÈOH[ÈˆØ[\K’\•\™Ù]™\Ý[ËÛÝ[
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[OH[	‰ˆ™\Ý[”Ý]\ÈOH”ÝXØÙ\ÜÈŽÈJNÃBˆ[\][\ÈHØ[\K’\•\™Ù]™\Ý[ÈOH[ÈˆØ[\K’\•\™Ù]™\Ý[ËÛÝ[
+[YØ]J[\›™]\™Ù]ØœÙ\˜][Ûˆ™\Ý[
+HÈ™]\›ˆ™\Ý[OH[	‰ˆ™\Ý[”Ý]\ÈOH•[˜]˜Z[X›HŽÈJNÃBˆYˆ
+\ÕÚYšR\ÜÝYJØ[\JJH]™[ËY
+•ÚQšQ\ØÛÛ›™XÝYŠNÃBˆYˆ
+Ø[\K•ÚYšT™[]˜[	‰ˆØ[\K•ÚYšTÚYÛ˜[\˜Ù[’\Õ˜[YH	‰ˆØ[\K•ÚYšTÚYÛ˜[\˜Ù[•˜[YHÍJH]™[ËY
+•ÙXZÕÚQšTÚYÛ˜[ŠNÃBˆYˆ
+Ø[\KXÝ]™R[\™˜XÙPÚ[™ÙY
+H]™[ËY
+XÝ]™T›Ý]PÚ[™ÙYŠNÃBˆYˆ
+Ø[\K‘Ø]]Ø^T[™ÔÝ]\ÈOH”ÝXØÙ\ÜÈˆ	‰ˆØ[\K‘Ø]]Ø^T[™ÔÝ]\ÈOH•[˜]˜Z[X›Hˆ	‰ˆØ[\K‘Ø]]Ø^T[™ÔÝ]\ÈOH“›ÑØ]]Ø^HŠCBˆ]™[ËY
+‘Ø]]Ø^U[œ™XXÚX›HŠNÃBˆYˆ
+\™Ù]][\ÈˆH	‰ˆ\™Ù]ÝXØÙ\ÜÙ\Èˆ	‰ˆ\™Ù]ÝXØÙ\ÜÙ\È\™Ù]][\ÊH]™[ËY
+’[\›™]\™Ù]\ØYÜ™Y[Y[ŠNÃBˆYˆ
+\][\ÈˆH	‰ˆ\”ÝXØÙ\ÜÙ\Èˆ	‰ˆ\”ÝXØÙ\ÜÙ\È\][\ÊH]™[ËY
+’T•\™Ù]\ØYÜ™Y[Y[ŠNÃBˆYˆ
+\™Ù]ÝXØÙ\ÜÙ\ÈOH	‰ˆ\”ÝXØÙ\ÜÙ\Èˆ
+H]™[ËY
+’T“Û›T™XXÚX›HŠNÃBˆYˆ
+\™Ù]ÝXØÙ\ÜÙ\ÈOH	‰ˆ\”ÝXØÙ\ÜÙ\ÈOH	‰ˆØ[\K’ÔÝ]\ÈOH”ÝXØÙ\ÜÈŠH]™[ËY
+’PÓT[˜]˜Z[X›RÓÚÈŠNÃBˆYˆ
+\™Ù]ÝXØÙ\ÜÙ\ÈOH	‰ˆ\”ÝXØÙ\ÜÙ\ÈOH	‰ˆØ[\K’ÔÝ]\ÈOH[˜Z[YŠH]™[ËY
+’[\›™]Ý]YÙTÝ\ÜXÝYŠNÃBˆYˆ
+Ø[\K’ÔÝXØÙYYY’\Õ˜[YH	‰ˆØ[\K’ÔÝXØÙYYY•˜[YHˆ	‰ˆØ[\K’Ð][\Y’\Õ˜[YH	‰ˆØ[\K’ÔÝXØÙYYY•˜[YHØ[\K’Ð][\Y•˜[YJCBˆ]™[ËY
+’Ô›Ø™Q\ØYÜ™Y[Y[ŠNÃBˆYˆ
+Ø[\K‘œÔÝ]\ÈOH[˜Z[YŠH]™[ËY
+‘”Ñ˜Z[\™HŠNÃBˆYˆ
+Ø[\K‘œÔÝXØÙYYY’\Õ˜[YH	‰ˆØ[\K‘œÔÝXØÙYYY•˜[YHˆ	‰ˆØ[\K‘œÐ][\Y’\Õ˜[YH	‰ˆØ[\K‘œÔÝXØÙYYY•˜[YHØ[\K‘œÐ][\Y•˜[YJCBˆ]™[ËY
+‘”Ô›Ø™Q\ØYÜ™Y[Y[ŠNÃBˆYˆ
+Ø[\KØ\]™TÜ[Ý\ÜXÝY
+H]™[ËY
+Ø\]™TÜ[Ý\ÜXÝYŠNÃBˆYˆ
+\Ó][˜ÞTÜZÙJØ[\K‘Ø]]Ø^S][˜ÞS\Ë™]š[Ý\ÔØ[\\Ë”Ù[XÝ
+[YØ]JØ[\H][JHÈ™]\›ˆ][K‘Ø]]Ø^S][˜ÞS\ÎÈJJJH]™[ËY
+‘Ø]]Ø^S][˜ÞTÜZÙHŠNÃBˆYˆ
+\Ó][˜ÞTÜZÙJØ[\K’[\›™]][˜ÞS\Ë™]š[Ý\ÔØ[\\Ë”Ù[XÝ
+[YØ]JØ[\H][JHÈ™]\›ˆ][K’[\›™]][˜ÞS\ÎÈJJJH]™[ËY
+’[\›™]][˜ÞTÜZÙHŠNÃBˆYˆ
+Ø[\K’ÔÝ]\ÈOH”ÝXØÙ\ÜÈˆ	‰ˆ\Ó][˜ÞTÜZÙJØ[\K’Ó][˜ÞS\Ë™]š[Ý\ÔØ[\\Ë”Ù[XÝ
+[YØ]JØ[\H][JHÈ™]\›ˆ][K’Ó][˜ÞS\ÎÈJJJCBˆ]™[ËY
+’Ó][˜ÞTÜZÙHŠNÃBˆ™]\›ˆ]™[ÎÃBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈ›Ý]U˜XÙRÜBˆÃBˆX›XÈ[[X™\ŽÃBˆX›XÈÝš[™È›Ø™LNÃBˆX›XÈÝš[™È›Ø™LŽÃBˆX›XÈÝš[™È›Ø™LÎÃBˆX›XÈÝš[™ÈY™\ÜÎÃBˆX›XÈ›ÛÛ™\ÜÛ™YÃBˆCBƒBˆ[\›˜[Ý]XÈÛ\ÜÈ›Ý]U˜XÙCBˆÃBˆ[\›˜[ÛÛœÝÝš[™È\™Ù]HŒKŒKŒKŒHŽÃBˆ[\›˜[ÛÛœÝÝš[™È\•\™Ù]HŒŒŽÌÌŽŒLLLHŽÃBˆš]˜]HÝ]XÈ™XYÛ›H™YÙ^Ü[™T™YÙ^H™]È™YÙ^
+Bˆ——ÊŠÏÜ—
+ÊWÊÊÏO—
+Ÿ
+ÊÎ–×‹W
+ÊO×Ê—ÓJÊWÊÊÏ—
+Ÿ
+ÊÎ–×‹W
+ÊO×Ê—ÓJÊWÊÊÏÏ—
+Ÿ
+ÊÎ–×‹W
+ÊO×Ê—ÓJÊWÊŠÏY™\ÜÏ‹ŠÊWÊ‰‹Bˆ™YÙ^Ü[ÛœËÛÛ\[Y™YÙ^Ü[ÛœË’YÛ›Ü™PØ\ÙH™YÙ^Ü[ÛœËÝ[\™R[˜\šX[
+NÃBƒBˆ[\›˜[Ý]XÈÝš[™ÈZ[\™Ý[Y[Ê
+CBˆÃBˆ™]\›ˆZ[\™Ý[Y[Ê˜[ÙJNÃBˆCBƒBˆ[\›˜[Ý]XÈÝš[™ÈZ[\™Ý[Y[Ê›ÛÛ\ŠCBˆÃBˆ™]\›ˆ‹Ùˆ
+È
+\ˆÈ‹Íˆˆˆ‹ÍŠH
+ÈˆÚÝÈÍLˆ
+È
+\ˆÈ\•\™Ù]ˆ\™Ù]
+NÃBˆCBƒBˆ[\›˜[Ý]XÈ›ÛÛÙ[XÝ\”›Ý]J›ÛÛ\›Ý]P]˜Z[X›K›ÛÛ\”›Ý]P]˜Z[X›JCBˆÃBˆ™]\›ˆZ\›Ý]P]˜Z[X›H	‰ˆ\”›Ý]P]˜Z[X›NÃBˆCBƒBˆ[\›˜[Ý]XÈ\Ý›Ý]U˜XÙRÜˆ\œÙRÜÊÝš[™ÈÝ]]
+CBˆÃBˆ\Ý›Ý]U˜XÙRÜˆÜÈH™]È\Ý›Ý]U˜XÙRÜŠ
+NÃBˆYˆ
+Ýš[™Ë’\Ó[Ü•Ú]TÜXÙJÝ]]
+JH™]\›ˆÜÎÃBˆ›Ü™XXÚ
+Ýš[™È[™H[ˆÝ]]”Ü]
+™]Ö×HÈ	×‰Ë	×‰ÈKÝš[™ÔÜ]Ü[ÛœË”™[[Ý™Q[\Q[šY\ÊJCBˆÃBˆX]ÚX]ÚHÜ[™T™YÙ^“X]Ú
+[™JNÃBˆYˆ
+[X]Ú”ÝXØÙ\ÜÊHÛÛ[YNÃBˆ[[X™\ŽÃBˆYˆ
+R[Ì‹•žT\œÙJX]Ú‘Ü›Ý\ÖÈšÜ—K•˜[YK[X™\”Ý[\Ë“›Û™KÝ[\™R[™›Ë’[˜\šX[Ý[\™KÝ][X™\ŠJHÛÛ[YNÃBˆÝš[™È›Ø™LHHX]Ú‘Ü›Ý\ÖÈœH—K•˜[YK•š[J
+NÃBˆÝš[™È›Ø™LˆHX]Ú‘Ü›Ý\ÖÈœˆ—K•˜[YK•š[J
+NÃBˆÝš[™È›Ø™LÈHX]Ú‘Ü›Ý\ÖÈœÈ—K•˜[YK•š[J
+NÃBˆ›ÛÛ™\ÜÛ™YH›Ø™LHOHŠˆˆ›Ø™LˆOHŠˆˆ›Ø™LÈOHŠˆŽÃBˆÝš[™ÈY™\ÜÈHX]Ú‘Ü›Ý\ÖÈ˜Y™\ÜÈ—K•˜[YK•š[J
+NÃBˆYˆ
+\™\ÜÛ™YY™\ÜÈOHŠˆŠHY™\ÜÈHˆŽÃBˆÜËY
+™]È›Ý]U˜XÙRÜÈ[X™\ˆH[X™\‹›Ø™LHH›Ø™LK›Ø™LˆH›Ø™L‹›Ø™LÈH›Ø™LËY™\ÜÈHY™\ÜË™\ÜÛ™YH™\ÜÛ™YJNÃBˆCBˆ™]\›ˆÜÎÃBˆCBƒBˆ[\›˜[Ý]XÈÝš[™ÈÝ[[X\š^™JS\Ý›Ý]U˜XÙRÜˆÜËÝš[™È\™Ù]\[™ÝXYÙH[™ÝXYÙJCBˆÃBˆYˆ
+ÜÈOH[ÜËÛÝ[OH
+H™]\›ˆØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK”›Ý]U˜XÙTÝ[[X\žU[˜]˜Z[X›HŠNÃBˆ›Ý]U˜XÙRÜ\ÝHÜÖÚÜËÛÝ[HWNÃBˆYˆ
+\Ý”™\ÜÛ™Y	‰ˆTÝš[™Ë’\Ó[Ü•Ú]TÜXÙJ\ÝY™\ÜÊH	‰ƒBˆ\ÝY™\ÜË’[™^ÙŠ\™Ù]ÏÈˆ‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJHH
+CBˆ™]\›ˆØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK”›Ý]U˜XÙTÝ[[X\žT™XXÚYŠNÃBˆYˆ
+ZÜË[žJ[YØ]J›Ý]U˜XÙRÜÜ
+HÈ™]\›ˆÜ”™\ÜÛ™YÈJJCBˆ™]\›ˆØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK”›Ý]U˜XÙTÝ[[X\žS›Ô™\Y\ÈŠNÃBˆ™]\›ˆØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK”›Ý]U˜XÙTÝ[[X\žT\X[ŠNÃBˆCBƒBˆ[\›˜[Ý]XÈÝš[™ÈÙ[XÝY\™Ù]BˆÃBˆÙ]BˆÃBˆ›ÛÛ\ˆHÙ[XÝ\”›Ý]J™]ÛÜšÔ›Ø™K‘Ù]™\Ý[\™˜XÙR[™^
+\™Ù]
+K’\Õ˜[YK™]ÛÜšÔ›Ø™K‘Ù]™\Ý[\™˜XÙR[™^
+\•\™Ù]
+K’\Õ˜[YJNÃBˆ™]\›ˆ\ˆÈ\•\™Ù]ˆ\™Ù]ÃBˆCBˆCBƒBˆ[\›˜[Ý]XÈÝš[™È[Š\[™ÝXYÙH[™ÝXYÙJCBˆÃBˆÝš[™È^XÝ]X›HH]ÛÛXš[™J[š\›Û›Y[”Þ\Ý[Q\™XÝÜžK˜XÙ\™^HŠNÃBˆYˆ
+Qš[K‘^\ÝÊ^XÝ]X›JJH™]\›ˆØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK•Ú[™ÝÜÕ˜XÙU[˜]˜Z[X›HŠNÃBˆ›ÛÛ\ˆHÙ[XÝ\”›Ý]J™]ÛÜšÔ›Ø™K‘Ù]™\Ý[\™˜XÙR[™^
+\™Ù]
+K’\Õ˜[YK™]ÛÜšÔ›Ø™K‘Ù]™\Ý[\™˜XÙR[™^
+\•\™Ù]
+K’\Õ˜[YJNÃBˆ›ØÙ\ÜÔÝ\[™›È[™›ÈH™]È›ØÙ\ÜÔÝ\[™›Ê^XÝ]X›KZ[\™Ý[Y[Ê\ŠJNÃBˆ[™›Ë•\ÙTÚ[^XÝ]HH˜[ÙNÃBˆ[™›ËÜ™X]S›ÕÚ[™ÝÈHYNÃBˆ[™›Ë”™Y\™XÝÝ[™\™Ý]]HYNÃBˆ[™›Ë”™Y\™XÝÝ[™\™\œ›ÜˆHYNÃBˆ[™›Ë”Ý[™\™Ý]][˜ÛÙ[™ÈH[˜ÛÙ[™Ë‘Ù][˜ÛÙ[™ÊÝ[\™R[™›ËÝ\œ™[Ý[\™K•^[™›Ë“ÑSPÛÙTYÙJNÃBˆ[™›Ë”Ý[™\™\œ›Ü‘[˜ÛÙ[™ÈH[™›Ë”Ý[™\™Ý]][˜ÛÙ[™ÎÃBˆ\Ú[™È
+›ØÙ\ÜÈ›ØÙ\ÜÈH›ØÙ\ÜË”Ý\
+[™›ÊJCBˆÃBˆYˆ
+\›ØÙ\ÜË•ØZ]›Ü‘^]
+LŒ
+JCBˆÃBˆžHÈ›ØÙ\ÜË’Ú[
+
+NÈHØ]ÚÈCBˆžHÈ›ØÙ\ÜË•ØZ]›Ü‘^]
+L
+NÈHØ]ÚÈCBˆ™]\›ˆØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK•Ú[™ÝÜÕ˜XÙU[Y[Ý]ŠNÃBˆCBˆÝš[™ÈÝ]]H›ØÙ\ÜË”Ý[™\™Ý]]”™XYÑ[™
+
+NÃBˆÝš[™È\œ›ÜˆH›ØÙ\ÜË”Ý[™\™\œ›Ü‹”™XYÑ[™
+
+NÃBˆYˆ
+Ýš[™Ë’\Ó[Ü•Ú]TÜXÙJÝ]]
+JHÝ]]H\œ›ÜŽÃBˆ™]\›ˆÝš[™Ë’\Ó[Ü•Ú]TÜXÙJÝ]]
+HÈØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK•Ú[™ÝÜÕ˜XÙQ[\HŠHˆÝ]]•š[J
+NÃBˆCBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈØY][˜ÞPÛÛ\\š\ÛÛƒBˆÃBˆX›XÈ[]ZY]Ø[\\ÎÃBˆX›XÈ[XÝ]™TØ[\\ÎÃBˆX›XÈÝX›OÈ]ZY]YYX[“\ÎÃBˆX›XÈÝX›OÈXÝ]™SYYX[“\ÎÃBˆX›XÈÝX›OÈØ]]Ø^T]ZY]YYX[“\ÎÃBˆX›XÈÝX›OÈØ]]Ø^PXÝ]™SYYX[“\ÎÃBˆCBƒBˆ[\›˜[Ý]XÈÛ\ÜÈØY][˜ÞP[˜[\Ú\ÃBˆÃBˆ[\›˜[Ý]XÈØY][˜ÞPÛÛ\\š\ÛÛˆÛÛ\\™JS\ÝØ[\OˆØ[\\ÊCBˆÃBˆ\ÝØ[\Oˆ]ZY]H
+Ø[\\ÈÏÈ™]È\ÝØ[\OŠ
+JK•Ú\™J[YØ]JØ[\HÊCBˆÃBˆ™]\›ˆË’[\›™]][˜ÞS\Ë’\Õ˜[YH	‰ˆË‘ÝÛ›ØYXœË’\Õ˜[YH	‰ˆË•\ØYXœË’\Õ˜[YH	‰ˆË‘ÝÛ›ØYXœË•˜[YHŒH	‰ˆË•\ØYXœË•˜[YHŒNÃBˆJK•Ó\Ý
+
+NÃBˆ\ÝØ[\OˆXÝ]™HH
+Ø[\\ÈÏÈ™]È\ÝØ[\OŠ
+JK•Ú\™J[YØ]JØ[\HÊCBˆÃBˆ™]\›ˆË’[\›™]][˜ÞS\Ë’\Õ˜[YH	‰ˆË‘ÝÛ›ØYXœË’\Õ˜[YH	‰ˆË•\ØYXœË’\Õ˜[YH	‰ˆ
+Ë‘ÝÛ›ØYXœË•˜[YHHKŒË•\ØYXœË•˜[YHHKŒ
+NÃBˆJK•Ó\Ý
+
+NÃBˆ™]\›ˆ™]ÈØY][˜ÞPÛÛ\\š\ÛÛƒBˆÃBˆ]ZY]Ø[\\ÈH]ZY]ÛÝ[BˆXÝ]™TØ[\\ÈHXÝ]™KÛÝ[Bˆ]ZY]YYX[“\ÈH]ZY]ÛÝ[ÈÈ
+ÝX›OÊ[[ˆYYX[Š]ZY]”Ù[XÝ
+[YØ]JØ[\HÊHÈ™]\›ˆË’[\›™]][˜ÞS\Ë•˜[YNÈJJKBˆXÝ]™SYYX[“\ÈHXÝ]™KÛÝ[ÈÈ
+ÝX›OÊ[[ˆYYX[ŠXÝ]™K”Ù[XÝ
+[YØ]JØ[\HÊHÈ™]\›ˆË’[\›™]][˜ÞS\Ë•˜[YNÈJJKBˆØ]]Ø^T]ZY]YYX[“\ÈH]ZY]ÛÝ[
+[YØ]JØ[\HÊHÈ™]\›ˆË‘Ø]]Ø^S][˜ÞS\Ë’\Õ˜[YNÈJHÈÈ
+ÝX›OÊ[[ˆYYX[Š]ZY]•Ú\™J[YØ]JØ[\HÊHÈ™]\›ˆË‘Ø]]Ø^S][˜ÞS\Ë’\Õ˜[YNÈJK”Ù[XÝ
+[YØ]JØ[\HÊHÈ™]\›ˆË‘Ø]]Ø^S][˜ÞS\Ë•˜[YNÈJJKBˆØ]]Ø^PXÝ]™SYYX[“\ÈHXÝ]™KÛÝ[
+[YØ]JØ[\HÊHÈ™]\›ˆË‘Ø]]Ø^S][˜ÞS\Ë’\Õ˜[YNÈJHÈÈ
+ÝX›OÊ[[ˆYYX[ŠXÝ]™K•Ú\™J[YØ]JØ[\HÊHÈ™]\›ˆË‘Ø]]Ø^S][˜ÞS\Ë’\Õ˜[YNÈJK”Ù[XÝ
+[YØ]JØ[\HÊHÈ™]\›ˆË‘Ø]]Ø^S][˜ÞS\Ë•˜[YNÈJJCBˆNÃBˆCBƒBˆš]˜]HÝ]XÈÝX›HYYX[ŠQ[[Y\˜X›OÝX›Oˆ˜[Y\ÊCBˆÃBˆ\ÝÝX›OˆÜ™\™YH˜[Y\Ë“Ü™\žJ[YØ]JÝX›H˜[YJHÈ™]\›ˆ˜[YNÈJK•Ó\Ý
+
+NÃBˆYˆ
+Ü™\™YÛÝ[OH
+H™]\›ˆÃBˆ™]\›ˆÜ™\™YÛÝ[	HˆOHÈ
+Ü™\™YÛÜ™\™YÛÝ[ÈˆHWH
+ÈÜ™\™YÛÜ™\™YÛÝ[È—JHÈ‹ŒˆÜ™\™YÛÜ™\™YÛÝ[È—NÃBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈ][˜ÞTÝ]\ÝXÜÃBˆÃBˆX›XÈ[ÛÝ[ÃBˆX›XÈÝX›OÈZ[š[][NÃBˆX›XÈÝX›OÈYYX[ŽÃBˆX›XÈÝX›OÈMNÃBˆX›XÈÝX›OÈX^[][NÃBˆX›XÈÝX›OÈš]\ŽÃBƒBˆX›XÈÝ]XÈ][˜ÞTÝ]\ÝXÜÈØ[Ý[]JQ[[Y\˜X›OÝX›OÏˆ˜[Y\ÊCBˆÃBˆ\ÝÝX›OÏˆÙ\]Y[˜ÙHH˜[Y\Ë•Ó\Ý
+
+NÃBˆ\ÝÝX›OˆØ[\\ÈHÙ\]Y[˜ÙK•Ú\™J[YØ]JÝX›OÈ˜[YJHÈ™]\›ˆ˜[YK’\Õ˜[YH	‰ˆQÝX›K’\Ó˜SŠ˜[YK•˜[YJH	‰ˆQÝX›K’\Ò[™š[š]J˜[YK•˜[YJH	‰ˆ˜[YK•˜[YHHÈJCBˆ”Ù[XÝ
+[YØ]JÝX›OÈ˜[YJHÈ™]\›ˆ˜[YK•˜[YNÈJK•Ó\Ý
+
+NÃBˆYˆ
+Ø[\\ËÛÝ[OH
+H™]\›ˆ™]È][˜ÞTÝ]\ÝXÜÊ
+NÃBˆ\ÝÝX›OˆÜ™\™YHØ[\\Ë“Ü™\žJ[YØ]JÝX›H˜[YJHÈ™]\›ˆ˜[YNÈJK•Ó\Ý
+
+NÃBˆÝX›Hš]\•Ý[HÃBˆ[š]\’[\˜[ÈHÃBˆÝX›OÈ™]š[Ý\ÈH[ÃBˆ›Ü™XXÚ
+ÝX›OÈ˜[YH[ˆÙ\]Y[˜ÙJCBˆÃBˆYˆ
+]˜[YK’\Õ˜[YHÝX›K’\Ó˜SŠ˜[YK•˜[YJHÝX›K’\Ò[™š[š]J˜[YK•˜[YJH˜[YK•˜[YH
+HÈ™]š[Ý\ÈH[ÈÛÛ[YNÈCBˆYˆ
+™]š[Ý\Ë’\Õ˜[YJHÈš]\•Ý[
+ÏHX]XœÊ˜[YK•˜[YHH™]š[Ý\Ë•˜[YJNÈš]\’[\˜[ÊÊÎÈCBˆ™]š[Ý\ÈH˜[YNÃBˆCBˆÝX›HYYX[ˆHÜ™\™YÛÝ[	HˆOHÈ
+Ü™\™YÛÜ™\™YÛÝ[ÈˆHWH
+ÈÜ™\™YÛÜ™\™YÛÝ[È—JHÈ‹ŒˆÜ™\™YÛÜ™\™YÛÝ[È—NÃBˆ[MR[™^HX]“X^
+
+[
+SX]ÙZ[[™ÊŽMH
+ˆÜ™\™YÛÝ[
+HHJNÃBˆ™]\›ˆ™]È][˜ÞTÝ]\ÝXÜÃBˆÃBˆÛÝ[HØ[\\ËÛÝ[BˆZ[š[][HHÜ™\™YÌKBˆYYX[ˆHYYX[‹BˆMHHÜ™\™YÜMR[™^KBˆX^[][HHÜ™\™YÛÜ™\™YÛÝ[HWKBˆš]\ˆHš]\’[\˜[ÈˆÈ
+ÝX›OÊJš]\•Ý[Èš]\’[\˜[ÊHˆ[BˆNÃBˆCBˆCBƒBˆ[\›˜[Ý]XÈÛ\ÜÈ\]ZYÛ\ÜÕ[YCBˆÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆÚ[™ÝÈHÛÛÜ‹‘œ›ÛP\™ØŠKL
+NÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆÚ[™ÝÔ˜Z\ÙYHÛÛÜ‹‘œ›ÛP\™ØŠM‹NŒ
+NÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆÛ\ÜÕÜHÛÛÜ‹‘œ›ÛP\™ØŠ‹ËËLJNÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆÛ\ÜÐ›ÝÛHHÛÛÜ‹‘œ›ÛP\™ØŠŒŒ‹
+NÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆÛ\ÜÒ[œÙ]HÛÛÜ‹‘œ›ÛP\™ØŠ‹ËÌÌÊNÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆÝ›ÚÙHHÛÛÜ‹‘œ›ÛP\™ØŠLNMLMNMŽ
+NÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆYÚYÚHÛÛÜ‹‘œ›ÛP\™ØŠÌ‹LLŠNÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆ^HÛÛÜ‹‘œ›ÛP\™ØŠKL
+NÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆÙXÛÛ™\žU^HÛÛÜ‹‘œ›ÛP\™ØŠŒËŒŒLÊNÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆ]]Y^HÛÛÜ‹‘œ›ÛP\™ØŠMLËMŒKMŽJNÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆØ\\™HHÛÛÜ‹‘œ›ÛP\™ØŠLÍËNMJNÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆØ\\™RÝ™\ˆHÛÛÜ‹‘œ›ÛP\™ØŠMÎŒËMJNÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆÛÛÙHÛÛÜ‹‘œ›ÛP\™ØŠLLËŒŒNL
+NÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆØ\›š[™ÈHÛÛÜ‹‘œ›ÛP\™ØŠMKNMKLLŠNÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆ[™Ù\ˆHÛÛÜ‹‘œ›ÛP\™ØŠMKLÎKMN
+NÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆ˜]šYØ][ÛXÝ]™HHÛÛÜ‹‘œ›ÛP\™ØŠMKËM
+NÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆ˜]šYØ][Û’[˜XÝ]™HHÛÛÜ‹‘œ›ÛP\™ØŠMKL‹MMŠNÃBˆ[\›˜[Ý]XÈ™XYÛ›HÛÛÜˆÚ\š[Û]HÛÛÜ‹‘œ›ÛP\™ØŠNMKMMJNÃBˆ[\›˜[Ý]XÈÛÛÜˆÜ\]YJÛÛÜˆÛÛÜŠHÈ™]\›ˆÛÛÜ‹‘œ›ÛP\™ØŠMKÛÛÜ‹”‹ÛÛÜ‹‘ËÛÛÜ‹ŠNÈCBƒBˆ[\›˜[Ý]XÈ›ÚY\U™YJÛÛ›Û›ÛÝÛ\ÜÐ]Ûˆš[X\žP]ÛŠCBˆÃBˆ›Ü™XXÚ
+ÛÛ›ÛÛÛ›Û[ˆ›ÛÝÛÛ›ÛÊCBˆÃBˆYˆ
+ÛÛ›Û\ÈX™[
+CBˆÃBˆÛÛ›Û‘›Ü™PÛÛÜˆHÛÛ›Û‘›Û”Ú^™HHKQˆÈ]]Y^ˆ^ÃBˆÛÛ›Û˜XÚÐÛÛÜˆHÛÛÜ‹•˜[œÜ\™[ÃBˆCBˆ[ÙHYˆ
+ÛÛ›Û\ÈÛ\ÜÐ]ÛŠCBˆÃBˆÛ\ÜÐ]Ûˆ]ÛˆH
+Û\ÜÐ]ÛŠXÛÛ›ÛÃBˆYˆ
+Øš™XÝ”™Y™\™[˜ÙQ\]X[Ê]Û‹š[X\žP]ÛŠJCBˆÃBˆ]Û‹˜XÚÐÛÛÜˆHØ\\™NÃBˆ]Û‹‘›Ü™PÛÛÜˆHÛÛÜ‹‘œ›ÛP\™ØŠKMK
+NÃBˆCBˆ[ÙCBˆÃBˆ]Û‹˜XÚÐÛÛÜˆHÛ\ÜÒ[œÙ]ÃBˆ]Û‹‘›Ü™PÛÛÜˆH^ÃBˆCBˆCBˆ[ÙHYˆ
+ÛÛ›Û\ÈÛÛX›Ð›ÞÛÛ›Û\È^›Þ
+CBˆÃBˆÛÛ›Û˜XÚÐÛÛÜˆHÛÛÜ‹‘œ›ÛP\™ØŠMKŒŒ‹
+NÃBˆÛÛ›Û‘›Ü™PÛÛÜˆH^ÃBˆCBˆ[ÙHYˆ
+ÛÛ›Û\È]QÜšYšY]ÊCBˆÃBˆ]QÜšYšY]È]HH
+]QÜšYšY]ÊXÛÛ›ÛÃBˆ]K˜XÚÙÜ›Ý[™ÛÛÜˆHÚ[™ÝÔ˜Z\ÙYÃBˆ]K‘ÜšYÛÛÜˆHÛÛÜ‹‘œ›ÛP\™ØŠMŒŠNÃBˆ]KÛÛ[[’XY\œÑY˜][Ù[Ý[K˜XÚÐÛÛÜˆHÛÛÜ‹‘œ›ÛP\™ØŠMKŽÌKÍ
+NÃBˆ]KÛÛ[[’XY\œÑY˜][Ù[Ý[K‘›Ü™PÛÛÜˆHÙXÛÛ™\žU^ÃBˆ]K‘Y˜][Ù[Ý[K˜XÚÐÛÛÜˆHÛÛÜ‹‘œ›ÛP\™ØŠMKNŒŒŠNÃBˆ]K‘Y˜][Ù[Ý[K‘›Ü™PÛÛÜˆH^ÃBˆ]K‘Y˜][Ù[Ý[K”Ù[XÝ[Û˜XÚÐÛÛÜˆHÛÛÜ‹‘œ›ÛP\™ØŠMKKM‹ŒÊNÃBˆ]K‘Y˜][Ù[Ý[K”Ù[XÝ[Û‘›Ü™PÛÛÜˆH^ÃBˆ]K[\›˜][™Ô›ÝÜÑY˜][Ù[Ý[K˜XÚÐÛÛÜˆHÛÛÜ‹‘œ›ÛP\™ØŠMKŒËKŽ
+NÃBˆ]K”›ÝÒXY\œÑY˜][Ù[Ý[K˜XÚÐÛÛÜˆHÚ[™ÝÔ˜Z\ÙYÃBˆ]K”›ÝÒXY\œÑY˜][Ù[Ý[K‘›Ü™PÛÛÜˆH]]Y^ÃBˆCBˆ[ÙHYˆ
+ÛÛ›Û\ÈX›S^[Ý][™[
+CBˆÃBˆÛÛ›Û˜XÚÐÛÛÜˆHÛÛÜ‹•˜[œÜ\™[ÃBˆCBˆ[ÙHYˆ
+Ýš[™Ë‘\]X[ÊÛÛ›Û“˜[YK\œ˜[™ÙÛÈ‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[
+JCBˆÛÛ›Û˜XÚÐÛÛÜˆHÚ[™ÝÔ˜Z\ÙYÃBˆ[ÙHYˆ
+Ýš[™Ë‘\]X[ÊÛÛ›Û“˜[YK\ÚYX˜\‘]šY\ˆ‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[
+JCBˆÛÛ›Û˜XÚÐÛÛÜˆHÝ›ÚÙNÃBˆ[ÙHYˆ
+Ýš[™Ë‘\]X[ÊÛÛ›Û“˜[YK\˜]šYØ][Û”ÚYX˜\ˆ‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[
+H
+ÛÛ›Û\È[™[	‰ˆÛÛ›Û‘ØÚÈOHØÚÔÝ[K•Ü
+HÛÛ›Û\È›ÝÓ^[Ý][™[
+CBˆÃBˆÛÛ›Û˜XÚÐÛÛÜˆHÚ[™ÝÔ˜Z\ÙYÃBˆCBˆ[ÙHYˆ
+JÛÛ›Û\ÈÛÙÝ\™˜XÙT[™[
+H	‰ˆJÛÛ›Û\È\]ZY˜XÚÙ›Ü[™[
+JCBˆÃBˆYˆ
+ÛÛ›Û˜XÚÐÛÛÜ‹HOH
+HÛÛ›Û˜XÚÐÛÛÜˆHÚ[™ÝÎÃBˆCBˆ\U™YJÛÛ›Ûš[X\žP]ÛŠNÃBˆCBˆCBˆCBƒBˆ[\›˜[Ý]XÈÛ\ÜÈÛ\ÜÕÚ[™ÝÑY™™XÝÃBˆÃBˆš]˜]HÛÛœÝ[Û]ØU\ÙR[[Y\œÚ]™Q\šÓ[ÙHHŒÃBˆš]˜]HÛÛœÝ[Û]ØUÚ[™ÝÐÛÜ›™\”™Y™\™[˜ÙHHÌÎÃBˆš]˜]HÛÛœÝ[Û]ØTÞ\Ý[P˜XÚÙ›Ü\HHÎÃBˆš]˜]HÛÛœÝ[Û]ØÜ›Ý[™HŽÃBˆš]˜]HÛÛœÝ[Û\ØXZ[•Ú[™ÝÈHŽÃBˆš]˜]HÛÛœÝ[Û\Ø˜[œÚY[Ú[™ÝÈHÎÃBƒBˆÔÝXÝ^[Ý]
+^[Ý]Ú[™”Ù\]Y[X[
+WCBˆš]˜]HÝXÝ˜]]™T™XÝÈX›XÈ[YÈX›XÈ[ÜÈX›XÈ[šYÚÈX›XÈ[›ÝÛNÈCBƒBˆÔÝXÝ^[Ý]
+^[Ý]Ú[™”Ù\]Y[X[
+WCBˆš]˜]HÝXÝÛÛX›Ð›Þ[™›ÃBˆÃBˆX›XÈ[Ú^™NÃBˆX›XÈ˜]]™T™XÝ][T™XÝÃBˆX›XÈ˜]]™T™XÝ]Û”™XÝÃBˆX›XÈZ[]Û”Ý]NÃBˆX›XÈ[ˆÛÛX›Ò[™NÃBˆX›XÈ[ˆ][R[™NÃBˆX›XÈ[ˆ\Ý[™NÃBˆCBƒBˆÑ[\Ü
+™ÛX\K™‹™\Ù\™TÚYÈHYJWCBˆš]˜]HÝ]XÈ^\›ˆ[ÛTÙ]Ú[™ÝÐ]šX]J[ˆÛ™[]šX]K™Yˆ[˜[YK[˜[YTÚ^™JNÃBƒBˆÑ[\Ü
+^[YK™‹Ú\”Ù]HÚ\”Ù]•[šXÛÙK™\Ù\™TÚYÈHYJWCBˆš]˜]HÝ]XÈ^\›ˆ[Ù]Ú[™ÝÕ[YJ[ˆÛ™Ýš[™È\˜[YKÝš[™ÈY\Ý
+NÃBƒBˆÑ[\Ü
+\Ù\ŒÌ‹™‹Ù]\Ý\œ›ÜˆHYJWCBˆš]˜]HÝ]XÈ^\›ˆ›ÛÛÙ]ÛÛX›Ð›Þ[™›Ê[ˆÛ™ÛÛX›Ë™YˆÛÛX›Ð›Þ[™›È[™›ÊNÃBƒBˆÑ[\Ü
+\Ù\ŒÌ‹™‹Ù]\Ý\œ›ÜˆHYJWCBˆš]˜]HÝ]XÈ^\›ˆ›ÛÛÙ]Ú[™ÝÔ™XÝ
+[ˆÛ™Ý]˜]]™T™XÝ™XÝ
+NÃBƒBˆÑ[\Ü
+™ÙLÌ‹™‹Ù]\Ý\œ›ÜˆHYJWCBˆš]˜]HÝ]XÈ^\›ˆ[ˆÜ™X]T›Ý[™™XÝ™ÛŠ[Y[Ü[šYÚ[›ÝÛK[ÚY[ZYÚ
+NÃBƒBˆÑ[\Ü
+\Ù\ŒÌ‹™‹Ù]\Ý\œ›ÜˆHYJWCBˆš]˜]HÝ]XÈ^\›ˆ[Ù]Ú[™ÝÔ™ÛŠ[ˆÛ™[ˆ™YÚ[Û‹›ÛÛ™Y˜]ÊNÃBƒBˆÑ[\Ü
+™ÙLÌ‹™‹Ù]\Ý\œ›ÜˆHYJWCBˆš]˜]HÝ]XÈ^\›ˆ›ÛÛ[]SØš™XÝ
+[ˆ[™JNÃBƒBˆÑ[\Ü
+\Ù\ŒÌ‹™‹Ù]\Ý\œ›ÜˆHYJWCBˆš]˜]HÝ]XÈ^\›ˆ›ÛÛ™[X\ÙPØ\\™J
+NÃBƒBˆÑ[\Ü
+\Ù\ŒÌ‹™‹Ú\”Ù]HÚ\”Ù]]]ËÙ]\Ý\œ›ÜˆHYJWCBˆš]˜]HÝ]XÈ^\›ˆ[ˆÙ[™Y\ÜØYÙJ[ˆÛ™[Y\ÜØYÙK[ˆÔ\˜[K[ˆ\˜[JNÃBƒBˆš]˜]HÛÛœÝ[ÛS˜Ó]Û‘ÝÛˆHLNÃBˆš]˜]HÝ]XÈ™XYÛ›H[ˆØ\[ÛˆH™]È[ŠŠNÃBƒBˆ[\›˜[Ý]XÈ›ÚY]XÚ
+›Ü›H›Ü›K›ÛÛ˜[œÚY[
+CBˆÃBˆYˆ
+˜[œÚY[
+CBˆÃBˆ›Ü›K”Ú^™PÚ[™ÙY
+ÏH[YØ]HÈ\T›Ý[™Y›Ü›T™YÚ[ÛŠ›Ü›KN
+NÈNÃBˆ›Ü›K”ÚÝÛˆ
+ÏH[YØ]HÈ\T›Ý[™Y›Ü›T™YÚ[ÛŠ›Ü›KN
+NÈNÃBˆCBˆ›Ü›K”ÚÝÛˆ
+ÏH[YØ]HÈ\J›Ü›K’[™K˜[œÚY[
+NÈNÃBˆCBƒBˆ[\›˜[Ý]XÈ›ÚY™YÚ[•Ú[™ÝÑ˜YÊ›Ü›H›Ü›JCBˆÃBˆYˆ
+›Ü›HOH[Y›Ü›K’\Ò[™PÜ™X]Y
+H™]\›ŽÃBˆ™[X\ÙPØ\\™J
+NÃBˆÙ[™Y\ÜØYÙJ›Ü›K’[™KÛS˜Ó]Û‘ÝÛ‹Ø\[Û‹[‹–™\›ÊNÃBˆCBƒBˆš]˜]HÝ]XÈ›ÚY\T›Ý[™Y›Ü›T™YÚ[ÛŠ›Ü›H›Ü›K[˜Y]\ÊCBˆÃBˆYˆ
+›Ü›HOH[›Ü›KÛY[Ú^™K•ÚYˆ›Ü›KÛY[Ú^™K’ZYÚŠH™]\›ŽÃBˆžCBˆÃBˆ™XÝ[™ÛH›Ý[™ÈH™]È™XÝ[™ÛJ›Ü›KÛY[Ú^™K•ÚY›Ü›KÛY[Ú^™K’ZYÚ
+NÃBˆ\Ú[™È
+Ü˜\XÜÔ]]H›Ý[™Y]
+›Ý[™Ë˜Y]\ÊJCBˆÃBˆ™YÚ[ÛˆÛH›Ü›K”™YÚ[ÛŽÃBˆ›Ü›K”™YÚ[ÛˆH™]È™YÚ[ÛŠ]
+NÃBˆYˆ
+ÛOH[
+HÛ‘\ÜÜÙJ
+NÃBˆCBˆCBˆØ]ÚÈÊˆ˜]]™HÚ[™ÝÈÛÜ›™\œÈ™[XZ[ˆH˜[˜XÚÈÛˆÚ[™ÝÜÈ™\œÚ[ÛœÈ]™Z™XÝHÝ\ÝÛH™YÚ[Û‹ˆ
+‹ÈCBˆCBƒBˆš]˜]HÝ]XÈÜ˜\XÜÔ]›Ý[™Y]
+™XÝ[™ÛH™XÝ[˜Y]\ÊCBˆÃBˆÜ˜\XÜÔ]]H™]ÈÜ˜\XÜÔ]
+
+NÃBˆ[HX]“X^
+‹X]“Z[Š˜Y]\È
+ˆ‹X]“Z[Š™XÝ•ÚY™XÝ’ZYÚ
+JJNÃBˆ]Y\˜Ê™XÝ“Y™XÝ•ÜNL
+NÃBˆ]Y\˜Ê™XÝ”šYÚH™XÝ•ÜÌL
+NÃBˆ]Y\˜Ê™XÝ”šYÚH™XÝ›ÝÛHHL
+NÃBˆ]Y\˜Ê™XÝ“Y™XÝ›ÝÛHHLL
+NÃBˆ]ÛÜÙQšYÝ\™J
+NÃBˆ™]\›ˆ]ÃBˆCBƒBˆš]˜]HÝ]XÈ›ÚY\J[ˆ[™K›ÛÛ˜[œÚY[
+CBˆÃBˆžCBˆÃBˆ[\šÈHNÃBˆ[ÛÜ›™\œÈHÛ]ØÜ›Ý[™ÃBˆ[˜XÚÙ›ÜH˜[œÚY[ÈÛ\Ø˜[œÚY[Ú[™ÝÈˆÛ\ØXZ[•Ú[™ÝÎÃBˆÛTÙ]Ú[™ÝÐ]šX]J[™KÛ]ØU\ÙR[[Y\œÚ]™Q\šÓ[ÙK™Yˆ\šËÚ^™[ÙŠ[
+JNÃBˆÛTÙ]Ú[™ÝÐ]šX]J[™KÛ]ØUÚ[™ÝÐÛÜ›™\”™Y™\™[˜ÙK™YˆÛÜ›™\œËÚ^™[ÙŠ[
+JNÃBˆÛTÙ]Ú[™ÝÐ]šX]J[™KÛ]ØTÞ\Ý[P˜XÚÙ›Ü\K™Yˆ˜XÚÙ›ÜÚ^™[ÙŠ[
+JNÃBˆCBˆØ]ÚÈÊˆÓHX]\šX[È\™HÜ[Û˜[ÈHZ[YÛ\ÜÈ[YH™[XZ[œÈ]˜Z[X›Kˆ
+‹ÈCBˆCBƒBˆ[\›˜[Ý]XÈ›ÚY\T›Ý[™YÛÛX›ÔÜ\
+[ˆÛÛX›Ò[™JCBˆÃBˆžCBˆÃBˆÛÛX›Ð›Þ[™›È[™›ÈH™]ÈÛÛX›Ð›Þ[™›Ê
+NÃBˆ[™›Ë”Ú^™HHX\œÚ[”Ú^™SÙŠ\[ÙŠÛÛX›Ð›Þ[™›ÊJNÃBˆYˆ
+QÙ]ÛÛX›Ð›Þ[™›ÊÛÛX›Ò[™K™Yˆ[™›ÊH[™›Ë“\Ý[™HOH[‹–™\›ÊH™]\›ŽÃBˆ[ÛÜ›™\œÈHÛ]ØÜ›Ý[™ÃBˆÛTÙ]Ú[™ÝÐ]šX]J[™›Ë“\Ý[™KÛ]ØUÚ[™ÝÐÛÜ›™\”™Y™\™[˜ÙK™YˆÛÜ›™\œËÚ^™[ÙŠ[
+JNÃBˆ˜]]™T™XÝ™XÝÃBˆYˆ
+QÙ]Ú[™ÝÔ™XÝ
+[™›Ë“\Ý[™KÝ]™XÝ
+JH™]\›ŽÃBˆ[ÚYHX]“X^
+K™XÝ”šYÚH™XÝ“Y
+NÃBˆ[ZYÚHX]“X^
+K™XÝ›ÝÛHH™XÝ•Ü
+NÃBˆ[ˆ™YÚ[ÛˆHÜ™X]T›Ý[™™XÝ™ÛŠÚY
+ÈKZYÚ
+ÈKŒŒ
+NÃBˆYˆ
+™YÚ[ÛˆOH[‹–™\›ÊH™]\›ŽÃBˆYˆ
+Ù]Ú[™ÝÔ™ÛŠ[™›Ë“\Ý[™K™YÚ[Û‹YJHOH
+H[]SØš™XÝ
+™YÚ[ÛŠNÃBˆCBˆØ]ÚÈÊˆ›Ý[™YÜ\ÛÜ›™\œÈ\™HÛÜÛY]XÎÈÙY\H˜]]™H\Ý\ØX›HÛˆÛ\ˆÚ[™ÝÜËˆ
+‹ÈCBˆCBƒBˆ[\›˜[Ý]XÈ›ÚY\Q\šÔØÜ›Û˜\œÊÛÛ›Û›ÛÝ
+CBˆÃBˆYˆ
+›ÛÝOH[
+H™]\›ŽÃBˆØÜ›ÛX›PÛÛ›ÛØÜ›ÛX›HH›ÛÝ\ÈØÜ›ÛX›PÛÛ›ÛÃBˆYˆ
+ØÜ›ÛX›HOH[	‰ˆØÜ›ÛX›K]]ÔØÜ›Û
+CBˆÃBˆžHÈÙ]Ú[™ÝÕ[YJØÜ›ÛX›K’[™K‘\šÓ[ÙWÑ^Ü™\ˆ‹[
+NÈCBˆØ]ÚÈÊˆHZ[Y[\™˜XÙH™[XZ[œÈ\ØX›HYˆÚ[™ÝÜÈYÛ›Ü™\È\šÈØÜ›Û˜\ˆ[Y\Ëˆ
+‹ÈCBˆCBˆ^›Þ^›ÞH›ÛÝ\È^›ÞÃBˆYˆ
+^›ÞOH[	‰ˆ^›Þ“][[[™H	‰ˆ^›Þ”ØÜ›Û˜\œÈOHØÜ›Û˜\œË“›Û™JCBˆÃBˆžHÈÙ]Ú[™ÝÕ[YJ^›Þ’[™K‘\šÓ[ÙWÑ^Ü™\ˆ‹[
+NÈCBˆØ]ÚÈÊˆÛ\ˆÚ[™ÝÜÈ™\œÚ[ÛœÈÙY\H˜]]™HØÜ›Û˜\ˆYˆH[YH\È[˜]˜Z[X›Kˆ
+‹ÈCBˆCBˆ]QÜšYšY]ÈÜšYH›ÛÝ\È]QÜšYšY]ÎÃBˆYˆ
+ÜšYOH[	‰ˆÜšY”ØÜ›Û˜\œÈOHØÜ›Û˜\œË“›Û™JCBˆÃBˆžHÈÙ]Ú[™ÝÕ[YJÜšY’[™K‘\šÓ[ÙWÑ^Ü™\ˆ‹[
+NÈCBˆØ]ÚÈÊˆÙY\H˜]]™HÜšYØÜ›Û˜\ˆYˆ\ÈÚ[™ÝÜÈ™\œÚ[ÛˆYÛ›Ü™\È\šÈ[Z[™Ëˆ
+‹ÈCBˆCBˆ›Ü™XXÚ
+ÛÛ›ÛÚ[[ˆ›ÛÝÛÛ›ÛÊH\Q\šÔØÜ›Û˜\œÊÚ[
+NÃBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈÛ\ÜÐ]ÛˆˆÛÛ›ÛP]ÛÛÛ›ÛBˆÃBˆš]˜]H›ÛÛÝ™\š[™ÎÃBˆš]˜]H›ÛÛ™\ÜÙYÃBˆš]˜]H›ÛÛ\ÑY˜][ÃBˆš]˜]HX[ÙÔ™\Ý[X[ÙÔ™\Ý[ÃBˆš]˜]H[ÛÜ›™\”˜Y]\ÎÃBˆ[\›˜[›ÛÛ^Y[YÛ™YÃBƒBˆ[\›˜[[ÛÜ›™\”˜Y]\ÃBˆÃBˆÙ]È™]\›ˆÛÜ›™\”˜Y]\ÎÈCBˆÙ]ÈÛÜ›™\”˜Y]\ÈHX]“X^
+˜[YJNÈ\]T›Ý[™Y™YÚ[ÛŠ
+NÈ[˜[Y]J
+NÈCBˆCBƒBˆX›XÈX[ÙÔ™\Ý[X[ÙÔ™\Ý[ÈÙ]È™]\›ˆX[ÙÔ™\Ý[ÈHÙ]ÈX[ÙÔ™\Ý[H˜[YNÈHCBƒBˆX›XÈÛ\ÜÐ]ÛŠ
+CBˆÃBˆÙ]Ý[JÛÛ›ÛÝ[\Ë•\Ù\”Z[ÛÛ›ÛÝ[\Ë[Z[[™Ò[•ÛTZ[ÛÛ›ÛÝ[\Ë“Ü[Z^™YÝX›PY™™\ˆÛÛ›ÛÝ[\Ë”™\Ú^™T™Y˜]ÈÛÛ›ÛÝ[\Ë”Ù[XÝX›HÛÛ›ÛÝ[\Ë•\Ù\“[Ý\ÙHÛÛ›ÛÝ[\Ë”Ý\ÜÕ˜[œÜ\™[˜XÚÐÛÛÜ‹YJNÃBˆX”ÝÜHYNÃBˆXØÙ\ÜÚX›T›ÛHHXØÙ\ÜÚX›T›ÛK”\Ú]ÛŽÃBˆ›ÛH™]È›Û
+”ÙYÛÙHRH‹QŠNÃBˆÝ\œÛÜˆHÝ\œÛÜœË’[™ÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ“[Ý\ÙQ[\Š]™[\™ÜÈJHÈÝ™\š[™ÈHYNÈ[˜[Y]J
+NÈ˜\ÙK“Û“[Ý\ÙQ[\ŠJNÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ“[Ý\ÙSX]™J]™[\™ÜÈJHÈÝ™\š[™ÈH˜[ÙNÈ™\ÜÙYH˜[ÙNÈ[˜[Y]J
+NÈ˜\ÙK“Û“[Ý\ÙSX]™JJNÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ“[Ý\ÙQÝÛŠ[Ý\ÙQ]™[\™ÜÈJHÈYˆ
+K]ÛˆOH[Ý\ÙP]ÛœË“Y	‰ˆ[˜X›Y
+HÈ™\ÜÙYHYNÈ›ØÝ\Ê
+NÈ[˜[Y]J
+NÈH˜\ÙK“Û“[Ý\ÙQÝÛŠJNÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ“[Ý\ÙU\
+[Ý\ÙQ]™[\™ÜÈJHÈ›ÛÛÛXÚÈH™\ÜÙY	‰ˆK]ÛˆOH[Ý\ÙP]ÛœË“Y	‰ˆÛY[™XÝ[™ÛKÛÛZ[œÊK“ØØ][ÛŠNÈ™\ÜÙYH˜[ÙNÈ[˜[Y]J
+NÈ˜\ÙK“Û“[Ý\ÙU\
+JNÈYˆ
+ÛXÚÊH\™›Ü›PÛXÚÊ
+NÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ•^Ú[™ÙY
+]™[\™ÜÈJHÈ˜\ÙK“Û•^Ú[™ÙY
+JNÈ[˜[Y]J
+NÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ‘[˜X›YÚ[™ÙY
+]™[\™ÜÈJHÈ[˜[Y]J
+NÈ˜\ÙK“Û‘[˜X›YÚ[™ÙY
+JNÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ˜XÚÐÛÛÜÚ[™ÙY
+]™[\™ÜÈJHÈ[˜[Y]J
+NÈ˜\ÙK“Û˜XÚÐÛÛÜÚ[™ÙY
+JNÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Ú^™PÚ[™ÙY
+]™[\™ÜÈJHÈ˜\ÙK“Û”Ú^™PÚ[™ÙY
+JNÈ\]T›Ý[™Y™YÚ[ÛŠ
+NÈCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ’Ù^QÝÛŠÙ^Q]™[\™ÜÈJCBˆÃBˆYˆ
+[˜X›Y	‰ˆ
+K’Ù^PÛÙHOHÙ^\Ë”ÜXÙHK’Ù^PÛÙHOHÙ^\Ë‘[\ŠJHÈ™\ÜÙYHYNÈ[˜[Y]J
+NÈK’[™YHYNÈK”Ý\™\ÜÒÙ^T™\ÜÈHYNÈCBˆ˜\ÙK“Û’Ù^QÝÛŠJNÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ’Ù^U\
+Ù^Q]™[\™ÜÈJCBˆÃBˆ›ÛÛÛXÚÈH™\ÜÙY	‰ˆ[˜X›Y	‰ˆ
+K’Ù^PÛÙHOHÙ^\Ë”ÜXÙHK’Ù^PÛÙHOHÙ^\Ë‘[\ŠNÃBˆ™\ÜÙYH˜[ÙNÃBˆ[˜[Y]J
+NÃBˆ˜\ÙK“Û’Ù^U\
+JNÃBˆYˆ
+ÛXÚÊH\™›Ü›PÛXÚÊ
+NÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛÛXÚÊ]™[\™ÜÈJCBˆÃBˆ˜\ÙK“ÛÛXÚÊJNÃBˆ›Ü›H›Ü›HHš[™›Ü›J
+NÃBˆYˆ
+›Ü›HOH[	‰ˆX[ÙÔ™\Ý[OHX[ÙÔ™\Ý[“›Û™JH›Ü›K‘X[ÙÔ™\Ý[HX[ÙÔ™\Ý[ÃBˆCBƒBˆX›XÈ›ÚY›ÝYžQY˜][
+›ÛÛ˜[YJHÈ\ÑY˜][H˜[YNÈ[˜[Y]J
+NÈCBˆX›XÈ›ÚY\™›Ü›PÛXÚÊ
+HÈYˆ
+[˜X›Y	‰ˆØ[”Ù[XÝ
+HÈ›ØÝ\Ê
+NÈÛÛXÚÊ]™[\™ÜË‘[\JNÈHCBƒBˆš]˜]H›ÚY\]T›Ý[™Y™YÚ[ÛŠ
+CBˆÃBˆYˆ
+ÛY[Ú^™K•ÚYˆÛY[Ú^™K’ZYÚŠH™]\›ŽÃBˆ[˜Y]\ÈHÛÜ›™\”˜Y]\ÈˆÈÛÜ›™\”˜Y]\ÈˆX]“X^
+ÛY[Ú^™K’ZYÚÈŠNÃBˆ\Ú[™È
+Ü˜\XÜÔ]]H›Ý[™Y]
+™]È™XÝ[™ÛJÛY[Ú^™K•ÚYÛY[Ú^™K’ZYÚ
+K˜Y]\ÊJCBˆÃBˆ™YÚ[ÛˆÛH™YÚ[ÛŽÃBˆ™YÚ[ÛˆH™]È™YÚ[ÛŠ]
+NÃBˆYˆ
+ÛOH[
+HÛ‘\ÜÜÙJ
+NÃBˆCBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[˜XÚÙÜ›Ý[™
+Z[]™[\™ÜÈJCBˆÃBˆÛÙÝ\™˜XÙT[™[Û\ÜÔ\™[H\™[\ÈÛÙÝ\™˜XÙT[™[ÃBˆYˆ
+Û\ÜÔ\™[OH[
+CBˆÃBˆÛ\ÜÔ\™[”Z[˜XÚÙÜ›Ý[™›ÜÚ[
+K‘Ü˜\XÜË\ÊNÃBˆ™]\›ŽÃBˆCBƒBˆÛÛ›Û[˜Ù\ÝÜˆH\™[ÃBˆÚ[H
+[˜Ù\ÝÜˆOH[	‰ˆ[˜Ù\ÝÜ‹˜XÚÐÛÛÜ‹HOH
+H[˜Ù\ÝÜˆH[˜Ù\ÝÜ‹”\™[ÃBˆÛÛÜˆÝ\™˜XÙHH[˜Ù\ÝÜˆOH[È\]ZYÛ\ÜÕ[YK•Ú[™ÝÈˆ[˜Ù\ÝÜ‹˜XÚÐÛÛÜŽÃBˆ\Ú[™È
+ÛÛYœ\Úœ\ÚH™]ÈÛÛYœ\Ú
+Ý\™˜XÙJJHK‘Ü˜\XÜË‘š[™XÝ[™ÛJœ\ÚÛY[™XÝ[™ÛJNÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[
+Z[]™[\™ÜÈJCBˆÃBˆYˆ
+ÛY[Ú^™K•ÚYˆÛY[Ú^™K’ZYÚŠH™]\›ŽÃBˆK‘Ü˜\XÜË”Û[ÛÝ[™Ó[ÙHHÛ[ÛÝ[™Ó[ÙK[P[X\ÎÃBˆ™XÝ[™ÛH›Ý[™ÈH™]È™XÝ[™ÛJKKÛY[Ú^™K•ÚYHËÛY[Ú^™K’ZYÚHÊNÃBˆ[˜Y]\ÈHÛÜ›™\”˜Y]\ÈˆÈX]“Z[ŠÛÜ›™\”˜Y]\Ë›Ý[™Ë’ZYÚÈŠHˆX]“Z[ŠMKX]“X^
+›Ý[™Ë’ZYÚÈŠJNÃBˆ\Ú[™È
+Ü˜\XÜÔ]]H›Ý[™Y]
+›Ý[™Ë˜Y]\ÊJCBˆ\Ú[™È
+[™X\‘Ü˜YY[œ\Úš[H™]È[™X\‘Ü˜YY[œ\Ú
+›Ý[™ËBˆ[˜X›YÈ
+™\ÜÙYÈ\šÙ[Š˜XÚÐÛÛÜ‹LŠHˆ
+Ý™\š[™ÈÈYÚ[Š˜XÚÐÛÛÜ‹LŠHˆ˜XÚÐÛÛÜŠJHˆÛÛÜ‹‘œ›ÛP\™ØŠMKÌËÍËJKBˆ[˜X›YÈ
+Ý™\š[™È	‰ˆ\™\ÜÙYÈ˜XÚÐÛÛÜˆˆ\šÙ[Š˜XÚÐÛÛÜ‹
+JHˆÛÛÜ‹‘œ›ÛP\™ØŠMKKŽKÍŠKLŠJCBˆ\Ú[™È
+[ˆÛÝÈH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠÌ\]ZYÛ\ÜÕ[YK”Ø\\™K”‹\]ZYÛ\ÜÕ[YK”Ø\\™K‘Ë\]ZYÛ\ÜÕ[YK”Ø\\™KŠKŠJCBˆ\Ú[™È
+[ˆYÙHH™]È[Š[˜X›YÈ
+˜XÚÐÛÛÜˆOH\]ZYÛ\ÜÕ[YK”Ø\\™H˜XÚÐÛÛÜˆOH\]ZYÛ\ÜÕ[YK”Ø\\™RÝ™\ˆÈÛÛÜ‹‘œ›ÛP\™ØŠNLNNŒM‹MJHˆ
+˜XÚÐÛÛÜˆOH\]ZYÛ\ÜÕ[YK“˜]šYØ][ÛXÝ]™HÈÛÛÜ‹‘œ›ÛP\™ØŠMÍK\]ZYÛ\ÜÕ[YK”Ø\\™K”‹\]ZYÛ\ÜÕ[YK”Ø\\™K‘Ë\]ZYÛ\ÜÕ[YK”Ø\\™KŠHˆ\]ZYÛ\ÜÕ[YK”Ý›ÚÙJJHˆÛÛÜ‹‘œ›ÛP\™ØŠLMŒMÌNJK\ÑY˜][ÈKQˆˆQŠJCBˆ\Ú[™È
+[ˆÚY[ˆH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠÍMKMKMJJJCBˆÃBˆK‘Ü˜\XÜË‘š[]
+š[]
+NÃBˆYˆ
+[˜X›Y	‰ˆ
+˜XÚÐÛÛÜˆOH\]ZYÛ\ÜÕ[YK”Ø\\™H˜XÚÐÛÛÜˆOH\]ZYÛ\ÜÕ[YK“˜]šYØ][ÛXÝ]™JJHK‘Ü˜\XÜË‘˜]Ô]
+ÛÝË]
+NÃBˆK‘Ü˜\XÜË‘˜]Ô]
+YÙK]
+NÃBˆK‘Ü˜\XÜË‘˜]Ó[™JÚY[‹›Ý[™Ë“Y
+È˜Y]\Ë›Ý[™Ë•Ü
+ÈK›Ý[™Ë”šYÚH˜Y]\Ë›Ý[™Ë•Ü
+ÈJNÃBˆCBˆÛÛÜˆ^ÛÛÜˆH[˜X›YÈ›Ü™PÛÛÜˆˆ\]ZYÛ\ÜÕ[YK“]]Y^ÃBˆ^›Ü›X]›YÜÈ[YÛ›Y[H^Y[YÛ™YÈ^›Ü›X]›YÜË“Yˆ^›Ü›X]›YÜË’Üš^›Û[Ù[\ŽÃBˆ™XÝ[™ÛH^›Ý[™ÈH^Y[YÛ™YÈ™]È™XÝ[™ÛJ›Ý[™Ë“Y
+ÈŒ›Ý[™Ë•ÜX]“X^
+›Ý[™Ë•ÚYHŽ
+K›Ý[™Ë’ZYÚ
+Hˆ›Ý[™ÎÃBˆ^™[™\™\‹‘˜]Õ^
+K‘Ü˜\XÜË^›Û^›Ý[™Ë^ÛÛÜ‹Bˆ[YÛ›Y[^›Ü›X]›YÜË•™\XØ[Ù[\ˆ^›Ü›X]›YÜË”Ú[™ÛS[™H^›Ü›X]›YÜË‘[™[\Ú\È^›Ü›X]›YÜË“›Ô™Yš^^›Ü›X]›YÜË“›ÔY[™ÊNÃBˆYˆ
+›ØÝ\ÙY\ÑY˜][
+CBˆÃBˆ™XÝ[™ÛH›ØÝ\Ð›Ý[™ÈH™XÝ[™ÛK’[™›]J›Ý[™ËL‹LŠNÃBˆ\Ú[™È
+Ü˜\XÜÔ]›ØÝ\Ô]H›Ý[™Y]
+›ØÝ\Ð›Ý[™ËX]“X^
+Ë›ØÝ\Ð›Ý[™Ë’ZYÚÈŠJJCBˆ\Ú[™È
+[ˆ›ØÝ\Ôš[™ÈH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠŒL\]ZYÛ\ÜÕ[YK”Ø\\™K”‹\]ZYÛ\ÜÕ[YK”Ø\\™K‘Ë\]ZYÛ\ÜÕ[YK”Ø\\™KŠKKŠJCBˆK‘Ü˜\XÜË‘˜]Ô]
+›ØÝ\Ôš[™Ë›ØÝ\Ô]
+NÃBˆCBˆCBƒBˆš]˜]HÝ]XÈÛÛÜˆYÚ[ŠÛÛÜˆÛÛÜ‹[[[Ý[
+CBˆÃBˆ™]\›ˆÛÛÜ‹‘œ›ÛP\™ØŠÛÛÜ‹KX]“Z[ŠMKÛÛÜ‹”ˆ
+È[[Ý[
+KX]“Z[ŠMKÛÛÜ‹‘È
+È[[Ý[
+KX]“Z[ŠMKÛÛÜ‹ˆ
+È[[Ý[
+JNÃBˆCBƒBˆš]˜]HÝ]XÈÛÛÜˆ\šÙ[ŠÛÛÜˆÛÛÜ‹[[[Ý[
+CBˆÃBˆ™]\›ˆÛÛÜ‹‘œ›ÛP\™ØŠÛÛÜ‹KX]“X^
+ÛÛÜ‹”ˆH[[Ý[
+KX]“X^
+ÛÛÜ‹‘ÈH[[Ý[
+KX]“X^
+ÛÛÜ‹ˆH[[Ý[
+JNÃBˆCBƒBˆš]˜]HÝ]XÈÜ˜\XÜÔ]›Ý[™Y]
+™XÝ[™ÛH™XÝ[˜Y]\ÊCBˆÃBˆÜ˜\XÜÔ]]H™]ÈÜ˜\XÜÔ]
+
+NÃBˆ[HX]“X^
+‹X]“Z[Š˜Y]\È
+ˆ‹X]“Z[Š™XÝ•ÚY™XÝ’ZYÚ
+JJNÃBˆ]Y\˜Ê™XÝ“Y™XÝ•ÜNL
+NÃBˆ]Y\˜Ê™XÝ”šYÚH™XÝ•ÜÌL
+NÃBˆ]Y\˜Ê™XÝ”šYÚH™XÝ›ÝÛHHL
+NÃBˆ]Y\˜Ê™XÝ“Y™XÝ›ÝÛHHLL
+NÃBˆ]ÛÜÙQšYÝ\™J
+NÃBˆ™]\›ˆ]ÃBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈ][˜ÞPÚ\[™[ˆ[™[BˆÃBˆš]˜]H\ÝØ[\OˆØ[\\ÈH™]È\ÝØ[\OŠ
+NÃBˆš]˜]H\[™ÝXYÙH[™ÝXYÙHH\[™ÝXYÙK‘[™Û\ÚÃBˆX›XÈ\[™ÝXYÙH[™ÝXYÙCBˆÃBˆÙ]È™]\›ˆ[™ÝXYÙNÈCBˆÙ]ÈYˆ
+[™ÝXYÙHOH˜[YJHÈ[™ÝXYÙHH˜[YNÈ[˜[Y]J
+NÈHCBˆCBƒBˆX›XÈ][˜ÞPÚ\[™[
+
+CBˆÃBˆÝX›PY™™\™YHYNÃBˆ˜XÚÐÛÛÜˆHÛÛÜ‹‘œ›ÛP\™ØŠMKL‹MMŠNÃBˆ›Ü™\”Ý[HH›Ü™\”Ý[K“›Û™NÃBˆCBƒBˆX›XÈ›ÚYÙ]Ø[\\ÊS\ÝØ[\Oˆ˜[Y\ÊCBˆÃBˆØ[\\ÈH˜[Y\ÈOH[È™]È\ÝØ[\OŠ
+Hˆ˜[Y\Ë”ÚÚ\
+X]“X^
+˜[Y\ËÛÝ[HŒ
+JK•Ó\Ý
+
+NÃBˆ[˜[Y]J
+NÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[
+Z[]™[\™ÜÈJCBˆÃBˆ˜\ÙK“Û”Z[
+JNÃBˆK‘Ü˜\XÜË”Û[ÛÝ[™Ó[ÙHHÞ\Ý[K‘˜]Ú[™Ë‘˜]Ú[™Ì‘”Û[ÛÝ[™Ó[ÙK[P[X\ÎÃBˆ™XÝ[™ÛHÝH™]È™XÝ[™ÛJŒËX]“X^
+KÛY[Ú^™K•ÚYHŒŠKX]“X^
+KÛY[Ú^™K’ZYÚHJJNÃBˆ^™[™\™\‹‘˜]Õ^
+K‘Ü˜\XÜËØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK“][˜ÞPÚ\]HŠK›Û™]ÈÚ[
+
+K\]ZYÛ\ÜÕ[YK”ÙXÛÛ™\žU^
+NÃBˆÝX›HX^[][HHØ[\\Ë”Ù[XÝX[žJ[YØ]JØ[\HÊHÈ™]\›ˆ™]ÈÝX›OÖ×HÈË‘Ø]]Ø^S][˜ÞS\ËË’[\›™]][˜ÞS\ËË’\“][˜ÞS\ÈNÈJCBˆ•Ú\™J[YØ]JÝX›OÈŠHÈ™]\›ˆ‹’\Õ˜[YNÈJK”Ù[XÝ
+[YØ]JÝX›OÈŠHÈ™]\›ˆ‹•˜[YNÈJK‘Y˜][Y‘[\JL
+K“X^
+
+NÃBˆX^[][HHX]“X^
+KX]ÙZ[[™ÊX^[][HÈKŒ
+H
+ˆKŒ
+NÃBˆ\Ú[™È
+[ˆÜšY[ˆH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠ‹MËÌÊJJCBˆ\Ú[™È
+[ˆØ]]Ø^T[ˆH™]È[Š\]ZYÛ\ÜÕ[YK”Ø\\™K‘ŠJCBˆ\Ú[™È
+[ˆ[\›™][ˆH™]È[Š\]ZYÛ\ÜÕ[YKÚ\š[Û]‘ŠJCBˆ\Ú[™È
+[ˆ\”[ˆH™]È[Š\]ZYÛ\ÜÕ[YK‘ÛÛÙ‘ŠJCBˆ\Ú[™È
+œ\ÚÚ[Ø]]Ø^HH™]ÈÛÛYœ\Ú
+Ø]]Ø^T[‹ÛÛÜŠJCBˆ\Ú[™È
+œ\ÚÚ[[\›™]H™]ÈÛÛYœ\Ú
+[\›™][‹ÛÛÜŠJCBˆ\Ú[™È
+œ\ÚÚ[\ˆH™]ÈÛÛYœ\Ú
+\”[‹ÛÛÜŠJCBˆÃBˆ›Üˆ
+[HHÈHHÈJÊÊCBˆÃBˆ›Ø]HHÝ›ÝÛHHÝ’ZYÚ
+ˆHÈŽÃBˆK‘Ü˜\XÜË‘˜]Ó[™JÜšY[‹Ý“YKÝ”šYÚJNÃBˆ^™[™\™\‹‘˜]Õ^
+K‘Ü˜\XÜË
+X^[][H
+ˆHÈŒ
+K•ÔÝš[™ÊŒ‹Ý[\™R[™›Ë’[˜\šX[Ý[\™JK›Û™]ÈÚ[
+K
+[
+^HHÊK\]ZYÛ\ÜÕ[YK“]]Y^
+NÃBˆCBˆ˜]ÔÙ\šY\ÊK‘Ü˜\XÜËÝX^[][KØ]]Ø^T[‹Ú[Ø]]Ø^K[YØ]JØ[\HÊHÈ™]\›ˆË‘Ø]]Ø^S][˜ÞS\ÎÈJNÃBˆ˜]ÔÙ\šY\ÊK‘Ü˜\XÜËÝX^[][K[\›™][‹Ú[[\›™][YØ]JØ[\HÊHÈ™]\›ˆË’[\›™]][˜ÞS\ÎÈJNÃBˆ˜]ÔÙ\šY\ÊK‘Ü˜\XÜËÝX^[][K\”[‹Ú[\‹[YØ]JØ[\HÊHÈ™]\›ˆË’\“][˜ÞS\ÎÈJNÃBˆ[YÙ[™HX]“X^
+MKÛY[Ú^™K•ÚYHŒÌ
+NÃBˆ^™[™\™\‹‘˜]Õ^
+K‘Ü˜\XÜËØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK“][˜ÞPÚ\Ø]]Ø^HŠK›Û™]ÈÚ[
+YÙ[™
+KØ]]Ø^T[‹ÛÛÜŠNÃBˆ^™[™\™\‹‘˜]Õ^
+K‘Ü˜\XÜË’T‹›Û™]ÈÚ[
+YÙ[™
+È
+K[\›™][‹ÛÛÜŠNÃBˆ^™[™\™\‹‘˜]Õ^
+K‘Ü˜\XÜË’Tˆ‹›Û™]ÈÚ[
+YÙ[™
+ÈLÍK
+K\”[‹ÛÛÜŠNÃBˆCBˆYˆ
+Ø[\\ËÛÝ[OH
+H^™[™\™\‹‘˜]Õ^
+K‘Ü˜\XÜËØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK“][˜ÞPÚ\[\HŠK›ÛÝ\]ZYÛ\ÜÕ[YK“]]Y^^›Ü›X]›YÜË’Üš^›Û[Ù[\ˆ^›Ü›X]›YÜË•™\XØ[Ù[\ŠNÃBˆCBƒBˆš]˜]H›ÚY˜]ÔÙ\šY\ÊÜ˜\XÜÈÜ˜\XÜË™XÝ[™ÛHÝÝX›HX^[][K[ˆ[‹œ\Úœ\Ú[˜ÏØ[\KÝX›OÏˆÙ[XÝÜŠCBˆÃBˆÚ[È™]š[Ý\ÈH[ÃBˆ›Üˆ
+[HHÈHØ[\\ËÛÝ[ÈJÊÊCBˆÃBˆÝX›OÈ˜[YHHÙ[XÝÜŠØ[\\ÖÚWJNÃBˆYˆ
+]˜[YK’\Õ˜[YJHÈ™]š[Ý\ÈH[ÈÛÛ[YNÈCBˆ›Ø]HØ[\\ËÛÝ[OHHÈÝ“YˆÝ“Y
+ÈÝ•ÚY
+ˆHÈ
+›Ø]
+JØ[\\ËÛÝ[HJNÃBˆ›Ø]HHÝ›ÝÛHH
+›Ø]
+SX]“Z[ŠX^[][K˜[YK•˜[YJHÈ
+›Ø]
+[X^[][H
+ˆÝ’ZYÚÃBˆÚ[ˆÝ\œ™[H™]ÈÚ[ŠJNÃBˆYˆ
+™]š[Ý\Ë’\Õ˜[YJHÜ˜\XÜË‘˜]Ó[™J[‹™]š[Ý\Ë•˜[YKÝ\œ™[
+NÃBˆÜ˜\XÜË‘š[[\ÙJœ\ÚH‹Q‹HH‹Q‹Q‹QŠNÃBˆ™]š[Ý\ÈHÝ\œ™[ÃBˆCBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈÛÛ›™XÝ[Û”›Ý]T[™[ˆÛÛ›ÛBˆÃBˆš]˜]HØ[\HØ[\NÃBˆš]˜]HØ[\HœÔØ[\NÃBˆš]˜]H\[™ÝXYÙH[™ÝXYÙNÃBƒBˆ[\›˜[ÛÛ›™XÝ[Û”›Ý]T[™[
+
+CBˆÃBˆÝX›PY™™\™YHYNÃBˆÙ]Ý[JÛÛ›ÛÝ[\Ë•\Ù\”Z[ÛÛ›ÛÝ[\Ë[Z[[™Ò[•ÛTZ[ÛÛ›ÛÝ[\Ë“Ü[Z^™YÝX›PY™™\ˆÛÛ›ÛÝ[\Ë”™\Ú^™T™Y˜]ÈÛÛ›ÛÝ[\Ë”Ý\ÜÕ˜[œÜ\™[˜XÚÐÛÛÜ‹YJNÃBˆ˜XÚÐÛÛÜˆHÛÛÜ‹•˜[œÜ\™[ÃBˆ›ÛH™]È›Û
+”ÙYÛÙHRH‹ŠNÃBˆCBƒBˆ[\›˜[›ÚYÙ]Ø[\JØ[\H˜[YK\[™ÝXYÙHÙ[XÝY[™ÝXYÙKØ[\H]\ÝœÔØ[\HH[
+CBˆÃBˆØ[\HH˜[YNÃBˆœÔØ[\HH]\ÝœÔØ[\HÏÈ˜[YNÃBˆ[™ÝXYÙHHÙ[XÝY[™ÝXYÙNÃBˆ[˜[Y]J
+NÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[˜XÚÙÜ›Ý[™
+Z[]™[\™ÜÈJCBˆÃBˆÛÙÝ\™˜XÙT[™[\™[H\™[\ÈÛÙÝ\™˜XÙT[™[ÃBˆYˆ
+\™[OH[
+H\™[”Z[˜XÚÙÜ›Ý[™›ÜÚ[
+K‘Ü˜\XÜË\ÊNÃBˆ[ÙH˜\ÙK“Û”Z[˜XÚÙÜ›Ý[™
+JNÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[
+Z[]™[\™ÜÈJCBˆÃBˆ˜\ÙK“Û”Z[
+JNÃBˆYˆ
+ÛY[Ú^™K•ÚYˆÛY[Ú^™K’ZYÚŠH™]\›ŽÃBˆK‘Ü˜\XÜË”Û[ÛÝ[™Ó[ÙHHÛ[ÛÝ[™Ó[ÙK[P[X\ÎÃBˆ›ÛÛ›ÈH[™ÝXYÙHOH\[™ÝXYÙK”›ÛX[šX[ŽÃBˆ^™[™\™\‹‘˜]Õ^
+K‘Ü˜\XÜË›ÈÈ•TÑUSÓÓ‘VUS’RHˆˆÓÓ“‘PÕSÓˆU‹›Û™]È™XÝ[™ÛJMKÛY[Ú^™K•ÚYHŽMŠK\]ZYÛ\ÜÕ[YK“]]Y^Bˆ^›Ü›X]›YÜË“Y^›Ü›X]›YÜË•™\XØ[Ù[\ˆ^›Ü›X]›YÜË”Ú[™ÛS[™H^›Ü›X]›YÜË“›ÔY[™ÊNÃBˆÝš[™Ö×H˜[Y\ÈH›ÈÈ™]Ö×HÈXÙ\ÝÈ‹‘Ø]]Ø^H‹’[\›™]‹‘”ÈˆHˆ™]Ö×HÈ•\ÈÈ‹‘Ø]]Ø^H‹’[\›™]‹‘”ÈˆNÃBˆÝš[™Ö×H˜[Y\ÈCBˆÃBˆØ[\HOH[È¸ %ˆˆØØ[^˜][Û‹”Ý]\Ê[™ÝXYÙKØ[\K•ÚYšTÝ]JKBˆØ[\HOH[\Ø[\K‘Ø]]Ø^S][˜ÞS\Ë’\Õ˜[YHÈ¸ %ˆˆØ[\K‘Ø]]Ø^S][˜ÞS\Ë•˜[YK•ÔÝš[™ÊŒŒ‹Ý[\™R[™›ËÝ\œ™[Ý[\™JH
+Èˆ\È‹BˆØ[\HOH[\Ø[\K’[\›™]][˜ÞS\Ë’\Õ˜[YHÈ¸ %ˆˆØ[\K’[\›™]][˜ÞS\Ë•˜[YK•ÔÝš[™ÊŒŒ‹Ý[\™R[™›ËÝ\œ™[Ý[\™JH
+Èˆ\È‹BˆœÔØ[\HOH[YœÔØ[\K‘œÓ][˜ÞS\Ë’\Õ˜[YHÈ¸ %ˆˆœÔØ[\K‘œÓ][˜ÞS\Ë•˜[YK•ÔÝš[™ÊŒŒ‹Ý[\™R[™›ËÝ\œ™[Ý[\™JH
+Èˆ\ÈƒBˆNÃBˆÛÛÜ–×H›ÙPÛÛÜœÈCBˆÃBˆØ[\HOH[È\]ZYÛ\ÜÕ[YK“]]Y^ˆ\]ZYÛ\ÜÕ[YK”Ø\\™KBˆØ[\HOH[	‰ˆØ[\K‘Ø]]Ø^S][˜ÞS\Ë’\Õ˜[YHÈ\]ZYÛ\ÜÕ[YK‘ÛÛÙˆ\]ZYÛ\ÜÕ[YK“]]Y^BˆØ[\HOH[	‰ˆØ[\K’[\›™]][˜ÞS\Ë’\Õ˜[YHÈ\]ZYÛ\ÜÕ[YK‘ÛÛÙˆ\]ZYÛ\ÜÕ[YK“]]Y^BˆœÔØ[\HOH[	‰ˆÝš[™Ë‘\]X[ÊœÔØ[\K‘œÔÝ]\Ë”ÝXØÙ\ÜÈ‹Ýš[™ÐÛÛ\\š\ÛÛ‹“Ü™[˜[YÛ›Ü™PØ\ÙJHÈ\]ZYÛ\ÜÕ[YK‘ÛÛÙˆ\]ZYÛ\ÜÕ[YK“]]Y^BˆNÃBˆ[YHÌŽÃBˆ[šYÚHX]“X^
+Y
+ÈKÛY[Ú^™K•ÚYHÌŠNÃBˆ[Ý\H
+šYÚHY
+HÈÎÃBˆ[›ÙVHHNÃBˆ\Ú[™È
+[ˆ›Ý]HH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠLMK\]ZYÛ\ÜÕ[YK”Ø\\™K”‹\]ZYÛ\ÜÕ[YK”Ø\\™K‘Ë\]ZYÛ\ÜÕ[YK”Ø\\™KŠK‘ŠJCBˆ\Ú[™È
+[ˆ[ÈH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠÍ\]ZYÛ\ÜÕ[YK”Ø\\™K”‹\]ZYÛ\ÜÕ[YK”Ø\\™K‘Ë\]ZYÛ\ÜÕ[YK”Ø\\™KŠKŠJCBˆ\Ú[™È
+›Û›ÙQ›ÛH™]È›Û
+”ÙYÛÙHRHÙ[ZX›Û‹Q‹›ÛÝ[K›Û
+JCBˆÃBˆK‘Ü˜\XÜË‘˜]Ó[™J[ËY›ÙVKšYÚ›ÙVJNÃBˆK‘Ü˜\XÜË‘˜]Ó[™J›Ý]KY›ÙVKšYÚ›ÙVJNÃBˆ›Üˆ
+[HHÈH˜[Y\Ë“[™ÝÈJÊÊCBˆÃBˆ[HY
+ÈÝ\
+ˆNÃBˆ™XÝ[™ÛH˜[YP›Ý[™ÈH™]È™XÝ[™ÛJHÌ‹ŒMN
+NÃBˆ™XÝ[™ÛH˜[YP›Ý[™ÈH™]È™XÝ[™ÛJHMKMŽN
+NÃBˆ\Ú[™È
+œ\ÚÝ]\ˆH™]ÈÛÛYœ\Ú
+ÛÛÜ‹‘œ›ÛP\™ØŠÌ›ÙPÛÛÜœÖÚWK”‹›ÙPÛÛÜœÖÚWK‘Ë›ÙPÛÛÜœÖÚWKŠJJCBˆ\Ú[™È
+œ\Ú[›™\ˆH™]ÈÛÛYœ\Ú
+›ÙPÛÛÜœÖÚWJJCBˆ\Ú[™È
+[ˆš[HH™]È[Š\]ZYÛ\ÜÕ[YK•Ú[™ÝÔ˜Z\ÙY‘ŠJCBˆÃBˆK‘Ü˜\XÜË‘š[[\ÙJÝ]\‹HL‹›ÙVHHL‹
+NÃBˆK‘Ü˜\XÜË‘š[[\ÙJ[›™\‹H‹›ÙVHH‹L‹LŠNÃBˆK‘Ü˜\XÜË‘˜]Ñ[\ÙJš[KHË›ÙVHHËMM
+NÃBˆCBˆ^™[™\™\‹‘˜]Õ^
+K‘Ü˜\XÜË˜[Y\ÖÚWK›ÙQ›Û˜[YP›Ý[™Ë\]ZYÛ\ÜÕ[YK•^Bˆ^›Ü›X]›YÜË’Üš^›Û[Ù[\ˆ^›Ü›X]›YÜË•™\XØ[Ù[\ˆ^›Ü›X]›YÜË”Ú[™ÛS[™H^›Ü›X]›YÜË‘[™[\Ú\È^›Ü›X]›YÜË“›ÔY[™ÊNÃBˆ^™[™\™\‹‘˜]Õ^
+K‘Ü˜\XÜË˜[Y\ÖÚWK›Û˜[YP›Ý[™Ë\]ZYÛ\ÜÕ[YK”ÙXÛÛ™\žU^Bˆ^›Ü›X]›YÜË’Üš^›Û[Ù[\ˆ^›Ü›X]›YÜË•™\XØ[Ù[\ˆ^›Ü›X]›YÜË”Ú[™ÛS[™H^›Ü›X]›YÜË‘[™[\Ú\È^›Ü›X]›YÜË“›ÔY[™ÊNÃBˆCBˆCBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈÛ\ÜÐÛÛX›Ð›Þˆ\Ù\ÛÛ›ÛBˆÃBˆš]˜]H™XYÛ›HÛÛX›Ð›ÞÛÛX›ÎÃBˆš]˜]HÛÛœÝ[ÛÜ›™\”˜Y]\ÈHLÃBƒBˆX›XÈÛ\ÜÐÛÛX›Ð›Þ
+
+CBˆÃBˆÙ]Ý[JÛÛ›ÛÝ[\Ë•\Ù\”Z[ÛÛ›ÛÝ[\Ë[Z[[™Ò[•ÛTZ[ÛÛ›ÛÝ[\Ë“Ü[Z^™YÝX›PY™™\ˆÛÛ›ÛÝ[\Ë”™\Ú^™T™Y˜]ÈÛÛ›ÛÝ[\Ë”Ý\ÜÕ˜[œÜ\™[˜XÚÐÛÛÜ‹YJNÃBˆÙ]Ý[JÛÛ›ÛÝ[\Ë”Ù[XÝX›KYJNÃBˆX”ÝÜHYNÃBˆXØÙ\ÜÚX›T›ÛHHXØÙ\ÜÚX›T›ÛKÛÛX›Ð›ÞÃBˆXØÙ\ÜÚX›S˜[YHH“[™ÝXYÙHŽÃBˆ˜XÚÐÛÛÜˆHÛÛÜ‹‘œ›ÛP\™ØŠMKŒ‹ÍŠNÃBˆ›Ü™PÛÛÜˆH\]ZYÛ\ÜÕ[YK•^ÃBˆÛÛX›ÈH™]ÈÛÛX›Ð›ÞÈ›ÜÝÛ”Ý[HHÛÛX›Ð›ÞÝ[K‘›ÜÝÛ“\Ý˜]Ó[ÙHH˜]Ó[ÙK“ÝÛ™\‘˜]Ñš^Y›]Ý[HH›]Ý[K‘›][YÜ˜[ZYÚH˜[ÙK][RZYÚHŒ‹˜XÚÐÛÛÜˆH˜XÚÐÛÛÜ‹›Ü™PÛÛÜˆH›Ü™PÛÛÜˆNÃBˆÛÛX›Ë‘˜]Ò][H
+ÏH˜]ÑÛ\ÜÒ][NÃBˆÛÛX›Ë•š\ÚX›HH˜[ÙNÃBˆÛÛX›Ë‘›ÜÝÛˆ
+ÏH[YØ]CBˆÃBˆÛÛX›Ë”™YÚ[ÛˆH[ÃBˆžHÈ™YÚ[’[›ÚÙJ™]ÈY]Ù[›ÚÙ\Š[YØ]HÈÛ\ÜÕÚ[™ÝÑY™™XÝË\T›Ý[™YÛÛX›ÔÜ\
+ÛÛX›Ë’[™JNÈJJNÈCBˆØ]ÚÈÊˆH˜]]™HÜ\Ý[Ü[œÈ]™[ˆYˆÚ[™ÝÜÈØ[››Ý\H]ÈÜ[Û˜[ÛÜ›™\ˆ™YÚ[Û‹ˆ
+‹ÈCBˆNÃBˆÛÛX›Ë‘›ÜÝÛÛÜÙY
+ÏH[YØ]HÈÛÛX›Ë•š\ÚX›HH˜[ÙNÈ›ØÝ\Ê
+NÈ[˜[Y]J
+NÈNÃBˆÛÛX›Ë”Ù[XÝY[™^Ú[™ÙY
+ÏH[YØ]HÈ[˜[Y]J
+NÈNÃBˆÛÛ›ÛËY
+ÛÛX›ÊNÃBˆ^[Ý]Ú[™[Š
+NÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[˜XÚÙÜ›Ý[™
+Z[]™[\™ÜÈJCBˆÃBˆÛÛ›Û[˜Ù\ÝÜˆH\™[ÃBˆÚ[H
+[˜Ù\ÝÜˆOH[	‰ˆ[˜Ù\ÝÜ‹˜XÚÐÛÛÜ‹HOH
+H[˜Ù\ÝÜˆH[˜Ù\ÝÜ‹”\™[ÃBˆÛÛÜˆÝ\™˜XÙHH[˜Ù\ÝÜˆOH[È\]ZYÛ\ÜÕ[YK•Ú[™ÝÈˆ[˜Ù\ÝÜ‹˜XÚÐÛÛÜŽÃBˆ\Ú[™È
+ÛÛYœ\Úœ\ÚH™]ÈÛÛYœ\Ú
+Ý\™˜XÙJJHK‘Ü˜\XÜË‘š[™XÝ[™ÛJœ\ÚÛY[™XÝ[™ÛJNÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[
+Z[]™[\™ÜÈJCBˆÃBˆYˆ
+ÛY[Ú^™K•ÚYˆÛY[Ú^™K’ZYÚŠH™]\›ŽÃBˆK‘Ü˜\XÜË”Û[ÛÝ[™Ó[ÙHHÛ[ÛÝ[™Ó[ÙK[P[X\ÎÃBˆ™XÝ[™ÛH›Ý[™ÈH™]È™XÝ[™ÛJÛY[Ú^™K•ÚYHKÛY[Ú^™K’ZYÚHJNÃBˆ\Ú[™È
+Ü˜\XÜÔ]]H›Ý[™Y]
+›Ý[™ËÛÜ›™\”˜Y]\ÊJCBˆ\Ú[™È
+ÛÛYœ\Úš[H™]ÈÛÛYœ\Ú
+˜XÚÐÛÛÜŠJCBˆ\Ú[™È
+[ˆYÙHH™]È[Š\]ZYÛ\ÜÕ[YK”Ý›ÚÙJJCBˆ\Ú[™È
+[ˆÚY[ˆH™]È[Š\]ZYÛ\ÜÕ[YK’YÚYÚ
+JCBˆ\Ú[™È
+[ˆ]šY\ˆH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠŒŒKŒÌËJJJCBˆ\Ú[™È
+[ˆÚ]œ›ÛˆH™]È[Š[˜X›YÈ\]ZYÛ\ÜÕ[YK”ÙXÛÛ™\žU^ˆ\]ZYÛ\ÜÕ[YK“]]Y^K‘ŠJCBˆÃBˆK‘Ü˜\XÜË‘š[]
+š[]
+NÃBˆK‘Ü˜\XÜË‘˜]Ô]
+YÙK]
+NÃBˆK‘Ü˜\XÜË‘˜]Ó[™JÚY[‹›Ý[™Ë“Y
+ÈÛÜ›™\”˜Y]\Ë›Ý[™Ë•Ü
+ÈK›Ý[™Ë”šYÚHÛÜ›™\”˜Y]\Ë›Ý[™Ë•Ü
+ÈJNÃBˆ[\œ›ÝÖH›Ý[™Ë”šYÚHÌÃBˆ[Ù[\–HH›Ý[™Ë’ZYÚÈŽÃBˆK‘Ü˜\XÜË‘˜]Ó[™J]šY\‹\œ›ÝÖ‹\œ›ÝÖ›Ý[™Ë›ÝÛHHŠNÃBˆK‘Ü˜\XÜË‘˜]Ó[™JÚ]œ›Û‹\œ›ÝÖ
+ÈLKÙ[\–HH‹\œ›ÝÖ
+ÈMKÙ[\–H
+ÈŠNÃBˆK‘Ü˜\XÜË‘˜]Ó[™JÚ]œ›Û‹\œ›ÝÖ
+ÈMKÙ[\–H
+È‹\œ›ÝÖ
+ÈNKÙ[\–HHŠNÃBˆCBˆÝš[™ÈÙ[XÝY^HÛÛX›Ë”Ù[XÝY[™^HÈÛÛX›Ë‘Ù]][U^
+ÛÛX›Ë”Ù[XÝY][JHˆ^ÃBˆ™XÝ[™ÛH^›Ý[™ÈH™]È™XÝ[™ÛJLËKX]“X^
+KÛY[Ú^™K•ÚYHJKÛY[Ú^™K’ZYÚHŠNÃBˆ^™[™\™\‹‘˜]Õ^
+K‘Ü˜\XÜËÙ[XÝY^›Û^›Ý[™ËBˆ[˜X›YÈ›Ü™PÛÛÜˆˆ\]ZYÛ\ÜÕ[YK“]]Y^Bˆ^›Ü›X]›YÜË•™\XØ[Ù[\ˆ^›Ü›X]›YÜË”Ú[™ÛS[™H^›Ü›X]›YÜË‘[™[\Ú\È^›Ü›X]›YÜË“›Ô™Yš^^›Ü›X]›YÜË“›ÔY[™ÊNÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛÛXÚÊ]™[\™ÜÈJCBˆÃBˆ˜\ÙK“ÛÛXÚÊJNÃBˆÜ[‘›ÜÝÛŠ
+NÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ’Ù^QÝÛŠÙ^Q]™[\™ÜÈJCBˆÃBˆYˆ
+K’Ù^PÛÙHOHÙ^\Ë”ÜXÙHK’Ù^PÛÙHOHÙ^\Ë‘[\ˆK’Ù^PÛÙHOHÙ^\Ë‘ÝÛŠCBˆÃBˆÜ[‘›ÜÝÛŠ
+NÃBˆK’[™YHYNÃBˆK”Ý\™\ÜÒÙ^T™\ÜÈHYNÃBˆCBˆ˜\ÙK“Û’Ù^QÝÛŠJNÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÛÛ\Ò[œ]Ù^JÙ^\ÈÙ^Q]JCBˆÃBˆYˆ
+Ù^Q]HOHÙ^\Ë”ÜXÙHÙ^Q]HOHÙ^\Ë‘[\ˆÙ^Q]HOHÙ^\Ë‘ÝÛŠH™]\›ˆYNÃBˆ™]\›ˆ˜\ÙK’\Ò[œ]Ù^JÙ^Q]JNÃBˆCBƒBˆš]˜]H›ÚYÜ[‘›ÜÝÛŠ
+CBˆÃBˆYˆ
+Q[˜X›YÛÛX›Ë’][\ËÛÝ[OHÛÛX›Ë‘›ÜYÝÛŠH™]\›ŽÃBˆÛÛX›Ë›Ý[™ÈHÛY[™XÝ[™ÛNÃBˆÛÛX›Ë•š\ÚX›HHYNÃBˆÛÛX›Ëœš[™ÕÑœ›Û
+
+NÃBˆÛÛX›Ë‘›ØÝ\Ê
+NÃBˆÛÛX›Ë‘›ÜYÝÛˆHYNÃBˆCBƒBˆš]˜]HÝ]XÈ›ÚY˜]ÑÛ\ÜÒ][JØš™XÝÙ[™\‹˜]Ò][Q]™[\™ÜÈJCBˆÃBˆYˆ
+K›Ý[™Ë•ÚYHK›Ý[™Ë’ZYÚJH™]\›ŽÃBˆÛÛX›Ð›ÞÛÛX›ÈH
+ÛÛX›Ð›Þ
+\Ù[™\ŽÃBˆ›ÛÛÙ[XÝYH
+K”Ý]H	ˆ˜]Ò][TÝ]K”Ù[XÝY
+HOH˜]Ò][TÝ]K”Ù[XÝYÃBˆÛÛÜˆš[HÙ[XÝYÈÛÛÜ‹‘œ›ÛP\™ØŠMKÍKMÎ
+HˆÛÛÜ‹‘œ›ÛP\™ØŠMKNŒËÌŠNÃBˆ\Ú[™È
+ÛÛYœ\Úœ\ÚH™]ÈÛÛYœ\Ú
+š[
+JHK‘Ü˜\XÜË‘š[™XÝ[™ÛJœ\ÚK›Ý[™ÊNÃBˆÝš[™ÈX™[HK’[™^HÈÛÛX›Ë‘Ù]][U^
+ÛÛX›Ë’][\ÖÙK’[™^JHˆÛÛX›Ë•^ÃBˆ^™[™\™\‹‘˜]Õ^
+K‘Ü˜\XÜËX™[ÛÛX›Ë‘›ÛBˆ™XÝ[™ÛK’[™›]JK›Ý[™ËN
+K\]ZYÛ\ÜÕ[YK•^Bˆ^›Ü›X]›YÜË•™\XØ[Ù[\ˆ^›Ü›X]›YÜË”Ú[™ÛS[™H^›Ü›X]›YÜË‘[™[\Ú\È^›Ü›X]›YÜË“›Ô™Yš^
+NÃBˆYˆ
+
+K”Ý]H	ˆ˜]Ò][TÝ]K‘›ØÝ\ÊHOH˜]Ò][TÝ]K‘›ØÝ\ÊHK‘˜]Ñ›ØÝ\Ô™XÝ[™ÛJ
+NÃBˆCBƒBˆš]˜]H›ÚY^[Ý]Ú[™[Š
+CBˆÃBˆYˆ
+ÛÛX›ÈOH[
+H™]\›ŽÃBˆÛÛX›Ë›Ý[™ÈHÛY[™XÝ[™ÛNÃBˆÛÛX›Ë•š\ÚX›HH˜[ÙNÃBˆ\]T›Ý[™Y™YÚ[ÛŠ
+NÃBˆCBƒBˆš]˜]HÝ]XÈÜ˜\XÜÔ]›Ý[™Y]
+™XÝ[™ÛH™XÝ[˜Y]\ÊCBˆÃBˆÜ˜\XÜÔ]]H™]ÈÜ˜\XÜÔ]
+
+NÃBˆ[X[Y]\ˆHX]“X^
+‹X]“Z[Š˜Y]\È
+ˆ‹X]“Z[Š™XÝ•ÚY™XÝ’ZYÚ
+JJNÃBˆ]Y\˜Ê™XÝ“Y™XÝ•ÜX[Y]\‹X[Y]\‹NL
+NÃBˆ]Y\˜Ê™XÝ”šYÚHX[Y]\‹™XÝ•ÜX[Y]\‹X[Y]\‹ÌL
+NÃBˆ]Y\˜Ê™XÝ”šYÚHX[Y]\‹™XÝ›ÝÛHHX[Y]\‹X[Y]\‹X[Y]\‹L
+NÃBˆ]Y\˜Ê™XÝ“Y™XÝ›ÝÛHHX[Y]\‹X[Y]\‹X[Y]\‹LL
+NÃBˆ]ÛÜÙQšYÝ\™J
+NÃBˆ™]\›ˆ]ÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Ú^™PÚ[™ÙY
+]™[\™ÜÈJHÈ˜\ÙK“Û”Ú^™PÚ[™ÙY
+JNÈ^[Ý]Ú[™[Š
+NÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ‘›ÛÚ[™ÙY
+]™[\™ÜÈJHÈ˜\ÙK“Û‘›ÛÚ[™ÙY
+JNÈYˆ
+ÛÛX›ÈOH[
+HÛÛX›Ë‘›ÛH›ÛÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ‘›Ü™PÛÛÜÚ[™ÙY
+]™[\™ÜÈJHÈ˜\ÙK“Û‘›Ü™PÛÛÜÚ[™ÙY
+JNÈYˆ
+ÛÛX›ÈOH[
+HÛÛX›Ë‘›Ü™PÛÛÜˆH›Ü™PÛÛÜŽÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ˜XÚÐÛÛÜÚ[™ÙY
+]™[\™ÜÈJHÈ˜\ÙK“Û˜XÚÐÛÛÜÚ[™ÙY
+JNÈYˆ
+ÛÛX›ÈOH[
+HÛÛX›Ë˜XÚÐÛÛÜˆH˜XÚÐÛÛÜŽÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ‘[˜X›YÚ[™ÙY
+]™[\™ÜÈJHÈ˜\ÙK“Û‘[˜X›YÚ[™ÙY
+JNÈ[˜[Y]J
+NÈCBƒBˆš]˜]H›ÚY\]T›Ý[™Y™YÚ[ÛŠ
+CBˆÃBˆYˆ
+ÛY[Ú^™K•ÚYˆÛY[Ú^™K’ZYÚŠH™]\›ŽÃBˆ\Ú[™È
+Ü˜\XÜÔ]]H›Ý[™Y]
+™]È™XÝ[™ÛJÛY[Ú^™K•ÚYÛY[Ú^™K’ZYÚ
+KÛÜ›™\”˜Y]\ÊJCBˆÃBˆ™YÚ[ÛˆÛH™YÚ[ÛŽÃBˆ™YÚ[ÛˆH™]È™YÚ[ÛŠ]
+NÃBˆYˆ
+ÛOH[
+HÛ‘\ÜÜÙJ
+NÃBˆCBˆCBƒBˆX›XÈÛÛX›Ð›Þ“Øš™XÝÛÛXÝ[Ûˆ][\ÈÈÙ]È™]\›ˆÛÛX›Ë’][\ÎÈHCBˆX›XÈ[Ù[XÝY[™^ÈÙ]È™]\›ˆÛÛX›Ë”Ù[XÝY[™^ÈHÙ]ÈÛÛX›Ë”Ù[XÝY[™^H˜[YNÈ[˜[Y]J
+NÈHCBˆX›XÈ[X^[™ÝÈÙ]È™]\›ˆÛÛX›Ë“X^[™ÝÈHÙ]ÈÛÛX›Ë“X^[™ÝH˜[YNÈHCBˆX›XÈØš™XÝÙ[XÝY][HÈÙ]È™]\›ˆÛÛX›Ë”Ù[XÝY][NÈHCBˆX›XÈÛÛX›Ð›ÞÝ[H›ÜÝÛ”Ý[HÈÙ]È™]\›ˆÛÛX›Ë‘›ÜÝÛ”Ý[NÈHÙ]ÈÛÛX›Ë‘›ÜÝÛ”Ý[HH˜[YNÈHCBˆX›XÈ›]Ý[H›]Ý[HÈÙ]È™]\›ˆÛÛX›Ë‘›]Ý[NÈHÙ]ÈÛÛX›Ë‘›]Ý[HH˜[YNÈHCBˆX›XÈ›ÛÛ[YÜ˜[ZYÚÈÙ]È™]\›ˆÛÛX›Ë’[YÜ˜[ZYÚÈHÙ]ÈÛÛX›Ë’[YÜ˜[ZYÚH˜[YNÈHCBˆX›XÈ[][RZYÚÈÙ]È™]\›ˆÛÛX›Ë’][RZYÚÈHÙ]ÈÛÛX›Ë’][RZYÚH˜[YNÈHCBˆX›XÈ]™[]™[[™\ˆÙ[XÝY[™^Ú[™ÙYÈYÈÛÛX›Ë”Ù[XÝY[™^Ú[™ÙY
+ÏH˜[YNÈH™[[Ý™HÈÛÛX›Ë”Ù[XÝY[™^Ú[™ÙYOH˜[YNÈHCBƒBˆX›XÈÝ™\œšYHÝš[™È^ÈÙ]È™]\›ˆÛÛX›ÈOH[ÛÛX›Ë”Ù[XÝY[™^È˜\ÙK•^ˆÛÛX›Ë‘Ù]][U^
+ÛÛX›Ë”Ù[XÝY][JNÈHÙ]ÈYˆ
+ÛÛX›ÈOH[
+H˜\ÙK•^H˜[YNÈ[ÙHÈÛÛX›Ë•^H˜[YNÈ[˜[Y]J
+NÈHHCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈÛ\ÜÕ^›Þˆ\Ù\ÛÛ›ÛBˆÃBˆš]˜]H™XYÛ›H^›Þ[œ]ÃBˆš]˜]HÛÛœÝ[ÛÜ›™\”˜Y]\ÈHLNÃBƒBˆX›XÈÛ\ÜÕ^›Þ
+
+CBˆÃBˆÙ]Ý[JÛÛ›ÛÝ[\Ë•\Ù\”Z[ÛÛ›ÛÝ[\Ë[Z[[™Ò[•ÛTZ[ÛÛ›ÛÝ[\Ë“Ü[Z^™YÝX›PY™™\ˆÛÛ›ÛÝ[\Ë”™\Ú^™T™Y˜]ÈÛÛ›ÛÝ[\Ë”Ý\ÜÕ˜[œÜ\™[˜XÚÐÛÛÜ‹YJNÃBˆ˜XÚÐÛÛÜˆHÛÛÜ‹‘œ›ÛP\™ØŠMKM‹ŒKÌ
+NÃBˆ›Ü™PÛÛÜˆH\]ZYÛ\ÜÕ[YK•^ÃBˆZYÚHÍŽÃBˆX”ÝÜH˜[ÙNÃBˆXØÙ\ÜÚX›T›ÛHHXØÙ\ÜÚX›T›ÛK•^ÃBˆ[œ]H™]È^›ÞBˆÃBˆ›Ü™\”Ý[HH›Ü™\”Ý[K“›Û™KBˆ˜XÚÐÛÛÜˆH˜XÚÐÛÛÜ‹Bˆ›Ü™PÛÛÜˆH›Ü™PÛÛÜ‹Bˆ›ÛH›ÛBˆØØ][ÛˆH™]ÈÚ[
+L‹ÊKBˆÚYHX]“X^
+ŒÚYH
+KBˆZYÚHX]“X^
+ŒZYÚHM
+KBˆ]]ÔÚ^™HH˜[ÙCBˆNÃBˆ[œ]‘ÛÝ›ØÝ\È
+ÏH[YØ]HÈ[˜[Y]J
+NÈNÃBˆ[œ]“ÜÝ›ØÝ\È
+ÏH[YØ]HÈ[˜[Y]J
+NÈNÃBˆÛÛ›ÛËY
+[œ]
+NÃBˆ^[Ý][œ]
+
+NÃBˆCBƒBˆX›XÈÝ™\œšYHÝš[™È^ÈÙ]È™]\›ˆ[œ]OH[È˜\ÙK•^ˆ[œ]•^ÈHÙ]ÈYˆ
+[œ]OH[
+H˜\ÙK•^H˜[YNÈ[ÙH[œ]•^H˜[YNÈHCBˆX›XÈ›ÛÛ\ÙTÞ\Ý[T\ÜÝÛÜ™Ú\ˆÈÙ]È™]\›ˆ[œ]•\ÙTÞ\Ý[T\ÜÝÛÜ™Ú\ŽÈHÙ]È[œ]•\ÙTÞ\Ý[T\ÜÝÛÜ™Ú\ˆH˜[YNÈHCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[˜XÚÙÜ›Ý[™
+Z[]™[\™ÜÈJCBˆÃBˆÛÙÝ\™˜XÙT[™[\™[H\™[\ÈÛÙÝ\™˜XÙT[™[ÃBˆYˆ
+\™[OH[
+H\™[”Z[˜XÚÙÜ›Ý[™›ÜÚ[
+K‘Ü˜\XÜË\ÊNÃBˆ[ÙH˜\ÙK“Û”Z[˜XÚÙÜ›Ý[™
+JNÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[
+Z[]™[\™ÜÈJCBˆÃBˆYˆ
+ÛY[Ú^™K•ÚYˆÛY[Ú^™K’ZYÚŠH™]\›ŽÃBˆK‘Ü˜\XÜË”Û[ÛÝ[™Ó[ÙHHÛ[ÛÝ[™Ó[ÙK[P[X\ÎÃBˆ™XÝ[™ÛH›Ý[™ÈH™]È™XÝ[™ÛJÛY[Ú^™K•ÚYHKÛY[Ú^™K’ZYÚHJNÃBˆ\Ú[™È
+Ü˜\XÜÔ]]H›Ý[™Y]
+›Ý[™ËÛÜ›™\”˜Y]\ÊJCBˆ\Ú[™È
+[™X\‘Ü˜YY[œ\Úš[H™]È[™X\‘Ü˜YY[œ\Ú
+›Ý[™Ë\]ZYÛ\ÜÕ[YK‘Û\ÜÕÜ˜XÚÐÛÛÜ‹LŠJCBˆ\Ú[™È
+[ˆYÙHH™]È[Š[œ]‘›ØÝ\ÙYÈÛÛÜ‹‘œ›ÛP\™ØŠŒŒ\]ZYÛ\ÜÕ[YK”Ø\\™K”‹\]ZYÛ\ÜÕ[YK”Ø\\™K‘Ë\]ZYÛ\ÜÕ[YK”Ø\\™KŠHˆ\]ZYÛ\ÜÕ[YK”Ý›ÚÙK[œ]‘›ØÝ\ÙYÈKQˆˆQŠJCBˆ\Ú[™È
+[ˆÚY[ˆH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠÌMKMKMJJJCBˆÃBˆK‘Ü˜\XÜË‘š[]
+š[]
+NÃBˆK‘Ü˜\XÜË‘˜]Ô]
+YÙK]
+NÃBˆK‘Ü˜\XÜË‘˜]Ó[™JÚY[‹›Ý[™Ë“Y
+ÈÛÜ›™\”˜Y]\Ë›Ý[™Ë•Ü
+ÈK›Ý[™Ë”šYÚHÛÜ›™\”˜Y]\Ë›Ý[™Ë•Ü
+ÈJNÃBˆCBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Ú^™PÚ[™ÙY
+]™[\™ÜÈJHÈ˜\ÙK“Û”Ú^™PÚ[™ÙY
+JNÈ^[Ý][œ]
+
+NÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ‘›ÛÚ[™ÙY
+]™[\™ÜÈJHÈ˜\ÙK“Û‘›ÛÚ[™ÙY
+JNÈYˆ
+[œ]OH[
+HÈ[œ]‘›ÛH›ÛÈ^[Ý][œ]
+
+NÈHCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ‘›Ü™PÛÛÜÚ[™ÙY
+]™[\™ÜÈJHÈ˜\ÙK“Û‘›Ü™PÛÛÜÚ[™ÙY
+JNÈYˆ
+[œ]OH[
+H[œ]‘›Ü™PÛÛÜˆH›Ü™PÛÛÜŽÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ˜XÚÐÛÛÜÚ[™ÙY
+]™[\™ÜÈJHÈ˜\ÙK“Û˜XÚÐÛÛÜÚ[™ÙY
+JNÈYˆ
+[œ]OH[
+H[œ]˜XÚÐÛÛÜˆH˜XÚÐÛÛÜŽÈCBˆ›ÝXÝYÝ™\œšYH›ÚYÛ‘[˜X›YÚ[™ÙY
+]™[\™ÜÈJHÈ˜\ÙK“Û‘[˜X›YÚ[™ÙY
+JNÈYˆ
+[œ]OH[
+H[œ]‘[˜X›YH[˜X›YÈ[˜[Y]J
+NÈCBƒBˆš]˜]H›ÚY^[Ý][œ]
+
+CBˆÃBˆYˆ
+[œ]OH[
+H™]\›ŽÃBˆ[œ]›Ý[™ÈH™]È™XÝ[™ÛJL‹‹X]“X^
+ŒÛY[Ú^™K•ÚYH
+KX]“X^
+ŒÛY[Ú^™K’ZYÚHLŠJNÃBˆCBƒBˆš]˜]HÝ]XÈÜ˜\XÜÔ]›Ý[™Y]
+™XÝ[™ÛH™XÝ[˜Y]\ÊCBˆÃBˆÜ˜\XÜÔ]]H™]ÈÜ˜\XÜÔ]
+
+NÃBˆ[HX]“X^
+‹X]“Z[Š˜Y]\È
+ˆ‹X]“Z[Š™XÝ•ÚY™XÝ’ZYÚ
+JJNÃBˆ]Y\˜Ê™XÝ“Y™XÝ•ÜNL
+NÃBˆ]Y\˜Ê™XÝ”šYÚH™XÝ•ÜÌL
+NÃBˆ]Y\˜Ê™XÝ”šYÚH™XÝ›ÝÛHHL
+NÃBˆ]Y\˜Ê™XÝ“Y™XÝ›ÝÛHHLL
+NÃBˆ]ÛÜÙQšYÝ\™J
+NÃBˆ™]\›ˆ]ÃBˆCBˆCBƒBˆ[\›˜[Ý]XÈÛ\ÜÈÛ\ÜÓY\ÜØYÙQX[ÙÃBˆÃBˆš]˜]HÝ]XÈ\[™ÝXYÙH[™ÝXYÙHH\[™ÝXYÙK‘[™Û\ÚÃBƒBˆ[\›˜[Ý]XÈ›ÚYÙ][™ÝXYÙJ\[™ÝXYÙH˜[YJHÈ[™ÝXYÙHH˜[YNÈCBƒBˆ[\›˜[Ý]XÈX[ÙÔ™\Ý[ÚÝÊÝš[™È^Ýš[™ÈØ\[Û‹Y\ÜØYÙP›Þ]ÛœÈ]ÛœËY\ÜØYÙP›ÞXÛÛˆXÛÛŠCBˆÃBˆ™]\›ˆÚÝÊ[^Ø\[Û‹]ÛœËXÛÛŠNÃBˆCBƒBˆ[\›˜[Ý]XÈX[ÙÔ™\Ý[ÚÝÊUÚ[ŒÌ•Ú[™ÝÈÝÛ™\‹Ýš[™È^Ýš[™ÈØ\[Û‹Y\ÜØYÙP›Þ]ÛœÈ]ÛœËY\ÜØYÙP›ÞXÛÛˆXÛÛŠCBˆÃBˆ\Ú[™È
+Û\ÜÓY\ÜØYÙQ›Ü›HX[ÙÈH™]ÈÛ\ÜÓY\ÜØYÙQ›Ü›J^Ø\[Û‹]ÛœËXÛÛ‹[™ÝXYÙJJCBˆ™]\›ˆÝÛ™\ˆOH[ÈX[ÙË”ÚÝÑX[ÙÊ
+HˆX[ÙË”ÚÝÑX[ÙÊÝÛ™\ŠNÃBˆCBƒBˆš]˜]HÙX[YÛ\ÜÈÛ\ÜÓY\ÜØYÙQ›Ü›Hˆ›Ü›CBˆÃBˆš]˜]H™XYÛ›H\[™ÝXYÙH[™ÝXYÙNÃBˆš]˜]H™XYÛ›HX[ÙÔ™\Ý[ÛÜÙT™\Ý[ÃBƒBˆ[\›˜[Û\ÜÓY\ÜØYÙQ›Ü›JÝš[™ÈY\ÜØYÙKÝš[™ÈØ\[Û‹Y\ÜØYÙP›Þ]ÛœÈ]ÛœËY\ÜØYÙP›ÞXÛÛˆXÛÛ‹\[™ÝXYÙHÙ[XÝY[™ÝXYÙJCBˆÃBˆ[™ÝXYÙHHÙ[XÝY[™ÝXYÙNÃBˆÝš[™ÈØY™PØ\[ÛˆHÝš[™Ë’\Ó[Ü•Ú]TÜXÙJØ\[ÛŠHÈØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK\]HŠHˆØ\[ÛŽÃBˆÝš[™ÈØY™SY\ÜØYÙHHY\ÜØYÙHÏÈÝš[™Ë‘[\NÃBˆ^HØY™PØ\[ÛŽÃBˆÝ\ÜÚ][ÛˆH›Ü›TÝ\ÜÚ][Û‹Ù[\”\™[ÃBˆ›Ü›P›Ü™\”Ý[HH›Ü›P›Ü™\”Ý[K“›Û™NÃBˆÚÝÒ[•\ÚØ˜\ˆH˜[ÙNÃBˆÚÝÒXÛÛˆH˜[ÙNÃBˆÛÛ›Û›ÞH˜[ÙNÃBˆZ[š[Z^™P›ÞH˜[ÙNÃBˆX^[Z^™P›ÞH˜[ÙNÃBˆ˜XÚÐÛÛÜˆH\]ZYÛ\ÜÕ[YK•Ú[™ÝÎÃBˆ›Ü™PÛÛÜˆH\]ZYÛ\ÜÕ[YK•^ÃBˆ›ÛH™]È›Û
+”ÙYÛÙHRH‹QŠNÃBƒBˆX[ÙÔ™\Ý[ØY™PÛÜÙHHØY™PÛÜÙT™\Ý[
+]ÛœÊNÃBˆÛÜÙT™\Ý[HØY™PÛÜÙNÃBˆÚ^™HÛÜšÚ[™ÈHÙ]ÛÜšÚ[™Ð\™XTÚ^™JÝÛ™\ŠNÃBˆ[ÚYHX]“Z[ŠNX]“X^
+ŒÛÜšÚ[™Ë•ÚYH
+JNÃBˆ[Y\ÜØYÙUÚYHÚYHLÃBˆ\Ú[™È
+›ÛY\ÜØYÙQ›ÛH™]È›Û
+”ÙYÛÙHRH‹KQŠJCBˆÃBˆÚ^™HYX\Ý\™YH^™[™\™\‹“YX\Ý\™U^
+ØY™SY\ÜØYÙKY\ÜØYÙQ›Û™]ÈÚ^™JY\ÜØYÙUÚY[Ì‹“X^˜[YJK^›Ü›X]›YÜË•ÛÜ™œ™XZÈ^›Ü›X]›YÜË“›Ô™Yš^
+NÃBˆ[Y\ÜØYÙRZYÚHX]“X^
+ÍYX\Ý\™Y’ZYÚ
+ÈŠNÃBˆ[\Ú\™YZYÚH
+ÈX]“X^
+Y\ÜØYÙRZYÚ
+ÈÎ
+H
+ÈÌŽÃBˆ[ZYÚHX]“Z[Š\Ú\™YZYÚX]“X^
+ŒŒÛÜšÚ[™Ë’ZYÚH
+JNÃBˆÛY[Ú^™HH™]ÈÚ^™JÚYZYÚ
+NÃBˆZ[ÛÛ[ÊØY™PØ\[Û‹ØY™SY\ÜØYÙKY\ÜØYÙQ›ÛY\ÜØYÙUÚYY\ÜØYÙRZYÚ]ÛœËXÛÛ‹ØY™PÛÜÙJNÃBˆCBƒBˆ›Ü›PÛÜÚ[™È
+ÏH[YØ]HÈYˆ
+X[ÙÔ™\Ý[OHX[ÙÔ™\Ý[“›Û™JHX[ÙÔ™\Ý[HÛÜÙT™\Ý[ÈNÃBˆÛ\ÜÕÚ[™ÝÑY™™XÝË]XÚ
+\ËYJNÃBˆCBƒBˆš]˜]H›ÚYZ[ÛÛ[ÊÝš[™ÈØ\[Û‹Ýš[™ÈY\ÜØYÙK›ÛY\ÜØYÙQ›Û[Y\ÜØYÙUÚY[Y\ÜØYÙRZYÚY\ÜØYÙP›Þ]ÛœÈ]ÛœËY\ÜØYÙP›ÞXÛÛˆXÛÛ‹X[ÙÔ™\Ý[ØY™PÛÜÙJCBˆÃBˆX›S^[Ý][™[Ú[H™]ÈX›S^[Ý][™[ÈØÚÈHØÚÔÝ[K‘š[ÛÛ[[ÛÝ[HK›ÝÐÛÝ[HË˜XÚÐÛÛÜˆH\]ZYÛ\ÜÕ[YK•Ú[™ÝËX\™Ú[ˆHY[™Ë‘[\HNÃBˆÚ[ÛÛ[[”Ý[\ËY
+™]ÈÛÛ[[”Ý[JÚ^™U\K”\˜Ù[LŠJNÃBˆÚ[”›ÝÔÝ[\ËY
+™]È›ÝÔÝ[JÚ^™U\KXœÛÛ]KŠJNÃBˆÚ[”›ÝÔÝ[\ËY
+™]È›ÝÔÝ[JÚ^™U\K”\˜Ù[LŠJNÃBˆÚ[”›ÝÔÝ[\ËY
+™]È›ÝÔÝ[JÚ^™U\KXœÛÛ]KÌ‘ŠJNÃBƒBˆ[™[]P˜\ˆH™]È[™[ÈØÚÈHØÚÔÝ[K‘š[˜XÚÐÛÛÜˆH\]ZYÛ\ÜÕ[YK•Ú[™ÝÔ˜Z\ÙYY[™ÈH™]ÈY[™ÊN
+KX\™Ú[ˆHY[™Ë‘[\HNÃBˆX™[]HH™]ÈX™[È^HØ\[Û‹ØÚÈHØÚÔÝ[K‘š[^[YÛˆHÛÛ[[YÛ›Y[“ZYSY›ÛH™]È›Û
+”ÙYÛÙHRHÙ[ZX›Û‹Q‹›ÛÝ[K›Û
+K›Ü™PÛÛÜˆH\]ZYÛ\ÜÕ[YK”ÙXÛÛ™\žU^˜XÚÐÛÛÜˆH\]ZYÛ\ÜÕ[YK•Ú[™ÝÔ˜Z\ÙY]]Ñ[\Ú\ÈHYHNÃBˆÛ\ÜÐ]ÛˆÛÜÙHH™]ÈÛ\ÜÐ]ÛˆÈ^H°åÈ‹Ú^™HH™]ÈÚ^™JÍÌ
+KØÚÈHØÚÔÝ[K”šYÚ˜XÚÐÛÛÜˆH\]ZYÛ\ÜÕ[YK‘Û\ÜÒ[œÙ]›Ü™PÛÛÜˆH\]ZYÛ\ÜÕ[YK”ÙXÛÛ™\žU^›ÛH™]È›Û
+”ÙYÛÙHRH‹MQŠKÝ\œÛÜˆHÝ\œÛÜœË’[™XØÙ\ÜÚX›S˜[YHHØØ[^˜][Û‹”Z\Š[™ÝXYÙKÛÜÙH‹°ã›˜ÚYHŠHNÃBˆÛÜÙKÛXÚÈ
+ÏH[YØ]HÈX[ÙÔ™\Ý[HØY™PÛÜÙNÈÛÜÙJ
+NÈNÃBˆ]P˜\‹ÛÛ›ÛËY
+]JNÃBˆ]P˜\‹ÛÛ›ÛËY
+ÛÜÙJNÃBˆ]P˜\‹“[Ý\ÙQÝÛˆ
+ÏH[YØ]JØš™XÝÙ[™\‹[Ý\ÙQ]™[\™ÜÈJHÈYˆ
+K]ÛˆOH[Ý\ÙP]ÛœË“Y
+HÛ\ÜÕÚ[™ÝÑY™™XÝË™YÚ[•Ú[™ÝÑ˜YÊ\ÊNÈNÃBˆ]K“[Ý\ÙQÝÛˆ
+ÏH[YØ]JØš™XÝÙ[™\‹[Ý\ÙQ]™[\™ÜÈJHÈYˆ
+K]ÛˆOH[Ý\ÙP]ÛœË“Y
+HÛ\ÜÕÚ[™ÝÑY™™XÝË™YÚ[•Ú[™ÝÑ˜YÊ\ÊNÈNÃBˆÚ[ÛÛ›ÛËY
+]P˜\‹
+NÃBƒBˆ[™[›ÙHH™]È[™[ÈØÚÈHØÚÔÝ[K‘š[˜XÚÐÛÛÜˆH\]ZYÛ\ÜÕ[YK•Ú[™ÝË]]ÔØÜ›ÛHYKX\™Ú[ˆHY[™Ë‘[\HNÃBˆX™[Û\H™]ÈX™[È^HXÛÛ‘Û\
+XÛÛŠKØØ][ÛˆH™]ÈÚ[
+Œ‹Œ
+KÚ^™HH™]ÈÚ^™JÎÎ
+K^[YÛˆHÛÛ[[YÛ›Y[“ZYPÙ[\‹›ÛH™]È›Û
+”ÙYÛÙHRHÙ[ZX›Û‹NQ‹›ÛÝ[K›Û
+K›Ü™PÛÛÜˆHXÛÛÛÛÜŠXÛÛŠK˜XÚÐÛÛÜˆH\]ZYÛ\ÜÕ[YK•Ú[™ÝËXØÙ\ÜÚX›S˜[YHHXÛÛ“˜[YJXÛÛ‹[™ÝXYÙJHNÃBˆX™[^H™]ÈX™[È^HY\ÜØYÙKØØ][ÛˆH™]ÈÚ[
+ÍŒŠKÚ^™HH™]ÈÚ^™JY\ÜØYÙUÚYY\ÜØYÙRZYÚ
+K›ÛHY\ÜØYÙQ›Û›Ü™PÛÛÜˆH\]ZYÛ\ÜÕ[YK”ÙXÛÛ™\žU^˜XÚÐÛÛÜˆH\]ZYÛ\ÜÕ[YK•Ú[™ÝË\ÙS[™[[ÛšXÈH˜[ÙK]]Ñ[\Ú\ÈH˜[ÙKXØÙ\ÜÚX›T›ÛHHXØÙ\ÜÚX›T›ÛK”Ý]XÕ^NÃBˆ›ÙKÛÛ›ÛËY
+Û\
+NÃBˆ›ÙKÛÛ›ÛËY
+^
+NÃBˆÚ[ÛÛ›ÛËY
+›ÙKJNÃBƒBˆ[™[›ÛÝ\ˆH™]È[™[ÈØÚÈHØÚÔÝ[K‘š[Y[™ÈH™]ÈY[™ÊM‹MNM
+K˜XÚÐÛÛÜˆH\]ZYÛ\ÜÕ[YK•Ú[™ÝÔ˜Z\ÙYX\™Ú[ˆHY[™Ë‘[\HNÃBˆ›ÝÓ^[Ý][™[XÝ[ÛœÈH™]È›ÝÓ^[Ý][™[ÈØÚÈHØÚÔÝ[K”šYÚ]]ÔÚ^™HHYKÜ˜\ÛÛ[ÈH˜[ÙK›ÝÑ\™XÝ[ÛˆH›ÝÑ\™XÝ[Û‹”šYÚÓY˜XÚÐÛÛÜˆH\]ZYÛ\ÜÕ[YK•Ú[™ÝÔ˜Z\ÙYX\™Ú[ˆHY[™Ë‘[\HNÃBˆ\ÝÛ\ÜÐ]ÛˆÜ™X]YHÜ™X]P]ÛœÊ]ÛœË[™ÝXYÙJNÃBˆ›Ü™XXÚ
+Û\ÜÐ]Ûˆ]Ûˆ[ˆÜ™X]Y
+CBˆÃBˆ]Û‹“X\™Ú[ˆH™]ÈY[™ÊË
+NÃBˆXÝ[ÛœËÛÛ›ÛËY
+]ÛŠNÃBˆYˆ
+]Û‹‘X[ÙÔ™\Ý[OHš[X\žT™\Ý[
+]ÛœÊJHXØÙ\]ÛˆH]ÛŽÃBˆYˆ
+]Û‹‘X[ÙÔ™\Ý[OHØY™PÛÜÙJHØ[˜Ù[]ÛˆH]ÛŽÃBˆCBˆ›ÛÝ\‹ÛÛ›ÛËY
+XÝ[ÛœÊNÃBˆÚ[ÛÛ›ÛËY
+›ÛÝ\‹ŠNÃBˆÛÛ›ÛËY
+Ú[
+NÃBˆCBƒBˆš]˜]HÝ]XÈ\ÝÛ\ÜÐ]ÛˆÜ™X]P]ÛœÊY\ÜØYÙP›Þ]ÛœÈ]ÛœË\[™ÝXYÙH[™ÝXYÙJCBˆÃBˆ\ÝÛ\ÜÐ]Ûˆ™\Ý[H™]È\ÝÛ\ÜÐ]ÛŠ
+NÃBˆX[ÙÔ™\Ý[×H˜[Y\ÎÃBˆÝÚ]Ú
+]ÛœÊCBˆÃBˆØ\ÙHY\ÜØYÙP›Þ]ÛœË“ÒÐØ[˜Ù[ˆ˜[Y\ÈH™]Ö×HÈX[ÙÔ™\Ý[“ÒËX[ÙÔ™\Ý[Ø[˜Ù[NÈœ™XZÎÃBˆØ\ÙHY\ÜØYÙP›Þ]ÛœË–Y\Ó›Îˆ˜[Y\ÈH™]Ö×HÈX[ÙÔ™\Ý[–Y\ËX[ÙÔ™\Ý[“›ÈNÈœ™XZÎÃBˆØ\ÙHY\ÜØYÙP›Þ]ÛœË–Y\Ó›ÐØ[˜Ù[ˆ˜[Y\ÈH™]Ö×HÈX[ÙÔ™\Ý[–Y\ËX[ÙÔ™\Ý[“›ËX[ÙÔ™\Ý[Ø[˜Ù[NÈœ™XZÎÃBˆØ\ÙHY\ÜØYÙP›Þ]ÛœË”™]žPØ[˜Ù[ˆ˜[Y\ÈH™]Ö×HÈX[ÙÔ™\Ý[”™]žKX[ÙÔ™\Ý[Ø[˜Ù[NÈœ™XZÎÃBˆØ\ÙHY\ÜØYÙP›Þ]ÛœËX›Ü™]žRYÛ›Ü™Nˆ˜[Y\ÈH™]Ö×HÈX[ÙÔ™\Ý[X›ÜX[ÙÔ™\Ý[”™]žKX[ÙÔ™\Ý[’YÛ›Ü™HNÈœ™XZÎÃBˆY˜][ˆ˜[Y\ÈH™]Ö×HÈX[ÙÔ™\Ý[“ÒÈNÈœ™XZÎÃBˆCBˆX[ÙÔ™\Ý[š[X\žHHš[X\žT™\Ý[
+]ÛœÊNÃBˆ›Ü™XXÚ
+X[ÙÔ™\Ý[˜[YH[ˆ˜[Y\ÊCBˆÃBˆ›ÛÛ\Ôš[X\žHH˜[YHOHš[X\žNÃBˆÛ\ÜÐ]Ûˆ]ÛˆH™]ÈÛ\ÜÐ]ÛƒBˆÃBˆ˜[YHH›Y\ÜØYÙHˆ
+È˜[YH
+È]Ûˆ‹Bˆ^H]Û•^
+˜[YK[™ÝXYÙJKBˆÚ^™HH™]ÈÚ^™J˜[YHOHX[ÙÔ™\Ý[Ø[˜Ù[ÈLˆM‹Î
+KBˆX[ÙÔ™\Ý[H˜[YKBˆ˜XÚÐÛÛÜˆH\Ôš[X\žHÈ\]ZYÛ\ÜÕ[YK”Ø\\™Hˆ\]ZYÛ\ÜÕ[YK‘Û\ÜÒ[œÙ]Bˆ›Ü™PÛÛÜˆH\Ôš[X\žHÈÛÛÜ‹‘œ›ÛP\™ØŠKMK
+Hˆ\]ZYÛ\ÜÕ[YK•^Bˆ›ÛH™]È›Û
+”ÙYÛÙHRHÙ[ZX›Û‹Q‹\Ôš[X\žHÈ›ÛÝ[K›Ûˆ›ÛÝ[K”™YÝ[\ŠKBˆÝ\œÛÜˆHÝ\œÛÜœË’[™BˆXØÙ\ÜÚX›S˜[YHH]Û•^
+˜[YK[™ÝXYÙJCBˆNÃBˆ™\Ý[Y
+]ÛŠNÃBˆCBˆ™]\›ˆ™\Ý[ÃBˆCBƒBˆš]˜]HÝ]XÈX[ÙÔ™\Ý[š[X\žT™\Ý[
+Y\ÜØYÙP›Þ]ÛœÈ]ÛœÊCBˆÃBˆÝÚ]Ú
+]ÛœÊCBˆÃBˆØ\ÙHY\ÜØYÙP›Þ]ÛœË–Y\Ó›ÎƒBˆØ\ÙHY\ÜØYÙP›Þ]ÛœË–Y\Ó›ÐØ[˜Ù[ˆ™]\›ˆX[ÙÔ™\Ý[–Y\ÎÃBˆØ\ÙHY\ÜØYÙP›Þ]ÛœË”™]žPØ[˜Ù[ˆ™]\›ˆX[ÙÔ™\Ý[”™]žNÃBˆØ\ÙHY\ÜØYÙP›Þ]ÛœËX›Ü™]žRYÛ›Ü™Nˆ™]\›ˆX[ÙÔ™\Ý[”™]žNÃBˆY˜][ˆ™]\›ˆX[ÙÔ™\Ý[“ÒÎÃBˆCBˆCBƒBˆš]˜]HÝ]XÈX[ÙÔ™\Ý[ØY™PÛÜÙT™\Ý[
+Y\ÜØYÙP›Þ]ÛœÈ]ÛœÊCBˆÃBˆÝÚ]Ú
+]ÛœÊCBˆÃBˆØ\ÙHY\ÜØYÙP›Þ]ÛœË–Y\Ó›Îˆ™]\›ˆX[ÙÔ™\Ý[“›ÎÃBˆØ\ÙHY\ÜØYÙP›Þ]ÛœË–Y\Ó›ÐØ[˜Ù[ƒBˆØ\ÙHY\ÜØYÙP›Þ]ÛœË“ÒÐØ[˜Ù[ƒBˆØ\ÙHY\ÜØYÙP›Þ]ÛœË”™]žPØ[˜Ù[ˆ™]\›ˆX[ÙÔ™\Ý[Ø[˜Ù[ÃBˆØ\ÙHY\ÜØYÙP›Þ]ÛœËX›Ü™]žRYÛ›Ü™Nˆ™]\›ˆX[ÙÔ™\Ý[X›ÜÃBˆY˜][ˆ™]\›ˆX[ÙÔ™\Ý[“ÒÎÃBˆCBˆCBƒBˆš]˜]HÝ]XÈÝš[™È]Û•^
+X[ÙÔ™\Ý[™\Ý[\[™ÝXYÙH[™ÝXYÙJCBˆÃBˆ›ÛÛ›ÈH[™ÝXYÙHOH\[™ÝXYÙK”›ÛX[šX[ŽÃBˆÝÚ]Ú
+™\Ý[
+CBˆÃBˆØ\ÙHX[ÙÔ™\Ý[–Y\Îˆ™]\›ˆØØ[^˜][Û‹”Z\Š[™ÝXYÙK–Y\È‹‘HŠNÃBˆØ\ÙHX[ÙÔ™\Ý[“›Îˆ™]\›ˆØØ[^˜][Û‹”Z\Š[™ÝXYÙK“›È‹“HŠNÃBˆØ\ÙHX[ÙÔ™\Ý[Ø[˜Ù[ˆ™]\›ˆØØ[^˜][Û‹‘Ù]
+[™ÝXYÙKØ[˜Ù[ŠNÃBˆØ\ÙHX[ÙÔ™\Ý[”™]žNˆ™]\›ˆØØ[^˜][Û‹”Z\Š[™ÝXYÙK”™]žH‹”™pë›˜ÙX\˜ñ ÈŠNÃBˆØ\ÙHX[ÙÔ™\Ý[X›Üˆ™]\›ˆØØ[^˜][Û‹”Z\Š[™ÝXYÙKX›Ü‹X˜[™Û™X^± ÈŠNÃBˆØ\ÙHX[ÙÔ™\Ý[’YÛ›Ü™Nˆ™]\›ˆØØ[^˜][Û‹”Z\Š[™ÝXYÙK’YÛ›Ü™H‹’YÛ›Ü± ÈŠNÃBˆY˜][ˆ™]\›ˆ›ÈÈ“ÒÈˆˆ“ÒÈŽÃBˆCBˆCBƒBˆš]˜]HÝ]XÈÝš[™ÈXÛÛ‘Û\
+Y\ÜØYÙP›ÞXÛÛˆXÛÛŠCBˆÃBˆYˆ
+XÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹•Ø\›š[™ÈXÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹‘^Û[X][ÛŠH™]\›ˆˆHŽÃBˆYˆ
+XÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹‘\œ›ÜˆXÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹’[™XÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹”ÝÜ
+H™]\›ˆ°åÈŽÃBˆYˆ
+XÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹”]Y\Ý[ÛŠH™]\›ˆÈŽÃBˆ™]\›ˆšHŽÃBˆCBƒBˆš]˜]HÝ]XÈÛÛÜˆXÛÛÛÛÜŠY\ÜØYÙP›ÞXÛÛˆXÛÛŠCBˆÃBˆYˆ
+XÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹•Ø\›š[™ÈXÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹‘^Û[X][ÛŠH™]\›ˆ\]ZYÛ\ÜÕ[YK•Ø\›š[™ÎÃBˆYˆ
+XÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹‘\œ›ÜˆXÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹’[™XÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹”ÝÜ
+H™]\›ˆ\]ZYÛ\ÜÕ[YK‘[™Ù\ŽÃBˆYˆ
+XÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹”]Y\Ý[ÛŠH™]\›ˆ\]ZYÛ\ÜÕ[YK”Ø\\™NÃBˆ™]\›ˆ\]ZYÛ\ÜÕ[YK‘ÛÛÙÃBˆCBƒBˆš]˜]HÝ]XÈÝš[™ÈXÛÛ“˜[YJY\ÜØYÙP›ÞXÛÛˆXÛÛ‹\[™ÝXYÙH[™ÝXYÙJCBˆÃBˆ›ÛÛ›ÈH[™ÝXYÙHOH\[™ÝXYÙK”›ÛX[šX[ŽÃBˆYˆ
+XÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹•Ø\›š[™ÈXÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹‘^Û[X][ÛŠH™]\›ˆØØ[^˜][Û‹”Z\Š[™ÝXYÙK•Ø\›š[™È‹]™\\ÛY[ŠNÃBˆYˆ
+XÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹‘\œ›ÜˆXÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹’[™XÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹”ÝÜ
+H™]\›ˆØØ[^˜][Û‹”Z\Š[™ÝXYÙK‘\œ›Üˆ‹‘\›Ø\™HŠNÃBˆYˆ
+XÛÛˆOHY\ÜØYÙP›ÞXÛÛ‹”]Y\Ý[ÛŠH™]\›ˆØØ[^˜][Û‹”Z\Š[™ÝXYÙK”]Y\Ý[Ûˆ‹°ã›™X˜\™HŠNÃBˆ™]\›ˆØØ[^˜][Û‹”Z\Š[™ÝXYÙK’[™›Ü›X][Ûˆ‹’[™›Ü›Xr&ÚYHŠNÃBˆCBƒBˆš]˜]HÝ]XÈÚ^™HÙ]ÛÜšÚ[™Ð\™XTÚ^™JUÚ[ŒÌ•Ú[™ÝÈÝÛ™\ŠCBˆÃBˆÛÛ›ÛÛÛ›ÛHÝÛ™\ˆ\ÈÛÛ›ÛÃBˆØÜ™Y[ˆØÜ™Y[ˆHÛÛ›ÛOH[	‰ˆÛÛ›Û’\Ò[™PÜ™X]YÈØÜ™Y[‹‘œ›ÛPÛÛ›Û
+ÛÛ›Û
+HˆØÜ™Y[‹”š[X\žTØÜ™Y[ŽÃBˆ™]\›ˆØÜ™Y[ˆOH[È™]ÈÚ^™JLÍŽ
+HˆØÜ™Y[‹•ÛÜšÚ[™Ð\™XK”Ú^™NÃBˆCBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈ]]ÔØÜ›ÛÚY[š[\ˆˆSY\ÜØYÙQš[\ƒBˆÃBˆš]˜]HÛÛœÝ[ÛS[Ý\ÙUÚY[HŒNÃBˆš]˜]H™XYÛ›HXÝ[Û˜\žOØÜ›ÛX›PÛÛ›Û[ˆÚY[™[XZ[™\œÈH™]ÈXÝ[Û˜\žOØÜ›ÛX›PÛÛ›Û[Š
+NÃBˆš]˜]H™XYÛ›HXÝ[Û˜\žO]QÜšYšY]Ë[ˆÜšY™[XZ[™\œÈH™]ÈXÝ[Û˜\žO]QÜšYšY]Ë[Š
+NÃBƒBˆX›XÈ›ÛÛ™Qš[\“Y\ÜØYÙJ™YˆY\ÜØYÙHY\ÜØYÙJCBˆÃBˆYˆ
+Y\ÜØYÙK“\ÙÈOHÛS[Ý\ÙUÚY[
+H™]\›ˆ˜[ÙNÃBˆÚ[Ú[\ˆHÛÛ›Û“[Ý\ÙTÜÚ][ÛŽÃBˆ›Ü›HXÝ]™HH›Ü›KXÝ]™Q›Ü›NÃBˆ]QÜšYšY]ÈÜšYHXÝ]™HOH[	‰ˆXÝ]™K•š\ÚX›HÈš[™]QÜšYšY]Ð]
+XÝ]™KÚ[\ŠHˆ[ÃBˆYˆ
+ÜšYOH[
+CBˆÃBˆ›Üˆ
+[HH\XØ][Û‹“Ü[‘›Ü›\ËÛÝ[HNÈHH	‰ˆÜšYOH[ÈKKJCBˆÃBˆ›Ü›H›Ü›HH\XØ][Û‹“Ü[‘›Ü›\ÖÚWNÃBˆYˆ
+›Ü›HOHXÝ]™H	‰ˆ›Ü›K•š\ÚX›JHÜšYHš[™]QÜšYšY]Ð]
+›Ü›KÚ[\ŠNÃBˆCBˆCBƒBˆËÈ]QÜšYšY]ÈÝÛœÈHÙ\\˜]H˜]]™HØÜ›Û˜\‹ˆ›Ý]HÚY[[œ]È]BˆËÈ™Y›Ü™HHÝ]\ˆ]]ÔØÜ›ÛYÙHÙ]ÈHÚ[˜ÙHÈÛÛœÝ[YHHY\ÜØYÙKƒBˆYˆ
+ÜšYOH[	‰ˆÜšY”›ÝÜËÛÝ[ˆÜšY‘\Ü^YY›ÝÐÛÝ[
+˜[ÙJJCBˆÃBˆ[ÜšY[HH[˜ÚXÚÙY
+
+ÚÜ
+J
+Y\ÜØYÙK•Ô\˜[K•Ò[
+
+HˆMŠH	ˆ™™™ŠJNÃBˆ[ÚY[[HHX]“X^
+KÞ\Ý[R[™›Ü›X][Û‹“[Ý\ÙUÚY[ØÜ›Û[JNÃBˆ[™[XZ[™\ŽÃBˆÜšY™[XZ[™\œË•žQÙ]˜[YJÜšYÝ]™[XZ[™\ŠNÃBˆ[XØÝ[][]YHÜšY[H
+È™[XZ[™\ŽÃBˆ[›ÝÚ\ÈHXØÝ[][]YÈÚY[[NÃBˆÜšY™[XZ[™\œÖÙÜšYHHXØÝ[][]Y	HÚY[[NÃBˆ[ÜšY[™\ÈHÞ\Ý[R[™›Ü›X][Û‹“[Ý\ÙUÚY[ØÜ›Û[™\ÎÃBˆYˆ
+ÜšY[™\ÈH
+HÜšY[™\ÈHÎÃBˆ[Ý\œ™[HX]“X^
+ÜšY‘š\œÝ\Ü^YYØÜ›Û[™Ô›ÝÒ[™^
+NÃBˆ[š\ÚX›T›ÝÜÈHX]“X^
+KÜšY‘\Ü^YY›ÝÐÛÝ[
+˜[ÙJJNÃBˆ[X^[][HHX]“X^
+ÜšY”›ÝÜËÛÝ[Hš\ÚX›T›ÝÜÊNÃBˆ[™^HX]“X^
+X]“Z[ŠX^[][KÝ\œ™[H›ÝÚ\È
+ˆÜšY[™\ÊJNÃBˆYˆ
+™^OHÝ\œ™[
+CBˆÃBˆžHÈÜšY‘š\œÝ\Ü^YYØÜ›Û[™Ô›ÝÒ[™^H™^È™]\›ˆYNÈCBˆØ]Ú
+[˜[YÜ\˜][Û‘^Ù\[ÛŠHÈ™]\›ˆ˜[ÙNÈCBˆCBˆCBƒBˆ[[HH[˜ÚXÚÙY
+
+ÚÜ
+J
+Y\ÜØYÙK•Ô\˜[K•Ò[
+
+HˆMŠH	ˆ™™™ŠJNÃBˆYˆ
+[HOH
+H™]\›ˆ˜[ÙNÃBˆ\ÝØÜ›ÛX›PÛÛ›ÛˆØÜ›ÛX›\ÈH™]È\ÝØÜ›ÛX›PÛÛ›ÛŠ
+NÃBˆYˆ
+XÝ]™HOH[	‰ˆXÝ]™K•š\ÚX›JHš[™ØÜ›ÛX›\Ð]
+XÝ]™KÚ[\‹ØÜ›ÛX›\ÊNÃBˆYˆ
+ØÜ›ÛX›\ËÛÝ[OH
+CBˆÃBˆ›Üˆ
+[HH\XØ][Û‹“Ü[‘›Ü›\ËÛÝ[HNÈHH	‰ˆØÜ›ÛX›\ËÛÝ[OHÈKKJCBˆÃBˆ›Ü›H›Ü›HH\XØ][Û‹“Ü[‘›Ü›\ÖÚWNÃBˆYˆ
+›Ü›HOHXÝ]™H	‰ˆ›Ü›K•š\ÚX›JHš[™ØÜ›ÛX›\Ð]
+›Ü›KÚ[\‹ØÜ›ÛX›\ÊNÃBˆCBˆCBˆYˆ
+ØÜ›ÛX›\ËÛÝ[OH
+H™]\›ˆ˜[ÙNÃBˆ[[™\ÈHÞ\Ý[R[™›Ü›X][Û‹“[Ý\ÙUÚY[ØÜ›Û[™\ÎÃBˆYˆ
+[™\ÈOH
+H™]\›ˆ˜[ÙNÃBˆ›Ü™XXÚ
+ØÜ›ÛX›PÛÛ›ÛØÜ›ÛX›H[ˆØÜ›ÛX›\ÊCBˆÃBˆYˆ
+[™\È
+H[™\ÈHX]“X^
+KØÜ›ÛX›KÛY[Ú^™K’ZYÚÈŒ
+NÃBˆ[™[XZ[™\ŽÃBˆÚY[™[XZ[™\œË•žQÙ]˜[YJØÜ›ÛX›KÝ]™[XZ[™\ŠNÃBˆ[Ý\œ™[HHX]“X^
+\ØÜ›ÛX›K]]ÔØÜ›ÛÜÚ][Û‹–JNÃBˆ[X^[][VHHX]“X^
+ØÜ›ÛX›K‘\Ü^T™XÝ[™ÛK’ZYÚHØÜ›ÛX›KÛY[Ú^™K’ZYÚ
+NÃBˆ[™^HHØ[Ý[]S™^™\XØ[Ù™œÙ]
+Ý\œ™[KX^[][VK[K[™\ËBˆX]“X^
+KÞ\Ý[R[™›Ü›X][Û‹“[Ý\ÙUÚY[ØÜ›Û[JK™Yˆ™[XZ[™\ŠNÃBˆÚY[™[XZ[™\œÖÜØÜ›ÛX›WHH™[XZ[™\ŽÃBˆYˆ
+™^HOHÝ\œ™[JHÛÛ[YNÃBˆ[Ý\œ™[HX]“X^
+\ØÜ›ÛX›K]]ÔØÜ›ÛÜÚ][Û‹–
+NÃBˆØÜ›ÛX›K]]ÔØÜ›ÛÜÚ][ÛˆH™]ÈÚ[
+Ý\œ™[™^JNÃBˆ™]\›ˆYNÃBˆCBˆ™]\›ˆ˜[ÙNÃBˆCBƒBˆ[\›˜[Ý]XÈ[Ø[Ý[]S™^™\XØ[Ù™œÙ]
+[Ý\œ™[[X^[][K[[K[[™\Ë[ÚY[[K™Yˆ[™[XZ[™\ŠCBˆÃBˆYˆ
+[HOH[™\ÈH
+H™]\›ˆX]“X^
+X]“Z[ŠX]“X^
+X^[][JKÝ\œ™[
+JNÃBˆÚY[[HHX]“X^
+KÚY[[JNÃBˆÛ™ÈØØ[Y[HH
+Û™ÊY[H
+ˆ[™\È
+ˆŒ
+È™[XZ[™\ŽÃBˆ[^[[HH
+[
+JØØ[Y[HÈÚY[[JNÃBˆ™[XZ[™\ˆH
+[
+JØØ[Y[H	HÚY[[JNÃBˆ™]\›ˆX]“X^
+X]“Z[ŠX]“X^
+X^[][JKÝ\œ™[H^[[JJNÃBˆCBƒBˆš]˜]HÝ]XÈ›ÚYš[™ØÜ›ÛX›\Ð]
+ÛÛ›ÛÛÛ›ÛÚ[Ú[\‹\ÝØÜ›ÛX›PÛÛ›Ûˆ™\Ý[ÊCBˆÃBˆYˆ
+ÛÛ›ÛOH[ÛÛ›Û’\Ñ\ÜÜÙYXÛÛ›Û•š\ÚX›HBˆXÛÛ›Û”™XÝ[™ÛUÔØÜ™Y[ŠÛÛ›ÛÛY[™XÝ[™ÛJKÛÛZ[œÊÚ[\ŠJH™]\›ŽÃBƒBˆØÜ›ÛX›PÛÛ›ÛØ[™Y]HHÛÛ›Û\ÈØÜ›ÛX›PÛÛ›ÛÃBˆYˆ
+Ø[™Y]HOH[	‰ˆ
+XØ[™Y]K]]ÔØÜ›ÛBˆ
+XØ[™Y]K•™\XØ[ØÜ›Û•š\ÚX›H	‰ˆØ[™Y]K‘\Ü^T™XÝ[™ÛK’ZYÚHØ[™Y]KÛY[Ú^™K’ZYÚ
+JJHØ[™Y]HH[ÃBˆ›Ü™XXÚ
+ÛÛ›ÛÚ[[ˆÛÛ›ÛÛÛ›ÛÊCBˆš[™ØÜ›ÛX›\Ð]
+Ú[Ú[\‹™\Ý[ÊNÃBˆYˆ
+Ø[™Y]HOH[
+H™\Ý[ËY
+Ø[™Y]JNÃBˆCBƒBˆš]˜]HÝ]XÈ]QÜšYšY]Èš[™]QÜšYšY]Ð]
+ÛÛ›ÛÛÛ›ÛÚ[Ú[\ŠCBˆÃBˆYˆ
+ÛÛ›ÛOH[ÛÛ›Û’\Ñ\ÜÜÙYXÛÛ›Û•š\ÚX›HBˆXÛÛ›Û”™XÝ[™ÛUÔØÜ™Y[ŠÛÛ›ÛÛY[™XÝ[™ÛJKÛÛZ[œÊÚ[\ŠJH™]\›ˆ[ÃBˆ]QÜšYšY]ÈØ[™Y]HHÛÛ›Û\È]QÜšYšY]ÎÃBˆ›Ü™XXÚ
+ÛÛ›ÛÚ[[ˆÛÛ›ÛÛÛ›ÛÊCBˆÃBˆ]QÜšYšY]È™\ÝYHš[™]QÜšYšY]Ð]
+Ú[Ú[\ŠNÃBˆYˆ
+™\ÝYOH[
+HØ[™Y]HH™\ÝYÃBˆCBˆ™]\›ˆØ[™Y]NÃBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈ\]ZY˜XÚÙ›Ü[™[ˆ[™[BˆÃBˆX›XÈ\]ZY˜XÚÙ›Ü[™[
+
+CBˆÃBˆÝX›PY™™\™YHYNÃBˆÙ]Ý[JÛÛ›ÛÝ[\Ë“Ü[Z^™YÝX›PY™™\ˆÛÛ›ÛÝ[\Ë”™\Ú^™T™Y˜]ËYJNÃBˆ˜XÚÐÛÛÜˆH\]ZYÛ\ÜÕ[YK•Ú[™ÝÎÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[˜XÚÙÜ›Ý[™
+Z[]™[\™ÜÈJCBˆÃBˆYˆ
+ÛY[Ú^™K•ÚYˆÛY[Ú^™K’ZYÚŠH™]\›ŽÃBˆK‘Ü˜\XÜË”Û[ÛÝ[™Ó[ÙHHÛ[ÛÝ[™Ó[ÙK’YÚ]X[]NÃBˆ™XÝ[™ÛH›Ý[™ÈHÛY[™XÝ[™ÛNÃBˆ\Ú[™È
+[™X\‘Ü˜YY[œ\Ú˜\ÙS^Y\ˆH™]È[™X\‘Ü˜YY[œ\Ú
+›Ý[™ËÛÛÜ‹‘œ›ÛP\™ØŠKL
+KÛÛÜ‹‘œ›ÛP\™ØŠŒŒ‹
+KQŠJCBˆK‘Ü˜\XÜË‘š[™XÝ[™ÛJ˜\ÙS^Y\‹›Ý[™ÊNÃBˆZ[ÛÝÊK‘Ü˜\XÜË™]È™XÝ[™ÛJ
+[
+J›Ý[™Ë•ÚY
+ˆ
+KJ[
+J›Ý[™Ë’ZYÚ
+ˆŒN
+K
+[
+J›Ý[™Ë•ÚY
+ˆŒŠK
+[
+J›Ý[™Ë’ZYÚ
+ˆÌ
+JKÛÛÜ‹‘œ›ÛP\™ØŠ‹MÎNLŒŠJNÃBˆZ[ÛÝÊK‘Ü˜\XÜË™]È™XÝ[™ÛJJ[
+J›Ý[™Ë•ÚY
+ˆŒŽ
+K
+[
+J›Ý[™Ë’ZYÚ
+ˆLŠK
+[
+J›Ý[™Ë•ÚY
+ˆŒŠK
+[
+J›Ý[™Ë’ZYÚ
+ˆŒŠJKÛÛÜ‹‘œ›ÛP\™ØŠKLL‹LLÍÊJNÃBˆCBƒBˆš]˜]HÝ]XÈ›ÚYZ[ÛÝÊÜ˜\XÜÈÜ˜\XÜË™XÝ[™ÛH™XÝÛÛÜˆÙ[\ŠCBˆÃBˆYˆ
+™XÝ•ÚYˆ™XÝ’ZYÚŠH™]\›ŽÃBˆ\Ú[™È
+Ü˜\XÜÔ]]H™]ÈÜ˜\XÜÔ]
+
+JCBˆÃBˆ]Y[\ÙJ™XÝ
+NÃBˆ\Ú[™È
+]Ü˜YY[œ\ÚÛÝÈH™]È]Ü˜YY[œ\Ú
+]
+JCBˆÃBˆÛÝËÙ[\ÛÛÜˆHÙ[\ŽÃBˆÛÝË”Ý\œ›Ý[™ÛÛÜœÈH™]ÈÛÛÜ–×HÈÛÛÜ‹‘œ›ÛP\™ØŠÙ[\‹”‹Ù[\‹‘ËÙ[\‹ŠHNÃBˆÜ˜\XÜË‘š[[\ÙJÛÝË™XÝ
+NÃBˆCBˆCBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈÝ]\ÑÝÛÛ›ÛˆÛÛ›ÛBˆÃBˆ[\›˜[ÛÛÜˆÛÛÜˆH\]ZYÛ\ÜÕ[YK‘ÛÛÙÃBƒBˆ[\›˜[Ý]\ÑÝÛÛ›Û
+
+CBˆÃBˆÝX›PY™™\™YHYNÃBˆÙ]Ý[JÛÛ›ÛÝ[\Ë•\Ù\”Z[ÛÛ›ÛÝ[\Ë[Z[[™Ò[•ÛTZ[ÛÛ›ÛÝ[\Ë“Ü[Z^™YÝX›PY™™\ˆÛÛ›ÛÝ[\Ë”™\Ú^™T™Y˜]ÈÛÛ›ÛÝ[\Ë”Ý\ÜÕ˜[œÜ\™[˜XÚÐÛÛÜ‹YJNÃBˆ˜XÚÐÛÛÜˆHÛÛÜ‹•˜[œÜ\™[ÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[
+Z[]™[\™ÜÈJCBˆÃBˆ˜\ÙK“Û”Z[
+JNÃBˆK‘Ü˜\XÜË”Û[ÛÝ[™Ó[ÙHHÛ[ÛÝ[™Ó[ÙK[P[X\ÎÃBˆ™XÝ[™ÛH›Ý[™ÈH™]È™XÝ[™ÛJ‹‹X]“X^
+KÛY[Ú^™K•ÚYHJKX]“X^
+KÛY[Ú^™K’ZYÚHJJNÃBˆ\Ú[™È
+ÛÛYœ\ÚÛÝÈH™]ÈÛÛYœ\Ú
+ÛÛÜ‹‘œ›ÛP\™ØŠ‹ÛÛÜŠJJCBˆ\Ú[™È
+ÛÛYœ\ÚÝH™]ÈÛÛYœ\Ú
+ÛÛÜŠJCBˆ\Ú[™È
+[ˆYÙHH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠŒLÛÛÜŠKQŠJCBˆÃBˆK‘Ü˜\XÜË‘š[[\ÙJÛÝË›Ý[™ÊNÃBˆ™XÝ[™ÛHÛÜ™HH™]È™XÝ[™ÛJ›Ý[™Ë–
+È›Ý[™Ë•ÚYÈ›Ý[™Ë–H
+È›Ý[™Ë’ZYÚÈX]“X^
+K›Ý[™Ë•ÚYÈŠKX]“X^
+K›Ý[™Ë’ZYÚÈŠJNÃBˆK‘Ü˜\XÜË‘š[[\ÙJÝÛÜ™JNÃBˆK‘Ü˜\XÜË‘˜]Ñ[\ÙJYÙKÛÜ™JNÃBˆCBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈÛÛ›™XÝ[Û”Ý]\ÑÛÝÈˆÛÛ›ÛBˆÃBˆš]˜]H›ÛÛÛÛ›™XÝYÃBˆ[\›˜[›ÛÛÛÛ›™XÝYÈÙ]È™]\›ˆÛÛ›™XÝYÈHÙ]ÈÛÛ›™XÝYH˜[YNÈ[˜[Y]J
+NÈHCBƒBˆ[\›˜[ÛÛ›™XÝ[Û”Ý]\ÑÛÝÊ
+CBˆÃBˆÝX›PY™™\™YHYNÃBˆÙ]Ý[JÛÛ›ÛÝ[\Ë•\Ù\”Z[ÛÛ›ÛÝ[\Ë[Z[[™Ò[•ÛTZ[ÛÛ›ÛÝ[\Ë“Ü[Z^™YÝX›PY™™\ˆÛÛ›ÛÝ[\Ë”™\Ú^™T™Y˜]ÈÛÛ›ÛÝ[\Ë”Ý\ÜÕ˜[œÜ\™[˜XÚÐÛÛÜ‹YJNÃBˆ˜XÚÐÛÛÜˆHÛÛÜ‹•˜[œÜ\™[ÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[
+Z[]™[\™ÜÈJCBˆÃBˆ˜\ÙK“Û”Z[
+JNÃBˆK‘Ü˜\XÜË”Û[ÛÝ[™Ó[ÙHHÛ[ÛÝ[™Ó[ÙK[P[X\ÎÃBˆ›Ø]ÚYHHX]“Z[ŠÛY[Ú^™K•ÚYÛY[Ú^™K’ZYÚ
+H
+ˆŽŽÃBˆ›Ø]H
+ÛY[Ú^™K•ÚYHÚYJHÈ‘‹HH
+ÛY[Ú^™K’ZYÚHÚYJHÈ‘ŽÃBˆÛÛÜˆÈHÛÛ›™XÝYÈ\]ZYÛ\ÜÕ[YK‘ÛÛÙˆ\]ZYÛ\ÜÕ[YK”Ø\\™NÃBˆ\Ú[™È
+ÛÛYœ\ÚÝ]\ˆH™]ÈÛÛYœ\Ú
+ÛÛÜ‹‘œ›ÛP\™ØŠMKÊJJCBˆ\Ú[™È
+[ˆ[ÈH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠŒ‹ÊKLÑŠJCBˆ\Ú[™È
+[ˆš[™ÈH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠŒKÊK‘ŠJCBˆ\Ú[™È
+ÛÛYœ\ÚÛÜ™HH™]ÈÛÛYœ\Ú
+ÛÛÜ‹‘œ›ÛP\™ØŠÎÊJJCBˆ\Ú[™È
+[ˆÚXÚÈH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠŒÍ‹ÛÛ›™XÝYÈMÍˆŒLKÛÛ›™XÝYÈMHˆŒÌKMJKŠJCBˆÃBˆK‘Ü˜\XÜË‘š[[\ÙJÝ]\‹HL‹HHL‹ÚYH
+ÈÚYH
+È
+NÃBˆK‘Ü˜\XÜË‘˜]Ñ[\ÙJ[Ë
+ÈKH
+ÈKÚYHHLÚYHHL
+NÃBˆK‘Ü˜\XÜË‘š[[\ÙJÛÜ™K
+ÈH
+ÈÚYHHM‹ÚYHHMŠNÃBˆK‘Ü˜\XÜË‘˜]Ñ[\ÙJš[™Ë
+ÈKH
+ÈKÚYHHLÚYHHL
+NÃBˆYˆ
+ÛÛ›™XÝY
+CBˆÃBˆÚ[ˆHH™]ÈÚ[Š
+ÈÚYH
+ˆŒÌ‹H
+ÈÚYH
+ˆL‘ŠNÃBˆÚ[ˆˆH™]ÈÚ[Š
+ÈÚYH
+ˆQ‹H
+ÈÚYH
+ˆ‘ŠNÃBˆÚ[ˆÈH™]ÈÚ[Š
+ÈÚYH
+ˆÌÑ‹H
+ÈÚYH
+ˆŒÍ‘ŠNÃBˆK‘Ü˜\XÜË‘˜]Ó[™\ÊÚXÚË™]Ö×HÈK‹ÈJNÃBˆCBˆ[ÙCBˆÃBˆ\Ú[™È
+[ˆ\ÚH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠŒŒÊKÑŠJCBˆK‘Ü˜\XÜË‘˜]Ð\˜Ê\Ú
+ÈÚYH
+ˆŒŽQ‹H
+ÈÚYH
+ˆŒŽQ‹ÚYH
+ˆ‘‹ÚYH
+ˆ‘‹ŒKL
+NÃBˆCBˆCBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈÚYX˜\•Ø]™PÛÛ›ÛˆÛÛ›ÛBˆÃBˆ[\›˜[ÚYX˜\•Ø]™PÛÛ›Û
+
+CBˆÃBˆÝX›PY™™\™YHYNÃBˆÙ]Ý[JÛÛ›ÛÝ[\Ë•\Ù\”Z[ÛÛ›ÛÝ[\Ë[Z[[™Ò[•ÛTZ[ÛÛ›ÛÝ[\Ë“Ü[Z^™YÝX›PY™™\ˆÛÛ›ÛÝ[\Ë”™\Ú^™T™Y˜]ÈÛÛ›ÛÝ[\Ë”Ý\ÜÕ˜[œÜ\™[˜XÚÐÛÛÜ‹YJNÃBˆ˜XÚÐÛÛÜˆHÛÛÜ‹•˜[œÜ\™[ÃBˆ[˜X›YH˜[ÙNÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[
+Z[]™[\™ÜÈJCBˆÃBˆ˜\ÙK“Û”Z[
+JNÃBˆK‘Ü˜\XÜË”Û[ÛÝ[™Ó[ÙHHÛ[ÛÝ[™Ó[ÙK[P[X\ÎÃBˆ™XÝ[™ÛH›Ý[™ÈHÛY[™XÝ[™ÛNÃBˆ\Ú[™È
+Ü˜\XÜÔ]ÛÝÔ]HÜ™X]QÛÝÑ[\ÙJ›Ý[™ÊJCBˆ\Ú[™È
+]Ü˜YY[œ\ÚÛÝÈH™]È]Ü˜YY[œ\Ú
+ÛÝÔ]
+JCBˆ\Ú[™È
+[ˆ\Ý[H™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠ‹MLË
+K‘ŠJCBˆ\Ú[™È
+[ˆ™X\ˆH™]È[ŠÛÛÜ‹‘œ›ÛP\™ØŠLLLMLKMJKKŠJCBˆÃBˆÛÝËÙ[\ÛÛÜˆHÛÛÜ‹‘œ›ÛP\™ØŠË‹LMJNÃBˆÛÝË”Ý\œ›Ý[™ÛÛÜœÈH™]Ö×HÈÛÛÜ‹‘œ›ÛP\™ØŠÌ‹MÌ
+HNÃBˆK‘Ü˜\XÜË‘š[™XÝ[™ÛJÛÝË›Ý[™ÊNÃBˆK‘Ü˜\XÜË‘˜]Ð™^šY\Š\Ý[LŒ›Ý[™Ë’ZYÚHŽ›Ý[™Ë•ÚY
+ˆŒŒ‘‹›Ý[™Ë’ZYÚH›Ý[™Ë•ÚY
+ˆŒÎ‹›Ý[™Ë’ZYÚHL‹›Ý[™Ë•ÚY
+ÈL›Ý[™Ë’ZYÚHLÎ
+NÃBˆK‘Ü˜\XÜË‘˜]Ð™^šY\Š™X\‹LŒ›Ý[™Ë’ZYÚHŒ‹›Ý[™Ë•ÚY
+ˆŒN‹›Ý[™Ë’ZYÚH‹›Ý[™Ë•ÚY
+ˆ‘‹›Ý[™Ë’ZYÚH›Ý[™Ë•ÚY
+ÈL›Ý[™Ë’ZYÚHLŒ
+NÃBˆCBˆCBƒBˆš]˜]HÝ]XÈÜ˜\XÜÔ]Ü™X]QÛÝÑ[\ÙJ™XÝ[™ÛH›Ý[™ÊCBˆÃBˆÜ˜\XÜÔ]]H™]ÈÜ˜\XÜÔ]
+
+NÃBˆ]Y[\ÙJ›Ý[™Ë“YH›Ý[™Ë•ÚYÈ‹›Ý[™Ë•Ü
+È›Ý[™Ë’ZYÚÈ›Ý[™Ë•ÚY
+ˆ‹›Ý[™Ë’ZYÚ
+ˆŠNÃBˆ™]\›ˆ]ÃBˆCBˆCBƒBˆ[\›˜[ÙX[YÛ\ÜÈÛÙÝ\™˜XÙT[™[ˆ[™[BˆÃBˆX›XÈÛÛÜˆ›Ü™\ÛÛÜˆH\]ZYÛ\ÜÕ[YK”Ý›ÚÙNÃBˆX›XÈÛÛÜÈš[ÜÛÛÜŽÃBˆX›XÈÛÛÜÈš[›ÝÛPÛÛÜŽÃBˆX›XÈÛÛÜÈYÚYÚÛÛÜŽÃBˆX›XÈ[ÛÜ›™\”˜Y]\ÈHŒŽÃBƒBˆX›XÈÛÙÝ\™˜XÙT[™[
+
+CBˆÃBˆÝX›PY™™\™YHYNÃBˆÙ]Ý[JÛÛ›ÛÝ[\Ë”Ý\ÜÕ˜[œÜ\™[˜XÚÐÛÛÜ‹YJNÃBˆ˜XÚÐÛÛÜˆHÛÛÜ‹•˜[œÜ\™[ÃBˆCBƒBˆ›ÝXÝYÝ™\œšYH›ÚYÛ”Z[
+Z[]™[\™ÜÈJCBˆÃBˆ˜\ÙK“Û”Z[
+JNÃBˆZ[Ý\™˜XÙJK‘Ü˜\XÜÊNÃBˆCBƒBˆ[\›˜[›ÚYZ[˜XÚÙÜ›Ý[™›ÜÚ[
+Ü˜\XÜÈÜ˜\XÜËÛÛ›ÛÚ[
+CBˆÃBˆÜ˜\XÜÔÝ]HÝ]HHÜ˜\XÜË”Ø]™J
+NÃBˆžCBˆÃBˆÜ˜\XÜË•˜[œÛ]U˜[œÙ›Ü›JXÚ[“YXÚ[•Ü
+NÃBˆ\Ú[™È
+ÛÛYœ\Ú˜\ÙS^Y\ˆH™]ÈÛÛYœ\Ú
+\]ZYÛ\ÜÕ[YK•Ú[™ÝÊJCBˆÜ˜\XÜË‘š[™XÝ[™ÛJ˜\ÙS^Y\‹ÛY[™XÝ[™ÛJNÃBˆZ[Ý\™˜XÙJÜ˜\XÜÊNÃBˆCBˆš[˜[HÈÜ˜\XÜË”™\ÝÜ™JÝ]JNÈCBˆCBƒBˆš]˜]H›ÚYZ[Ý\™˜XÙJÜ˜\XÜÈÜ˜\XÜÊCBˆÃBˆYˆ
+ÛY[Ú^™K•ÚYˆÛY[Ú^™K’ZYÚŠH™]\›ŽÃBˆÜ˜\XÜË”Û[ÛÝ[™Ó[ÙHHÛ[ÛÝ[™Ó[ÙK[P[X\ÎÃBˆ™XÝ[™ÛH›Ý[™ÈH™]È™XÝ[™ÛJ‹‹ÛY[Ú^™K•ÚYHKÛY[Ú^™K’ZYÚHŠNÃBˆ™XÝ[™ÛHÚYÝÐ›Ý[™ÈH™]È™XÝ[™ÛJ›Ý[™Ë“Y›Ý[™Ë•Ü
+ÈË›Ý[™Ë•ÚY›Ý[™Ë’ZYÚ
+NÃBˆ\Ú[™È
+Þ\Ý[K‘˜]Ú[™Ë‘˜]Ú[™Ì‘‘Ü˜\XÜÔ]ÚYÝÔ]HÜ™X]TÝ\™˜XÙT]
+ÚYÝÐ›Ý[™ËÛÜ›™\”˜Y]\ÊJCBˆ\Ú[™È
+ÛÛYœ\ÚÚYÝÈH™]ÈÛÛYœ\Ú
+ÛÛÜ‹‘œ›ÛP\™ØŠ
+JJCBˆ\Ú[™È
+Þ\Ý[K‘˜]Ú[™Ë‘˜]Ú[™Ì‘‘Ü˜\XÜÔ]]HÜ™X]TÝ\™˜XÙT]
+›Ý[™ËÛÜ›™\”˜Y]\ÊJCBˆ\Ú[™È
+[™X\‘Ü˜YY[œ\Úš[H™]È[™X\‘Ü˜YY[œ\Ú
+›Ý[™Ëš[ÜÛÛÜˆÏÈ\]ZYÛ\ÜÕ[YK‘Û\ÜÕÜš[›ÝÛPÛÛÜˆÏÈ\]ZYÛ\ÜÕ[YK‘Û\ÜÐ›ÝÛKLŠJCBˆ\Ú[™È
+[™X\‘Ü˜YY[œ\ÚÚY[ˆH™]È[™X\‘Ü˜YY[œ\Ú
+™]È™XÝ[™ÛJ›Ý[™Ë“Y›Ý[™Ë•Ü›Ý[™Ë•ÚYX]“X^
+‹›Ý[™Ë’ZYÚÈŠJKÛÛÜ‹‘œ›ÛP\™ØŠÌ‹MKMKMJKÛÛÜ‹‘œ›ÛP\™ØŠMKMKMJKLŠJCBˆ\Ú[™È
+[ˆ[ˆH™]È[Š›Ü™\ÛÛÜ‹QŠJCBˆ\Ú[™È
+[ˆYÚYÚH™]È[ŠYÚYÚÛÛÜˆÏÈ\]ZYÛ\ÜÕ[YK’YÚYÚQŠJCBˆÃBˆÜ˜\XÜË‘š[]
+ÚYÝËÚYÝÔ]
+NÃBˆÜ˜\XÜË‘š[]
+š[]
+NÃBˆÞ\Ý[K‘˜]Ú[™Ë‘˜]Ú[™Ì‘‘Ü˜\XÜÔÝ]HÝ]HHÜ˜\XÜË”Ø]™J
+NÃBˆÜ˜\XÜË”Ù]Û\
+]
+NÃBˆÜ˜\XÜË‘š[™XÝ[™ÛJÚY[‹›Ý[™Ë“Y›Ý[™Ë•Ü›Ý[™Ë•ÚYX]“X^
+‹›Ý[™Ë’ZYÚÈŠJNÃBˆÜ˜\XÜË”™\ÝÜ™JÝ]JNÃBˆÜ˜\XÜË‘˜]Ô]
+[‹]
+NÃBˆÜ˜\XÜË‘˜]Ó[™JYÚYÚ›Ý[™Ë“Y
+ÈÛÜ›™\”˜Y]\Ë›Ý[™Ë•Ü
+ÈK›Ý[™Ë”šYÚHÛÜ›™\”˜Y]\Ë›Ý[™Ë•Ü
+ÈJNÃBˆCBˆCBƒBˆš]˜]HÝ]XÈÞ\Ý[K‘˜]Ú[™Ë‘˜]Ú[™Ì‘‘Ü˜\XÜÔ]Ü™X]TÝ\™˜XÙT]
+™XÝ[™ÛH›Ý[™Ë[˜Y]\ÊCBˆÃBˆÞ\Ý[K‘˜]Ú[™Ë‘˜]Ú[™Ì‘‘Ü˜\XÜÔ]]H™]ÈÞ\Ý[K‘˜]Ú[™Ë‘˜]Ú[™Ì‘‘Ü˜\XÜÔ]
+
+NÃBˆ[X[Y]\ˆHX]“Z[ŠX]“X^
+‹˜Y]\È
+ˆŠKX]“Z[Š›Ý[™Ë•ÚY›Ý[™Ë’ZYÚ
+JNÃBˆ]Y\˜Ê›Ý[™Ë“Y›Ý[™Ë•ÜX[Y]\‹X[Y]\‹NL
+NÃBˆ]Y\˜Ê›Ý[™Ë”šYÚHX[Y]\‹›Ý[™Ë•ÜX[Y]\‹X[Y]\‹ÌL
+NÃBˆ]Y\˜Ê›Ý[™Ë”šYÚHX[Y]\‹›Ý[™Ë›ÝÛHHX[Y]\‹X[Y]\‹X[Y]\‹L
+NÃBˆ]Y\˜Ê›Ý[™Ë“Y›Ý[™Ë›ÝÛHHX[Y]\‹X[Y]\‹X[Y]\‹LL
+NÃBˆ]ÛÜÙQšYÝ\™J
+NÃBˆ™]\›ˆ]ÃBˆCBˆCBƒBˆ[\›˜[Ý]XÈÛ\ÜÈXYÛ›ÜÝXÑ[™Ú[™CBˆÃBˆX›XÈÝ]XÈÝš[™È[˜[^™JS\ÝØ[\OˆØ[\\Ë\[™ÝXYÙH[™ÝXYÙJCBˆÃBˆYˆ
+[™ÝXYÙHOH\[™ÝXYÙK”›ÛX[šX[ŠH™]\›ˆ[˜[^™JØ[\\ÊNÃBˆYˆ
+Ø[\\ÈOH[Ø[\\ËÛÝ[OH
+H™]\›ˆØØ[^˜][Û‹‘Ù]
+[™ÝXYÙK“›ÔØ[\\ÈŠNÃBˆ[ÚYšQ›ÜÈHØ[\\ËÛÝ[
+™]ÛÜšÔ›Ø™K’\ÕÚYšR\ÜÝYJNÃBˆ[ÙXZÔÚYÛ˜[HØ[\\ËÛÝ[
+[YØ]JØ[\HÊHÈ™]\›ˆ\ÕÚYšT™[]˜[Ø[\JÊH	‰ˆË•ÚYšTÚYÛ˜[\˜Ù[’\Õ˜[YH	‰ˆË•ÚYšTÚYÛ˜[\˜Ù[•˜[YHÍNÈJNÃBˆ[œÑ˜Z[\™\ÈHØ[\\ËÛÝ[
+[YØ]JØ[\HÊHÈ™]\›ˆË‘œÔÝ]\ÈOH[˜Z[YˆË‘œÔÝ]\ÈOH‘˜Z[YˆË‘œÔÝ]\ÈOH•[Y[Ý]ŽÈJNÃBˆ[œÑ\ØYÜ™Y[Y[ÈHØ[\\ËÛÝ[
+[YØ]JØ[\HÊHÈ™]\›ˆË‘œÔÝXØÙYYY’\Õ˜[YH	‰ˆË‘œÐ][\Y’\Õ˜[YH	‰ˆË‘œÔÝXØÙYYY•˜[YHˆ	‰ˆË‘œÔÝXØÙYYY•˜[YHË‘œÐ][\Y•˜[YNÈJNÃBˆ[Ø]]Ø^Q˜Z[\™\ÈHØ[\\ËÛÝ[
+[YØ]JØ[\HÊHÈ™]\›ˆË‘Ø]]Ø^T[™ÔÝ]\ÈOH”ÝXØÙ\ÜÈˆ	‰ˆË‘Ø]]Ø^T[™ÔÝ]\ÈOH•[˜]˜Z[X›Hˆ	‰ˆË‘Ø]]Ø^T[™ÔÝ]\ÈOH“›ÑØ]]Ø^HŽÈJNÃBˆ[Ø]]Ø^P][\ÈHØ[\\ËÛÝ[
+[YØ]JØ[\HÊHÈ™]\›ˆË‘Ø]]Ø^T[™ÔÝ]\ÈOH•[˜]˜Z[X›Hˆ	‰ˆË‘Ø]]Ø^T[™ÔÝ]\ÈOH“›ÑØ]]Ø^HŽÈJNÃBˆ[Ý]YÙ\ÈHØ[\\ËÛÝ[
+[YØ]JØ[\HÊHÈ™]\›ˆ^\›˜[ÝXØÙ\ÜÙ\ÊÊHOH	‰ˆË’ÔÝ]\ÈOH[˜Z[Yˆ	‰ˆ\ËØ\]™TÜ[Ý\ÜXÝYÈJNÃBˆ[Ü[Ý\ÜXÚ[ÛœÈHØ[\\ËÛÝ[
+[YØ]JØ[\HÊHÈ™]\›ˆËØ\]™TÜ[Ý\ÜXÝYÈJNÃBˆ[›ÞTØ[\\ÈHØ[\\ËÛÝ[
+[YØ]JØ[\HÊHÈ™]\›ˆË’Õ\ÙY›ÞNÈJNÃBˆ[Ø]]Ø^TÜZÙ\ÈHØ[\\ËÛÝ[
+[YØ]JØ[\HÊHÈ™]\›ˆ\Ñ]™[
+Ë‘Ø]]Ø^S][˜ÞTÜZÙHŠNÈJNÃBˆ[[\›™]ÜZÙ\ÈHØ[\\ËÛÝ[
+[YØ]JØ[\HÊHÈ™]\›ˆ\Ñ]™[
+Ë’[\›™]][˜ÞTÜZÙHŠNÈJNÃBˆ[ÔÝXØÙ\ÜÈHØ[\\Ë”Ý[J[YØ]JØ[\HÊHÈ™]\›ˆË’ÔÝXØÙYYY’\Õ˜[YHÈË’ÔÝXØÙYYY•˜[YHˆÈJNÃBˆ[Ð][\ÈHØ[\\Ë”Ý[J[YØ]JØ[\HÊHÈ™]\›ˆË’Ð][\Y’\Õ˜[YHÈË’Ð][\Y•˜[YHˆÈJNÃBˆÝX›OÈÚYÛ˜[H]™\˜YÙJØ[\\Ë•Ú\™J[YØ]JØ[\HÊHÈ™]\›ˆË•ÚYšTÚYÛ˜[\˜Ù[’\Õ˜[YNÈJK”Ù[XÝ
+[YØ]JØ[\HÊHÈ™]\›ˆ
+ÝX›J\Ë•ÚYšTÚYÛ˜[\˜Ù[•˜[YNÈJJNÃBˆÝX›OÈØ]]Ø^HH]™\˜YÙJØ[\\Ë•Ú\™J[YØ]JØ[\HÊHÈ™]\›ˆË‘Ø]]Ø^S][˜ÞS\Ë’\Õ˜[YNÈJK”Ù[XÝ
+[YØ]JØ[\HÊHÈ™]\›ˆË‘Ø]]Ø^S][˜ÞS\Ë•˜[YNÈJJNÃBˆÝX›OÈ[\›™]H]™\˜YÙJØ[\\Ë•Ú\™J[YØ]JØ[\HÊHÈ™]\›ˆË’[\›™]][˜ÞS\Ë’\Õ˜[YNÈJK”Ù[XÝ
+[YØ]JØ[\HÊHÈ™]\›ˆË’[\›™]][˜ÞS\Ë•˜[YNÈJJNÃBˆÝX›OÈÝÛ›ØYH]™\˜YÙJØ[\\Ë•Ú\™J[YØ]JØ[\HÊHÈ™]\›ˆË‘ÝÛ›ØYXœË’\Õ˜[YNÈJK”Ù[XÝ
+[YØ]JØ[\HÊHÈ™]\›ˆË‘ÝÛ›ØYXœË•˜[YNÈJJNÃBˆÝX›OÈ\ØYH]™\˜YÙJØ[\\Ë•Ú\™J[YØ]JØ[\HÊHÈ™]\›ˆË•\ØYXœË’\Õ˜[YNÈJK”Ù[XÝ
+[YØ]JØ[\HÊHÈ™]\›ˆË•\ØYXœË•˜[YNÈJJNÃBˆÝš[™ÐZ[\ˆˆH™]ÈÝš[™ÐZ[\Š
+NÃBˆ‹\[™[™J“‘UÓÔ’ÈÑTÔÒSÓˆPQÓ“ÔÒTÈHYX\Ý\™YØØ[NÈ˜[œÜ\™[[\ÈŠNÃBˆ‹\[™[™J“ZÙ[HY™™XÝYÙYÛY[ˆˆ
+È\ÜÙ\ÜÓZÙ[TÙYÛY[
+Ø[\\Ë\[™ÝXYÙK‘[™Û\Ú
+JNÃBˆ‹\[™[™JÝš[™Ë‘›Ü›X]
+Ý[\™R[™›Ë’[˜\šX[Ý[\™K”\š[ÙˆÌHÈÌ_H‹Ø[\\ÖÌK•[Y\Ý[\•ÔÝš[™Êž^^^KSSKY›[NœÜÈžžˆŠKØ[\\ÖÜØ[\\ËÛÝ[HWK•[Y\Ý[\•ÔÝš[™Êž^^^KSSKY9ó6¶‰žËkºwµçqÑÕÉ•%¹™¼¹%¹Ù…É¥…¹ÑÕ±ÑÕÉ”¤°4(€€€€€€€€€€€€€€€€€€€1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÐÌ°€Ìà¤°4(€€€€€€€€€€€€€€€€€€€M¥é”€ô¹•ÜM¥é” ÐÈÀ°€ÄÜ¤°4(€€€€€€€€€€€€€€€€€€€½¹Ð€ô¹•Ü½¹Ð ‰M•½”U$ˆ°€á¤°4(€€€€€€€€€€€€€€€€€€€½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹5ÕÑ•‘Q•áÐ°4(€€€€€€€€€€€€€€€€€€€ÕÑ½±±¥ÁÍ¥Ì€ôÑÉÕ”4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€ÍÕµµ…Éå…É¹½¹ÑÉ½±Ì¹‘¡ÍÑ…Ñ•½Ð¤ì4(€€€€€€€€€€€€€€€ÍÕµµ…Éå…É¹½¹ÑÉ½±Ì¹‘¡ÍÕµµ…Éå1…‰•°¤ì4(€€€€€€€€€€€€€€€ÍÕµµ…Éå…É¹½¹ÑÉ½±Ì¹‘¡¡½Á½Õ¹Ð¤ì4(€€€€€€€€€€€€€€€±…å½ÕÐ¹½¹ÑÉ½±Ì¹‘¡ÍÕµµ…Éå…É°€À°€È¤ì4(4(€€€€€€€€€€€€€€€M½™ÑMÕÉ™…•A…¹•°É•ÍÕ±ÑÍ…É€ô¹•ÜM½™ÑMÕÉ™…•A…¹•°4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€½¬€ô½­MÑå±”¹¥±°°4(€€€€€€€€€€€€€€€€€€€½É¹•ÉI…‘¥ÕÌ€ô€Äà°4(€€€€€€€€€€€€€€€€€€€	½É‘•É½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹MÑÉ½­”°4(€€€€€€€€€€€€€€€€€€€A…‘‘¥¹œ€ô¹•ÜA…‘‘¥¹œ ÄÀ¤°4(€€€€€€€€€€€€€€€€€€€5…É¥¸€ô¹•ÜA…‘‘¥¹œ À°€Ì°€À°€Ð¤4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€…Ñ…É¥‘Y¥•ÜÉ¥€ô¹•Ü…Ñ…É¥‘Y¥•Ü4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€½¬€ô½­MÑå±”¹¥±°°4(€€€€€€€€€€€€€€€€€€€	½É‘•ÉMÑå±”€ô	½É‘•ÉMÑå±”¹9½¹”°4(€€€€€€€€€€€€€€€€€€€	…­É½Õ¹‘½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹]¥¹‘½ÝI…¥Í•°4(€€€€€€€€€€€€€€€€€€€É¥‘½±½È€ô½±½È¹É½µÉˆ ÐÈ°€ÔÐ°€ÜÀ¤°4(€€€€€€€€€€€€€€€€€€€I½Ý!•…‘•ÉÍY¥Í¥‰±”€ô™…±Í”°4(€€€€€€€€€€€€€€€€€€€½±Õµ¹!•…‘•ÉÍY¥Í¥‰±”€ôÑÉÕ”°4(€€€€€€€€€€€€€€€€€€€¹…‰±•!•…‘•ÉÍY¥ÍÕ…±MÑå±•Ì€ô™…±Í”°4(€€€€€€€€€€€€€€€€€€€½±Õµ¹!•…‘•ÉÍ!•¥¡Ð€ô€Ìà°4(€€€€€€€€€€€€€€€€€€€½±Õµ¹!•…‘•ÉÍ!•¥¡ÑM¥é•5½‘”€ô…Ñ…É¥‘Y¥•Ý½±Õµ¹!•…‘•ÉÍ!•¥¡ÑM¥é•5½‘”¹¥Í…‰±•I•Í¥é¥¹œ°4(€€€€€€€€€€€€€€€€€€€I½ÝQ•µÁ±…Ñ”€ôì!•¥¡Ð€ô€ÌØô°4(€€€€€€€€€€€€€€€€€€€±±½ÝUÍ•ÉQ½‘‘I½ÝÌ€ô™…±Í”°4(€€€€€€€€€€€€€€€€€€€±±½ÝUÍ•ÉQ½•±•Ñ•I½ÝÌ€ô™…±Í”°4(€€€€€€€€€€€€€€€€€€€±±½ÝUÍ•ÉQ½I•Í¥é•I½ÝÌ€ô™…±Í”°4(€€€€€€€€€€€€€€€€€€€±±½ÝUÍ•ÉQ½I•Í¥é•½±Õµ¹Ì€ô™…±Í”°4(€€€€€€€€€€€€€€€€€€€I•…‘=¹±ä€ôÑÉÕ”°4(€€€€€€€€€€€€€€€€€€€5Õ±Ñ¥M•±•Ð€ô™…±Í”°4(€€€€€€€€€€€€€€€€€€€M•±•Ñ¥½¹5½‘”€ô…Ñ…É¥‘Y¥•ÝM•±•Ñ¥½¹5½‘”¹Õ±±I½ÝM•±•Ð°4(€€€€€€€€€€€€€€€€€€€ÕÑ½M¥é•I½ÝÍ5½‘”€ô…Ñ…É¥‘Y¥•ÝÕÑ½M¥é•I½ÝÍ5½‘”¹9½¹”°4(€€€€€€€€€€€€€€€€€€€MÉ½±±	…ÉÌ€ôMÉ½±±	…ÉÌ¹Y•ÉÑ¥…°°4(€€€€€€€€€€€€€€€€€€€½¹Ð€ô¹•Ü½¹Ð ‰M•½”U$ˆ°€å¤°4(€€€€€€€€€€€€€€€€€€€•±±	½É‘•ÉMÑå±”€ô…Ñ…É¥‘Y¥•Ý•±±	½É‘•ÉMÑå±”¹M¥¹±•!½É¥é½¹Ñ…°°4(€€€€€€€€€€€€€€€€€€€½±Õµ¹!•…‘•ÉÍ	½É‘•ÉMÑå±”€ô…Ñ…É¥‘Y¥•Ý!•…‘•É	½É‘•ÉMÑå±”¹9½¹”°4(€€€€€€€€€€€€€€€€€€€•™…Õ±Ñ•±±MÑå±”€ô¹•Ü…Ñ…É¥‘Y¥•Ý•±±MÑå±”4(€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹]¥¹‘½ÝI…¥Í•°4(€€€€€€€€€€€€€€€€€€€€€€€½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ°4(€€€€€€€€€€€€€€€€€€€€€€€M•±•Ñ¥½¹	…­½±½È€ô½±½È¹É½µÉˆ ÈÔÔ°€ÌÔ°€ÔÐ°€Üà¤°4(€€€€€€€€€€€€€€€€€€€€€€€M•±•Ñ¥½¹½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ°4(€€€€€€€€€€€€€€€€€€€€€€€A…‘‘¥¹œ€ô¹•ÜA…‘‘¥¹œ à°€È°€à°€È¤4(€€€€€€€€€€€€€€€€€€€ô°4(€€€€€€€€€€€€€€€€€€€±Ñ•É¹…Ñ¥¹I½ÝÍ•™…Õ±Ñ•±±MÑå±”€ô¹•Ü…Ñ…É¥‘Y¥•Ý•±±MÑå±”ì	…­½±½È€ô½±½È¹É½µÉˆ ÈÔÔ°€Ää°€ÈÔ°€ÌÔ¤°½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ°M•±•Ñ¥½¹	…­½±½È€ô½±½È¹É½µÉˆ ÈÔÔ°€ÌÔ°€ÔÐ°€Üà¤°M•±•Ñ¥½¹½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐô4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€É¥¹½±Õµ¹!•…‘•ÉÍ•™…Õ±Ñ•±±MÑå±”¹	…­½±½È€ô½±½È¹É½µÉˆ ÈÔÔ°€ÈÐ°€ÌÄ°€ÐÌ¤ì4(€€€€€€€€€€€€€€€É¥¹½±Õµ¹!•…‘•ÉÍ•™…Õ±Ñ•±±MÑå±”¹½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹M•½¹‘…ÉåQ•áÐì4(€€€€€€€€€€€€€€€É¥¹½±Õµ¹!•…‘•ÉÍ•™…Õ±Ñ•±±MÑå±”¹½¹Ð€ô¹•Ü½¹Ð ‰M•½”U$M•µ¥‰½±ˆ°€à¸Õ°½¹ÑMÑå±”¹	½±¤ì4(€€€€€€€€€€€€€€€É¥¹½±Õµ¹Ì¹‘¡¹•Ü…Ñ…É¥‘Y¥•ÝQ•áÑ	½á½±Õµ¸ì9…µ”€ô€‰¡½Àˆ°!•…‘•ÉQ•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰I½ÕÑ•QÉ…•½±Õµ¹!½Àˆ¤°]¥‘Ñ €ô€ØÈ°M½ÉÑ5½‘”€ô…Ñ…É¥‘Y¥•Ý½±Õµ¹M½ÉÑ5½‘”¹9½ÑM½ÉÑ…‰±”ô¤ì4(€€€€€€€€€€€€€€€É¥¹½±Õµ¹Ì¹‘¡¹•Ü…Ñ…É¥‘Y¥•ÝQ•áÑ	½á½±Õµ¸ì9…µ”€ô€‰ÁÉ½‰”Äˆ°!•…‘•ÉQ•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰I½ÕÑ•QÉ…•½±Õµ¹AÉ½‰”Äˆ¤°]¥‘Ñ €ô€äÈ°M½ÉÑ5½‘”€ô…Ñ…É¥‘Y¥•Ý½±Õµ¹M½ÉÑ5½‘”¹9½ÑM½ÉÑ…‰±”ô¤ì4(€€€€€€€€€€€€€€€É¥¹½±Õµ¹Ì¹‘¡¹•Ü…Ñ…É¥‘Y¥•ÝQ•áÑ	½á½±Õµ¸ì9…µ”€ô€‰ÁÉ½‰”Èˆ°!•…‘•ÉQ•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰I½ÕÑ•QÉ…•½±Õµ¹AÉ½‰”Èˆ¤°]¥‘Ñ €ô€äÈ°M½ÉÑ5½‘”€ô…Ñ…É¥‘Y¥•Ý½±Õµ¹M½ÉÑ5½‘”¹9½ÑM½ÉÑ…‰±”ô¤ì4(€€€€€€€€€€€€€€€É¥¹½±Õµ¹Ì¹‘¡¹•Ü…Ñ…É¥‘Y¥•ÝQ•áÑ	½á½±Õµ¸ì9…µ”€ô€‰ÁÉ½‰”Ìˆ°!•…‘•ÉQ•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰I½ÕÑ•QÉ…•½±Õµ¹AÉ½‰”Ìˆ¤°]¥‘Ñ €ô€äÈ°M½ÉÑ5½‘”€ô…Ñ…É¥‘Y¥•Ý½±Õµ¹M½ÉÑ5½‘”¹9½ÑM½ÉÑ…‰±”ô¤ì4(€€€€€€€€€€€€€€€É¥¹½±Õµ¹Ì¹‘¡¹•Ü…Ñ…É¥‘Y¥•ÝQ•áÑ	½á½±Õµ¸ì9…µ”€ô€‰…‘‘É•ÍÌˆ°!•…‘•ÉQ•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰I½ÕÑ•QÉ…•½±Õµ¹‘‘É•ÍÌˆ¤°ÕÑ½M¥é•5½‘”€ô…Ñ…É¥‘Y¥•ÝÕÑ½M¥é•½±Õµ¹5½‘”¹¥±°°5¥¹¥µÕµ]¥‘Ñ €ô€ÄÈÀ°M½ÉÑ5½‘”€ô…Ñ…É¥‘Y¥•Ý½±Õµ¹M½ÉÑ5½‘”¹9½ÑM½ÉÑ…‰±”ô¤ì4(€€€€€€€€€€€€€€€É¥¹½±Õµ¹Ì¹‘¡¹•Ü…Ñ…É¥‘Y¥•ÝQ•áÑ	½á½±Õµ¸ì9…µ”€ô€‰É•ÍÁ½¹Í”ˆ°!•…‘•ÉQ•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰I½ÕÑ•QÉ…•½±Õµ¹I•ÍÁ½¹Í”ˆ¤°]¥‘Ñ €ô€ÄÄÈ°M½ÉÑ5½‘”€ô…Ñ…É¥‘Y¥•Ý½±Õµ¹M½ÉÑ5½‘”¹9½ÑM½ÉÑ…‰±”ô¤ì4(€€€€€€€€€€€€€€€™½É•… €¡I½ÕÑ•QÉ…•!½À¡½À¥¸¡½ÁÌ¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€¥¹ÐÉ½Ü€ôÉ¥¹I½ÝÌ¹‘¡¡½À¹9Õµ‰•È¹Q½MÑÉ¥¹œ¡Õ±ÑÕÉ•%¹™¼¹%¹Ù…É¥…¹ÑÕ±ÑÕÉ”¤°¡½À¹AÉ½‰”Ä°¡½À¹AÉ½‰”È°¡½À¹AÉ½‰”Ì°4(€€€€€€€€€€€€€€€€€€€€€€€MÑÉ¥¹œ¹%Í9Õ±±=É]¡¥Ñ•MÁ…”¡¡½À¹‘‘É•ÍÌ¤€ü€‹ŠPˆ€è¡½À¹‘‘É•ÍÌ°4(€€€€€€€€€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°¡½À¹I•ÍÁ½¹‘•€ü€‰I½ÕÑ•QÉ…•I•ÍÁ½¹‘•ˆ€è€‰I½ÕÑ•QÉ…•9½I•Á±äˆ¤¤ì4(€€€€€€€€€€€€€€€€€€€É¥¹I½ÝÍmÉ½Ýt¹•±±ÍlÕt¹MÑå±”¹½É•½±½È€ô¡½À¹I•ÍÁ½¹‘•€ü1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹½½€è1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹]…É¹¥¹œì4(€€€€€€€€€€€€€€€€€€€¥˜€ …¡½À¹I•ÍÁ½¹‘•¤É¥¹I½ÝÍmÉ½Ýt¹•™…Õ±Ñ•±±MÑå±”¹½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹5ÕÑ•‘Q•áÐì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€É¥¹±•…ÉM•±•Ñ¥½¸ ¤ì4(€€€€€€€€€€€€€€€1…‰•°•µÁÑåMÑ…Ñ”€ô¹•Ü1…‰•°4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€½¬€ô½­MÑå±”¹¥±°°4(€€€€€€€€€€€€€€€€€€€Q•áÑ±¥¸€ô½¹Ñ•¹Ñ±¥¹µ•¹Ð¹5¥‘‘±••¹Ñ•È°4(€€€€€€€€€€€€€€€€€€€½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹M•½¹‘…ÉåQ•áÐ°4(€€€€€€€€€€€€€€€€€€€	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹]¥¹‘½ÝI…¥Í•°4(€€€€€€€€€€€€€€€€€€€½¹Ð€ô¹•Ü½¹Ð ‰M•½”U$ˆ°€ä¸Õ¤°4(€€€€€€€€€€€€€€€€€€€A…‘‘¥¹œ€ô¹•ÜA…‘‘¥¹œ ÈÐ¤°4(€€€€€€€€€€€€€€€€€€€ÕÑ½±±¥ÁÍ¥Ì€ôÑÉÕ”°4(€€€€€€€€€€€€€€€€€€€Q•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰I½ÕÑ•QÉ…•MÕµµ…ÉåU¹…Ù…¥±…‰±”ˆ¤4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€É¥¹Y¥Í¥‰±”€ô¡½ÁÌ¹½Õ¹Ð€ø€Àì4(€€€€€€€€€€€€€€€•µÁÑåMÑ…Ñ”¹Y¥Í¥‰±”€ô¡½ÁÌ¹½Õ¹Ð€ôô€Àì4(€€€€€€€€€€€€€€€É•ÍÕ±ÑÍ…É¹½¹ÑÉ½±Ì¹‘¡É¥¤ì4(€€€€€€€€€€€€€€€É•ÍÕ±ÑÍ…É¹½¹ÑÉ½±Ì¹‘¡•µÁÑåMÑ…Ñ”¤ì4(€€€€€€€€€€€€€€€±…å½ÕÐ¹½¹ÑÉ½±Ì¹‘¡É•ÍÕ±ÑÍ…É°€À°€Ì¤ì4(4(€€€€€€€€€€€€€€€A…¹•°™½½Ñ•È€ô¹•ÜA…¹•°ì½¬€ô½­MÑå±”¹¥±°°	…­½±½È€ô½±½È¹QÉ…¹ÍÁ…É•¹Ðôì4(€€€€€€€€€€€€€€€1…‰•°±½…±1…‰•°€ô¹•Ü1…‰•°4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€Q•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰I½ÕÑ•QÉ…•1½…±½½Ñ•Èˆ¤°4(€€€€€€€€€€€€€€€€€€€1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð à°€Äà¤°4(€€€€€€€€€€€€€€€€€€€M¥é”€ô¹•ÜM¥é” ÔäÀ°€ÈÐ¤°4(€€€€€€€€€€€€€€€€€€€½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹5ÕÑ•‘Q•áÐ°4(€€€€€€€€€€€€€€€€€€€½¹Ð€ô¹•Ü½¹Ð ‰M•½”U$ˆ°€á¤°4(€€€€€€€€€€€€€€€€€€€ÕÑ½±±¥ÁÍ¥Ì€ôÑÉÕ”4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸±½Í”€ô¹•Ü±…ÍÍ	ÕÑÑ½¸4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€Q•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰I½ÕÑ•QÉ…•±½Í”ˆ¤°4(€€€€€€€€€€€€€€€€€€€M¥é”€ô¹•ÜM¥é” ÄÄÈ°€Ìà¤°4(€€€€€€€€€€€€€€€€€€€¹¡½È€ô¹¡½ÉMÑå±•Ì¹Q½Àð¹¡½ÉMÑå±•Ì¹I¥¡Ð°4(€€€€€€€€€€€€€€€€€€€	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹M…ÁÁ¡¥É”°4(€€€€€€€€€€€€€€€€€€€½É•½±½È€ô½±½È¹É½µÉˆ ä°€ÄÔ°€ÈÐ¤°4(€€€€€€€€€€€€€€€€€€€½¹Ð€ô¹•Ü½¹Ð ‰M•½”U$M•µ¥‰½±ˆ°€å°½¹ÑMÑå±”¹	½±¤°4(€€€€€€€€€€€€€€€€€€€ÕÉÍ½È€ôÕÉÍ½ÉÌ¹!…¹°4(€€€€€€€€€€€€€€€€€€€¥…±½I•ÍÕ±Ð€ô¥…±½I•ÍÕ±Ð¹=,4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€±½Í”¹1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð¡5…Ñ ¹5…à à°™½½Ñ•È¹±¥•¹ÑM¥é”¹]¥‘Ñ €´±½Í”¹]¥‘Ñ €´€Ø¤°€Ô¤ì4(€€€€€€€€€€€€€€€™½½Ñ•È¹I•Í¥é”€¬ô‘•±•…Ñ”4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€±½Í”¹1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð¡5…Ñ ¹5…à à°™½½Ñ•È¹±¥•¹ÑM¥é”¹]¥‘Ñ €´±½Í”¹]¥‘Ñ €´€Ø¤°€Ô¤ì4(€€€€€€€€€€€€€€€€€€€±½…±1…‰•°¹]¥‘Ñ €ô5…Ñ ¹5…à àÀ°±½Í”¹1•™Ð€´±½…±1…‰•°¹1•™Ð€´€ÄÐ¤ì4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€™½½Ñ•È¹½¹ÑÉ½±Ì¹‘¡±½…±1…‰•°¤ì4(€€€€€€€€€€€€€€€™½½Ñ•È¹½¹ÑÉ½±Ì¹‘¡±½Í”¤ì4(€€€€€€€€€€€€€€€±…å½ÕÐ¹½¹ÑÉ½±Ì¹‘¡™½½Ñ•È°€À°€Ð¤ì4(4(€€€€€€€€€€€€€€€‘¥…±½œ¹•ÁÑ	ÕÑÑ½¸€ô±½Í”ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹…¹•±	ÕÑÑ½¸€ô±½Í”ì4(€€€€€€€€€€€€€€€±…ÍÍ]¥¹‘½Ý™™•ÑÌ¹ÑÑ… ¡‘¥…±½œ°ÑÉÕ”¤ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹M¡½Ý¥…±½œ¡Ñ¡¥Ì¤ì4(€€€€€€€€€€€ô4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”Ù½¥½ÁåI•Á½ÉÑ±¥­•¡½‰©•ÐÍ•¹‘•È°Ù•¹ÑÉÌ”¤4(€€€€€€€ì4(€€€€€€€€€€€¥˜€¡MÑÉ¥¹œ¹%Í9Õ±±=É]¡¥Ñ•MÁ…”¡‘¥…¹½Í¥Í	½à¹Q•áÐ¤¤É•ÑÕÉ¸ì4(€€€€€€€€€€€‰½½°É¼€ô±…¹Õ…”€ôôÁÁ1…¹Õ…”¹I½µ…¹¥…¸ì4(€€€€€€€€€€€ÕÍ¥¹œ€¡½É´‘¥…±½œ€ô¹•Ü½É´ ¤¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹Q•áÐ€ôÉ¼€ü€‰AÉ•Ù¥éÕ…±¥é…É”É…Á½ÉÐˆ€è€‰I•Á½ÉÐÁÉ•Ù¥•Üˆì4(€€€€€€€€€€€€€€€‘¥…±½œ¹MÑ…ÉÑA½Í¥Ñ¥½¸€ô½ÉµMÑ…ÉÑA½Í¥Ñ¥½¸¹•¹Ñ•ÉA…É•¹Ðì4(€€€€€€€€€€€€€€€‘¥…±½œ¹M¥é”€ô¹•ÜM¥é” àÐÀ°€ØØÀ¤ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹5¥¹¥µÕµM¥é”€ô¹•ÜM¥é” ØÐÀ°€ÐàÀ¤ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹]¥¹‘½Üì4(€€€€€€€€€€€€€€€‘¥…±½œ¹½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐì4(€€€€€€€€€€€€€€€‘¥…±½œ¹½¹Ð€ô¹•Ü½¹Ð ‰M•½”U$ˆ°€å¤ì4(4(€€€€€€€€€€€€€€€1…‰•°ÁÉ¥Ù…ä€ô¹•Ü1…‰•°4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€Q•áÐ€ôÉ¼€ü€‰I…Á½ÉÑÕ°Ë·‰¹”Á”…•ÍÐAÃ‰»…±•¤½Á¥…ëÍ…ÔáÁ½ÉÓ¸%‘•¹Ñ¥™¥…Ñ½É¥¤ÍÕ¹Ð…ÍÕ»"e¤¥µÁ±¥¥Ð¸ˆ€è€‰Q¡”É•Á½ÉÐÍÑ…åÌ½¸Ñ¡¥ÌAÕ¹Ñ¥°å½Ô¡½½Í”½Áä½ÈáÁ½ÉÐ¸%‘•¹Ñ¥™¥•ÉÌ…É”¡¥‘‘•¸‰ä‘•™…Õ±Ð¸ˆ°4(€€€€€€€€€€€€€€€€€€€½¬€ô½­MÑå±”¹Q½À°!•¥¡Ð€ô€ÐÈ°A…‘‘¥¹œ€ô¹•ÜA…‘‘¥¹œ ÄÐ°€ÄÈ°€ÄÐ°€Ð¤°½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹M•½¹‘…ÉåQ•áÐ°	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹]¥¹‘½Ü4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€¡•­	½à‘¥Í±½Í”€ô¹•Ü¡•­	½à4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€Q•áÐ€ôÉ¼€ü€‰%¹±Õ‘”MM%ƒ"e¤	MM%ƒ¹¸É…Á½ÉÐˆ€è€‰%¹±Õ‘”]¤µ¤MM%…¹	MM%¥¸Ñ¡”É•Á½ÉÐˆ°4(€€€€€€€€€€€€€€€€€€€½¬€ô½­MÑå±”¹Q½À°!•¥¡Ð€ô€ÌÐ°A…‘‘¥¹œ€ô¹•ÜA…‘‘¥¹œ ÄÐ°€Ì°€Ð°€Ì¤°½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ°	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹]¥¹‘½Ü4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€Q•áÑ	½àÁÉ•Ù¥•Ü€ô¹•ÜQ•áÑ	½à4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€½¬€ô½­MÑå±”¹¥±°°5Õ±Ñ¥±¥¹”€ôÑÉÕ”°I•…‘=¹±ä€ôÑÉÕ”°MÉ½±±	…ÉÌ€ôMÉ½±±	…ÉÌ¹	½Ñ °4(€€€€€€€€€€€€€€€€€€€]½É‘]É…À€ô™…±Í”°	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹=Á…ÅÕ”¡1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹±…ÍÍ%¹Í•Ð¤°½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ°4(€€€€€€€€€€€€€€€€€€€½¹Ð€ô¹•Ü½¹Ð ‰½¹Í½±…Ìˆ°€å¤°	½É‘•ÉMÑå±”€ô	½É‘•ÉMÑå±”¹¥á•‘M¥¹±”4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€A…¹•°…Ñ¥½¹Ì€ô¹•ÜA…¹•°ì½¬€ô½­MÑå±”¹	½ÑÑ½´°!•¥¡Ð€ô€ÔØ°A…‘‘¥¹œ€ô¹•ÜA…‘‘¥¹œ ÄÈ¤°	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹]¥¹‘½Üôì4(€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸…¹•°€ôÉ•…Ñ•9…Ù¥…Ñ¥½¹	ÕÑÑ½¸¡É¼€ü€‹9¹¡¥‘”ˆ€è€‰±½Í”ˆ¤ì4(€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸•áÁ½ÉÐ€ôÉ•…Ñ•9…Ù¥…Ñ¥½¹	ÕÑÑ½¸¡É¼€ü€‰áÁ½ÉÓŠ˜ˆ€è€‰áÁ½ÉÓŠ˜ˆ¤ì4(€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸½Áä€ôÉ•…Ñ•AÉ¥µ…Éå	ÕÑÑ½¸¡É¼€ü€‰½Á¥…ëˆ€è€‰½Áäˆ°€ÄÄÈ°€ÌÐ¤ì4(€€€€€€€€€€€€€€€1…‰•°½ÁåMÑ…ÑÕÌ€ô¹•Ü1…‰•°ì1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÄÈ°€ÄÜ¤°M¥é”€ô¹•ÜM¥é” ÈÐÀ°€ÈÈ¤°½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹5ÕÑ•‘Q•áÐ°	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹]¥¹‘½Ü°ÕÑ½±±¥ÁÍ¥Ì€ôÑÉÕ”°Q•áÑ±¥¸€ô½¹Ñ•¹Ñ±¥¹µ•¹Ð¹5¥‘‘±•1•™Ðôì4(€€€€€€€€€€€€€€€…¹•°¹¥…±½I•ÍÕ±Ð€ô¥…±½I•ÍÕ±Ð¹…¹•°ì4(€€€€€€€€€€€€€€€…¹•°¹¹¡½È€ô¹¡½ÉMÑå±•Ì¹I¥¡Ðð¹¡½ÉMÑå±•Ì¹Q½Àì4(€€€€€€€€€€€€€€€•áÁ½ÉÐ¹¹¡½È€ô¹¡½ÉMÑå±•Ì¹I¥¡Ðð¹¡½ÉMÑå±•Ì¹Q½Àì4(€€€€€€€€€€€€€€€½Áä¹¹¡½È€ô¹¡½ÉMÑå±•Ì¹I¥¡Ðð¹¡½ÉMÑå±•Ì¹Q½Àì4(€€€€€€€€€€€€€€€…Ñ¥½¹Ì¹½¹ÑÉ½±Ì¹‘¡…¹•°¤ì…Ñ¥½¹Ì¹½¹ÑÉ½±Ì¹‘¡•áÁ½ÉÐ¤ì…Ñ¥½¹Ì¹½¹ÑÉ½±Ì¹‘¡½Áä¤ì4(€€€€€€€€€€€€€€€Ñ¥½¸É•™É•Í¡AÉ•Ù¥•Ü€ô‘•±•…Ñ”4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€1¥ÍÐñM…µÁ±”øÍ•ÍÍ¥½¸ì4(€€€€€€€€€€€€€€€€€€€±½¬€¡Í…µÁ±•Í…Ñ”¤Í•ÍÍ¥½¸€ô¹•Ü1¥ÍÐñM…µÁ±”ø¡Í…µÁ±•Ì¤ì4(€€€€€€€€€€€€€€€€€€€ÁÉ•Ù¥•Ü¹Q•áÐ€ôI•Á½ÉÑáÁ½ÉÑ½Éµ…ÑÑ•È¹	Õ¥±‘AÉ•Ù¥•Ü¡É•Á½ÉÑI•…‘ä€ü	Õ¥±‘1½…±¥é•‘I•Á½ÉÐ¡Í•ÍÍ¥½¸¤€è‘¥…¹½Í¥Í	½à¹Q•áÐ°Í•ÍÍ¥½¸°‘¥Í±½Í”¹¡•­•°±…¹Õ…”¤ì4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€‘¥Í±½Í”¹¡•­•‘¡…¹•€¬ô‘•±•…Ñ”ìÉ•™É•Í¡AÉ•Ù¥•Ü ¤ìôì4(€€€€€€€€€€€€€€€É•™É•Í¡AÉ•Ù¥•Ü ¤ì4(€€€€€€€€€€€€€€€…Ñ¥½¹Ì¹I•Í¥é”€¬ô‘•±•…Ñ”4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€…¹•°¹1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð¡…Ñ¥½¹Ì¹±¥•¹ÑM¥é”¹]¥‘Ñ €´…¹•°¹]¥‘Ñ °€à¤ì4(€€€€€€€€€€€€€€€€€€€•áÁ½ÉÐ¹1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð¡…¹•°¹1•™Ð€´•áÁ½ÉÐ¹]¥‘Ñ €´€à°€à¤ì4(€€€€€€€€€€€€€€€€€€€½Áä¹1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð¡•áÁ½ÉÐ¹1•™Ð€´½Áä¹]¥‘Ñ €´€à°€à¤ì4(€€€€€€€€€€€€€€€€€€€½ÁåMÑ…ÑÕÌ¹]¥‘Ñ €ô5…Ñ ¹5…à À°½Áä¹1•™Ð€´½ÁåMÑ…ÑÕÌ¹1•™Ð€´€ÄÈ¤ì4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€½Áä¹±¥¬€¬ô‘•±•…Ñ”4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€±¥Á‰½…É¹M•ÑQ•áÐ¡ÁÉ•Ù¥•Ü¹Q•áÐ¤ì4(€€€€€€€€€€€€€€€€€€€€€€€½ÁåMÑ…ÑÕÌ¹Q•áÐ€ôÉ¼€ü€‰I…Á½ÉÑÕ°„™½ÍÐ½Á¥…Ð¸ˆ€è€‰I•Á½ÉÐ½Á¥•¸ˆì4(€€€€€€€€€€€€€€€€€€€€€€€½ÁåMÑ…ÑÕÌ¹½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹½½ì4(€€€€€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€€€€€…Ñ €¡á•ÁÑ¥½¸•à¤4(€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€½ÁåMÑ…ÑÕÌ¹Q•áÐ€ô•à¹5•ÍÍ…”ì4(€€€€€€€€€€€€€€€€€€€€€€€½ÁåMÑ…ÑÕÌ¹½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹…¹•Èì4(€€€€€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€•áÁ½ÉÐ¹±¥¬€¬ô‘•±•…Ñ”4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡M…Ù•¥±•¥…±½œÍ…Ù”€ô¹•ÜM…Ù•¥±•¥…±½œì¥±Ñ•È€ô€‰Q•áÐÉ•Á½ÉÐ€ ¨¹ÑáÐ¥ð¨¹ÑáÐˆ°•™…Õ±ÑáÐ€ô€‰ÑáÐˆ°‘‘áÑ•¹Í¥½¸€ôÑÉÕ”°¥±•9…µ”€ô€‰¹•ÑÝ½É¬µ‘¥…¹½ÍÑ¥ŒµÉ•Á½ÉÐ¹ÑáÐˆ°Q¥Ñ±”€ôÉ¼€ü€‰áÁ½ÉÓÉ…Á½ÉÑÕ°ˆ€è€‰áÁ½ÉÐÉ•Á½ÉÐˆô¤4(€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€¥˜€¡Í…Ù”¹M¡½Ý¥…±½œ¡‘¥…±½œ¤€„ô¥…±½I•ÍÕ±Ð¹=,¤É•ÑÕÉ¸ì4(€€€€€€€€€€€€€€€€€€€€€€€ÑÉäì¥±”¹]É¥Ñ•±±Q•áÐ¡Í…Ù”¹¥±•9…µ”°ÁÉ•Ù¥•Ü¹Q•áÐ°¹•ÜUQá¹½‘¥¹œ¡ÑÉÕ”¤¤ìô4(€€€€€€€€€€€€€€€€€€€€€€€…Ñ €¡á•ÁÑ¥½¸•à¤ì½ÁåMÑ…ÑÕÌ¹Q•áÐ€ô•à¹5•ÍÍ…”ì½ÁåMÑ…ÑÕÌ¹½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹…¹•Èìô4(€€€€€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€…Ñ¥½¹Ì¹½¹ÑÉ½±Ì¹‘¡½ÁåMÑ…ÑÕÌ¤ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹½¹ÑÉ½±Ì¹‘¡ÁÉ•Ù¥•Ü¤ì‘¥…±½œ¹½¹ÑÉ½±Ì¹‘¡…Ñ¥½¹Ì¤ì‘¥…±½œ¹½¹ÑÉ½±Ì¹‘¡‘¥Í±½Í”¤ì‘¥…±½œ¹½¹ÑÉ½±Ì¹‘¡ÁÉ¥Ù…ä¤ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹…¹•±	ÕÑÑ½¸€ô…¹•°ì4(€€€€€€€€€€€€€€€±…ÍÍ]¥¹‘½Ý™™•ÑÌ¹ÑÑ… ¡‘¥…±½œ°ÑÉÕ”¤ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹M¡½Ý¥…±½œ¡Ñ¡¥Ì¤ì4(€€€€€€€€€€€ô4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”Ù½¥5…¥¹½Éµ±½Í¥¹œ¡½‰©•ÐÍ•¹‘•È°½Éµ±½Í¥¹Ù•¹ÑÉÌ”¤4(€€€€€€€ì4(€€€€€€€€€€€¥˜€ …•á¥Ñ±•…¹ÕÁ½µÁ±•Ñ•€˜˜%ÍÕÑ½µ…Ñ¥±•…¹ÕÁ=¹á¥Ñ¹…‰±• ¤¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€”¹…¹•°€ôÑÉÕ”ì4(€€€€€€€€€€€€€€€¥˜€¡•á¥Ñ±•…¹ÕÁ%¹AÉ½É•ÍÌ¤É•ÑÕÉ¸ì4(€€€€€€€€€€€€€€€•á¥Ñ±•…¹ÕÁ%¹AÉ½É•ÍÌ€ôÑÉÕ”ì4(€€€€€€€€€€€€€€€µ½¹¥Ñ½É¥¹œ€ô™…±Í”ì4(€€€€€€€€€€€€€€€¥˜€¡ÕÁ‘…Ñ•¡•­Q¥µ•È€„ô¹Õ±°¤ÕÁ‘…Ñ•¡•­Q¥µ•È¹MÑ½À ¤ì4(€€€€€€€€€€€€€€€¥˜€¡Ñ¥µ•È€„ô¹Õ±°¤ìÑ¥µ•È¹¥ÍÁ½Í” ¤ìÑ¥µ•È€ô¹Õ±°ìô4(€€€€€€€€€€€€€€€M¡½ÝÕÑ½µ…Ñ¥±•…¹ÕÁ	•™½É•á¥Ð ¤ì4(€€€€€€€€€€€€€€€É•ÑÕÉ¸ì4(€€€€€€€€€€€ô4(€€€€€€€€€€€µ½¹¥Ñ½É¥¹œ€ô™…±Í”ì4(€€€€€€€€€€€¥˜€¡ÕÁ‘…Ñ•¡•­Q¥µ•È€„ô¹Õ±°¤ÕÁ‘…Ñ•¡•­Q¥µ•È¹MÑ½À ¤ì4(€€€€€€€€€€€¥˜€¡Ñ¥µ•È€„ô¹Õ±°¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€Ñ¥µ•È¹¥ÍÁ½Í” ¤ì4(€€€€€€€€€€€€€€€Ñ¥µ•È€ô¹Õ±°ì4(€€€€€€€€€€€ô4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”Ù½¥M¡½ÝÕÑ½µ…Ñ¥±•…¹ÕÁ	•™½É•á¥Ð ¤4(€€€€€€€ì4(€€€€€€€€€€€½É´ÁÉ½É•ÍÌ€ô¹•Ü½É´4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€Q•áÐ€ô•Ñá¥Ñ±•…¹ÕÁQ•áÐ ‰Ñ¥Ñ±”ˆ¤°½Éµ	½É‘•ÉMÑå±”€ô½Éµ	½É‘•ÉMÑå±”¹¥á•‘¥…±½œ°4(€€€€€€€€€€€€€€€MÑ…ÉÑA½Í¥Ñ¥½¸€ô½ÉµMÑ…ÉÑA½Í¥Ñ¥½¸¹•¹Ñ•ÉA…É•¹Ð°±¥•¹ÑM¥é”€ô¹•ÜM¥é” ÐÌÀ°€ÄÌà¤°4(€€€€€€€€€€€€€€€5¥¹¥µ¥é•	½à€ô™…±Í”°5…á¥µ¥é•	½à€ô™…±Í”°M¡½Ý%¹Q…Í­‰…È€ô™…±Í”°4(€€€€€€€€€€€€€€€	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹]¥¹‘½Ü°½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ4(€€€€€€€€€€€ôì4(€€€€€€€€€€€1…‰•°µ•ÍÍ…”€ô¹•Ü1…‰•°ìQ•áÐ€ô•Ñá¥Ñ±•…¹ÕÁQ•áÐ ‰Ý½É­¥¹œˆ¤°1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÈÀ°€Äà¤°M¥é”€ô¹•ÜM¥é” ÌäÀ°€ÈØ¤°½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ°	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹]¥¹‘½Üôì4(€€€€€€€€€€€AÉ½É•ÍÍ	…È‰…È€ô¹•ÜAÉ½É•ÍÍ	…Èì1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÈÀ°€ÔÄ¤°M¥é”€ô¹•ÜM¥é” ÌäÀ°€Äà¤°MÑå±”€ôAÉ½É•ÍÍ	…ÉMÑå±”¹5…ÉÅÕ•”°5…ÉÅÕ••¹¥µ…Ñ¥½¹MÁ••€ô€ÈÐôì4(€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸…¹•°€ô¹•Ü±…ÍÍ	ÕÑÑ½¸ìQ•áÐ€ô•Ñá¥Ñ±•…¹ÕÁQ•áÐ ‰…¹•°ˆ¤°1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÈàØ°€àà¤°M¥é”€ô¹•ÜM¥é” ÄÈÐ°€ÌÐ¤°½É¹•ÉI…‘¥ÕÌ€ô€ÄÈôì4(€€€€€€€€€€€…¹•±±…Ñ¥½¹Q½­•¹M½ÕÉ”…¹•±±…Ñ¥½¸€ô¹•Ü…¹•±±…Ñ¥½¹Q½­•¹M½ÕÉ” ¤ì4(€€€€€€€€€€€‰½½°Ý½É­•É¥¹¥Í¡•€ô™…±Í”ì4(€€€€€€€€€€€…¹•°¹±¥¬€¬ô‘•±•…Ñ”4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€…¹•°¹¹…‰±•€ô™…±Í”ì4(€€€€€€€€€€€€€€€µ•ÍÍ…”¹Q•áÐ€ô•Ñá¥Ñ±•…¹ÕÁQ•áÐ ‰…¹•±±¥¹œˆ¤ì4(€€€€€€€€€€€€€€€…¹•±±…Ñ¥½¸¹…¹•° ¤ì4(€€€€€€€€€€€ôì4(€€€€€€€€€€€ÁÉ½É•ÍÌ¹½Éµ±½Í¥¹œ€¬ô‘•±•…Ñ”¡½‰©•ÐÍ•¹‘•È°½Éµ±½Í¥¹Ù•¹ÑÉÌ…ÉÌ¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¥˜€¡Ý½É­•É¥¹¥Í¡•¤É•ÑÕÉ¸ì4(€€€€€€€€€€€€€€€…ÉÌ¹…¹•°€ôÑÉÕ”ì4(€€€€€€€€€€€€€€€¥˜€ ……¹•±±…Ñ¥½¸¹%Í…¹•±±…Ñ¥½¹I•ÅÕ•ÍÑ•¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€…¹•°¹¹…‰±•€ô™…±Í”ì4(€€€€€€€€€€€€€€€€€€€µ•ÍÍ…”¹Q•áÐ€ô•Ñá¥Ñ±•…¹ÕÁQ•áÐ ‰…¹•±±¥¹œˆ¤ì4(€€€€€€€€€€€€€€€€€€€…¹•±±…Ñ¥½¸¹…¹•° ¤ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ôì4(€€€€€€€€€€€ÁÉ½É•ÍÌ¹½¹ÑÉ½±Ì¹‘¡µ•ÍÍ…”¤ì4(€€€€€€€€€€€ÁÉ½É•ÍÌ¹½¹ÑÉ½±Ì¹‘¡‰…È¤ì4(€€€€€€€€€€€ÁÉ½É•ÍÌ¹½¹ÑÉ½±Ì¹‘¡…¹•°¤ì4(4(€€€€€€€€€€€Q…Í¬¹IÕ¸¡‘•±•…Ñ”4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€±•…¹ÕÁA…”¹±•…¹ÕÑ½µ…Ñ¥=¹á¥Ð¡…¹•±±…Ñ¥½¸¹Q½­•¸°‘•±•…Ñ”¡ÍÑÉ¥¹œÁ¡…Í”¤4(€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€¥˜€¡ÁÉ½É•ÍÌ¹%Í¥ÍÁ½Í•ñð€…ÁÉ½É•ÍÌ¹%Í!…¹‘±•É•…Ñ•¤É•ÑÕÉ¸ì4(€€€€€€€€€€€€€€€€€€€€€€€ÍÑÉ¥¹œÑ•áÐ€ô•Ñá¥Ñ±•…¹ÕÁQ•áÐ¡Á¡…Í”¤ì4(€€€€€€€€€€€€€€€€€€€€€€€ÑÉäìÁÉ½É•ÍÌ¹	•¥¹%¹Ù½­” ¡5•Ñ¡½‘%¹Ù½­•È¥‘•±•…Ñ”ì¥˜€ …ÁÉ½É•ÍÌ¹%Í¥ÍÁ½Í•¤µ•ÍÍ…”¹Q•áÐ€ôÑ•áÐìô¤ìô4(€€€€€€€€€€€€€€€€€€€€€€€…Ñ €¡%¹Ù…±¥‘=Á•É…Ñ¥½¹á•ÁÑ¥½¸¤ìô4(€€€€€€€€€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€…Ñ €¡=Á•É…Ñ¥½¹…¹•±•‘á•ÁÑ¥½¸¤ìô4(€€€€€€€€€€€€€€€…Ñ ìô4(€€€€€€€€€€€ô¤¹½¹Ñ¥¹Õ•]¥Ñ ¡‘•±•…Ñ”4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¥˜€¡%Í¥ÍÁ½Í•ñð€…%Í!…¹‘±•É•…Ñ•¤ì…¹•±±…Ñ¥½¸¹¥ÍÁ½Í” ¤ìÉ•ÑÕÉ¸ìô4(€€€€€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€	•¥¹%¹Ù½­” ¡5•Ñ¡½‘%¹Ù½­•È¥‘•±•…Ñ”4(€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€Ý½É­•É¥¹¥Í¡•€ôÑÉÕ”ì4(€€€€€€€€€€€€€€€€€€€€€€€•á¥Ñ±•…¹ÕÁ½µÁ±•Ñ•€ôÑÉÕ”ì4(€€€€€€€€€€€€€€€€€€€€€€€…¹•±±…Ñ¥½¸¹¥ÍÁ½Í” ¤ì4(€€€€€€€€€€€€€€€€€€€€€€€ÁÉ½É•ÍÌ¹±½Í” ¤ì4(€€€€€€€€€€€€€€€€€€€€€€€	•¥¹%¹Ù½­” ¡5•Ñ¡½‘%¹Ù½­•È¥±½Í”¤ì4(€€€€€€€€€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€…Ñ ì…¹•±±…Ñ¥½¸¹¥ÍÁ½Í” ¤ìô4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€ÁÉ½É•ÍÌ¹M¡½Ý¥…±½œ¡Ñ¡¥Ì¤ì4(€€€€€€€€€€€ÁÉ½É•ÍÌ¹¥ÍÁ½Í” ¤ì4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑÉ¥¹œ•Ñá¥Ñ±•…¹ÕÁQ•áÐ¡ÍÑÉ¥¹œ­•ä¤4(€€€€€€€ì4(€€€€€€€€€€€¥¹Ð¥¹‘•à€ô­•ä€ôô€‰Ñ¥Ñ±”ˆ€ü€À€è­•ä€ôô€‰Ý½É­¥¹œˆ€ü€Ä€è­•ä€ôô€‰…¹•±±¥¹œˆ€ü€È€è­•ä€ôô€‰…¹•°ˆ€ü€Ì€è­•ä€ôô€‰ÕÍ•ÈµÑ•µÀˆ€ü€Ð€è­•ä€ôô€‰‰É½ÝÍ•Èµ…¡”ˆ€ü€Ô€è­•ä€ôô€‰½µÁ±•Ñ”ˆ€ü€Ø€è€Ìì4(€€€€€€€€€€€ÍÑÉ¥¹œ•¹±¥Í €ô¹•Ýmtì€‰ÕÑ½µ…Ñ¥Œ±•…¹ÕÀ½¸•á¥Ðˆ°€‰±•…¹¥¹œ•±¥¥‰±”Ñ•µÁ½É…Éä™¥±•ÏŠ˜ˆ°€‰MÑ½ÁÁ¥¹œÍ…™•±çŠ˜ˆ°€‰…¹•°ˆ°€‰±•…¹¥¹œÕÍ•ÈÑ•µÁ½É…Éä™¥±•ÏŠ˜ˆ°€‰¡•­¥¹œ‰É½ÝÍ•ÈÑ•µÁ½É…Éä…¡—Š˜ˆ°€‰±•…¹ÕÀ™¥¹¥Í¡•¸ˆõm¥¹‘•átì4(€€€€€€€€€€€ÍÑÉ¥¹mtÉ½µ…¹¥…¸€ôì€‰ÕË"m…É”…ÕÑ½µ…Ó±„ƒ¹¹¡¥‘•É”ˆ°€‰M”ÕË"o™§"e¥•É•±”Ñ•µÁ½É…É”•±¥¥‰¥±—Š˜ˆ°€‰M”½ÁÉ—"eÑ”ƒ¹¸Í¥ÕÉ…»"oŠ˜ˆ°€‰¹Õ±•…ëˆ°€‰M”ÕË"o™§"e¥•É•±”Ñ•µÁ½É…É”…±”ÕÑ¥±¥é…Ñ½ÉÕ±Õ§Š˜ˆ°€‰M”Ù•É¥™¥µ•µ½É¥„…¡”Ñ•µÁ½É…Ë„‰É½ÝÍ•ÉÕ±Õ§Š˜ˆ°€‰ÕË"m…É•„Ìµ„ƒ¹¹¡•¥…Ð¸ˆôì4(€€€€€€€€€€€ÍÑÉ¥¹mt™É•¹ €ôì€‰9•ÑÑ½å…”…ÕÑ½µ…Ñ¥ÅÕ”ƒ€±„™•Éµ•ÑÕÉ”ˆ°€‰9•ÑÑ½å…”‘•Ì™¥¡¥•ÉÌÑ•µÁ½É…¥É•Ì½¹•É»¥ÏŠ˜ˆ°€‰ÉË©Ð•¸Ñ½ÕÑ”Ï¥ÕÉ¥Ó§Š˜ˆ°€‰¹¹Õ±•Èˆ°€‰9•ÑÑ½å…”‘•Ì™¥¡¥•ÉÌÑ•µÁ½É…¥É•ÌÕÑ¥±¥Í…Ñ•ÕËŠ˜ˆ°€‰[¥É¥™¥…Ñ¥½¸‘Ô…¡”Ñ•µÁ½É…¥É”‘Ô¹…Ù¥…Ñ•ÕËŠ˜ˆ°€‰9•ÑÑ½å…”Ñ•Éµ¥»¤¸ˆôì4(€€€€€€€€€€€ÍÑÉ¥¹mtÍÁ…¹¥Í €ôì€‰1¥µÁ¥•é„…ÕÑ½·…Ñ¥„…°•ÉÉ…Èˆ°€‰1¥µÁ¥…¹‘¼…É¡¥Ù½ÌÑ•µÁ½É…±•Ì…Á±¥…‰±•ÏŠ˜ˆ°€‰•Ñ•¹¥•¹‘¼‘”™½Éµ„Í•ÕÉ‡Š˜ˆ°€‰…¹•±…Èˆ°€‰1¥µÁ¥…¹‘¼…É¡¥Ù½ÌÑ•µÁ½É…±•Ì‘•°ÕÍÕ…É¥¿Š˜ˆ°€‰½µÁÉ½‰…¹‘¼±„…£¤Ñ•µÁ½É…°‘•°¹…Ù•…‘½ËŠ˜ˆ°€‰1¥µÁ¥•é„½µÁ±•Ñ…‘„¸ˆôì4(€€€€€€€€€€€ÍÑÉ¥¹mt¥Ñ…±¥…¸€ôì€‰AÕ±¥é¥„…ÕÑ½µ…Ñ¥„…±±„¡¥ÕÍÕÉ„ˆ°€‰AÕ±¥é¥„‘•¤™¥±”Ñ•µÁ½É…¹•¤¥‘½¹•§Š˜ˆ°€‰ÉÉ•ÍÑ¼Í¥ÕÉ¼¥¸½ÉÍ¿Š˜ˆ°€‰¹¹Õ±±„ˆ°€‰AÕ±¥é¥„‘•¤™¥±”Ñ•µÁ½É…¹•¤ÕÑ•¹Ñ—Š˜ˆ°€‰Y•É¥™¥„‘•±±„…¡”Ñ•µÁ½É…¹•„‘•°‰É½ÝÍ•ËŠ˜ˆ°€‰AÕ±¥é¥„½µÁ±•Ñ…Ñ„¸ˆôì4(€€€€€€€€€€€ÍÑÉ¥¹mt•Éµ…¸€ôì€‰ÕÑ½µ…Ñ¥Í¡”	•É•¥¹¥Õ¹œ‰•¥´	••¹‘•¸ˆ°€‰iÕ³‘ÍÍ¥”Ñ•µÁ½Ë‘É”…Ñ•¥•¸Ý•É‘•¸‰•É•¥¹¥ÓŠ˜ˆ°€‰M¥¡•É•Ì	••¹‘•»Š˜ˆ°€‰‰‰É•¡•¸ˆ°€‰	•¹ÕÑé•ÈµQ•µÁ½Ë‘É‘…Ñ•¥•¸Ý•É‘•¸‰•É•¥¹¥ÓŠ˜ˆ°€‰	É½ÝÍ•Èµ…¡”Ý¥Éƒñ‰•ÉÁËñ™ÓŠ˜ˆ°€‰	•É•¥¹¥Õ¹œ…‰•Í¡±½ÍÍ•¸¸ˆôì4(€€€€€€€€€€€ÍÑÉ¥¹mtÁ½ÉÑÕÕ•Í”€ôì€‰1¥µÁ•é„…ÕÑ½·…Ñ¥„…¼™•¡…Èˆ°€‰1¥µÁ…¹‘¼™¥¡•¥É½ÌÑ•µÁ½Ë…É¥½Ì•±•ŸµÙ•¥ÏŠ˜ˆ°€‰Á…É…È•´Í•ÕÉ…»‡Š˜ˆ°€‰…¹•±…Èˆ°€‰1¥µÁ…¹‘¼™¥¡•¥É½ÌÑ•µÁ½Ë…É¥½Ì‘¼ÕÑ¥±¥é…‘½ËŠ˜ˆ°€‰Ù•É¥™¥…È„…¡”Ñ•µÁ½Ë…É¥„‘¼¹…Ù•…‘½ËŠ˜ˆ°€‰1¥µÁ•é„½¹±×µ‘„¸ˆôì4(€€€€€€€€€€€¥˜€¡±…¹Õ…”€ôôÁÁ1…¹Õ…”¹I½µ…¹¥…¸¤É•ÑÕÉ¸É½µ…¹¥…¹m¥¹‘•átì4(€€€€€€€€€€€¥˜€¡±…¹Õ…”€ôôÁÁ1…¹Õ…”¹É•¹ ¤É•ÑÕÉ¸™É•¹¡m¥¹‘•átì4(€€€€€€€€€€€¥˜€¡±…¹Õ…”€ôôÁÁ1…¹Õ…”¹MÁ…¹¥Í ¤É•ÑÕÉ¸ÍÁ…¹¥Í¡m¥¹‘•átì4(€€€€€€€€€€€¥˜€¡±…¹Õ…”€ôôÁÁ1…¹Õ…”¹%Ñ…±¥…¸¤É•ÑÕÉ¸¥Ñ…±¥…¹m¥¹‘•átì4(€€€€€€€€€€€¥˜€¡±…¹Õ…”€ôôÁÁ1…¹Õ…”¹•Éµ…¸¤É•ÑÕÉ¸•Éµ…¹m¥¹‘•átì4(€€€€€€€€€€€¥˜€¡±…¹Õ…”€ôôÁÁ1…¹Õ…”¹A½ÉÑÕÕ•Í”¤É•ÑÕÉ¸Á½ÉÑÕÕ•Í•m¥¹‘•átì4(€€€€€€€€€€€É•ÑÕÉ¸•¹±¥Í ì4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥ŒÙ½¥¹ÍÕÉ••™…Õ±ÑMÑ…ÉÑÕÁM•ÑÑ¥¹œ ¤4(€€€€€€€ì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡I•¥ÍÑÉå-•äÍ•ÑÑ¥¹Ì€ôI•¥ÍÑÉä¹ÕÉÉ•¹ÑUÍ•È¹É•…Ñ•MÕ‰-•ä¡ ‰M½™ÑÝ…É•q9•ÑÝ½É­MåÍÑ•µ5½¹¥Ñ½Èˆ¤¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€¥˜€¡Í•ÑÑ¥¹Ì€ôô¹Õ±°ñð½¹Ù•ÉÐ¹Q½%¹ÐÌÈ¡Í•ÑÑ¥¹Ì¹•ÑY…±Õ” ‰MÑ…ÉÑÕÁ½¹™¥ÕÉ•ˆ°€À¤°Õ±ÑÕÉ•%¹™¼¹%¹Ù…É¥…¹ÑÕ±ÑÕÉ”¤€„ô€À¤É•ÑÕÉ¸ì4(€€€€€€€€€€€€€€€€€€€M•ÑIÕ¹Ñ]¥¹‘½ÝÍMÑ…ÉÑÕÀ¡ÑÉÕ”¤ì4(€€€€€€€€€€€€€€€€€€€Í•ÑÑ¥¹Ì¹M•ÑY…±Õ” ‰MÑ…ÉÑÕÁ½¹™¥ÕÉ•ˆ°€Ä°I•¥ÍÑÉåY…±Õ•-¥¹¹]½É¤ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ìô4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥Œ‰½½°%ÍIÕ¹Ñ]¥¹‘½ÝÍMÑ…ÉÑÕÁ¹…‰±• ¤4(€€€€€€€ì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡I•¥ÍÑÉå-•äÉÕ¸€ôI•¥ÍÑÉä¹ÕÉÉ•¹ÑUÍ•È¹=Á•¹MÕ‰-•ä¡ ‰M½™ÑÝ…É•q5¥É½Í½™Ñq]¥¹‘½ÝÍqÕÉÉ•¹ÑY•ÉÍ¥½¹qIÕ¸ˆ°™…±Í”¤¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€ÍÑÉ¥¹œ½µµ…¹€ôÉÕ¸€ôô¹Õ±°€ü¹Õ±°€èÉÕ¸¹•ÑY…±Õ” ‰9•ÑÝ½É­MåÍÑ•µ5½¹¥Ñ½Èˆ¤…ÌÍÑÉ¥¹œì4(€€€€€€€€€€€€€€€€€€€É•ÑÕÉ¸€…MÑÉ¥¹œ¹%Í9Õ±±=É]¡¥Ñ•MÁ…”¡½µµ…¹¤€˜˜½µµ…¹¹%¹‘•á=˜¡ÁÁ±¥…Ñ¥½¸¹á•ÕÑ…‰±•A…Ñ °MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€Àì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ìÉ•ÑÕÉ¸™…±Í”ìô4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥ŒÙ½¥M•ÑIÕ¹Ñ]¥¹‘½ÝÍMÑ…ÉÑÕÀ¡‰½½°•¹…‰±•¤4(€€€€€€€ì4(€€€€€€€€€€€ÕÍ¥¹œ€¡I•¥ÍÑÉå-•äÉÕ¸€ôI•¥ÍÑÉä¹ÕÉÉ•¹ÑUÍ•È¹É•…Ñ•MÕ‰-•ä¡ ‰M½™ÑÝ…É•q5¥É½Í½™Ñq]¥¹‘½ÝÍqÕÉÉ•¹ÑY•ÉÍ¥½¹qIÕ¸ˆ¤¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¥˜€¡ÉÕ¸€ôô¹Õ±°¤Ñ¡É½Ü¹•Ü%¹Ù…±¥‘=Á•É…Ñ¥½¹á•ÁÑ¥½¸ ‰½Õ±¹½Ð½Á•¸Ñ¡”ÕÉÉ•¹ÐÕÍ•ÈÌÍÑ…ÉÑÕÀÍ•ÑÑ¥¹Ì¸ˆ¤ì4(€€€€€€€€€€€€€€€¥˜€¡•¹…‰±•¤ÉÕ¸¹M•ÑY…±Õ” ‰9•ÑÝ½É­MåÍÑ•µ5½¹¥Ñ½Èˆ°€‰pˆˆ€¬ÁÁ±¥…Ñ¥½¸¹á•ÕÑ…‰±•A…Ñ €¬€‰pˆˆ°I•¥ÍÑÉåY…±Õ•-¥¹¹MÑÉ¥¹œ¤ì4(€€€€€€€€€€€€€€€•±Í”ÉÕ¸¹•±•Ñ•Y…±Õ” ‰9•ÑÝ½É­MåÍÑ•µ5½¹¥Ñ½Èˆ°™…±Í”¤ì4(€€€€€€€€€€€ô4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥Œ‰½½°%ÍÕÑ½µ…Ñ¥±•…¹ÕÁ=¹á¥Ñ¹…‰±• ¤4(€€€€€€€ì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡I•¥ÍÑÉå-•äÍ•ÑÑ¥¹Ì€ôI•¥ÍÑÉä¹ÕÉÉ•¹ÑUÍ•È¹=Á•¹MÕ‰-•ä¡ ‰M½™ÑÝ…É•q9•ÑÝ½É­MåÍÑ•µ5½¹¥Ñ½Èˆ°™…±Í”¤¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€¥¹ÐÙ…±Õ”€ôÍ•ÑÑ¥¹Ì€ôô¹Õ±°€ü€Ä€è½¹Ù•ÉÐ¹Q½%¹ÐÌÈ¡Í•ÑÑ¥¹Ì¹•ÑY…±Õ” ‰ÕÑ½±•…¹ÕÁ=¹á¥Ðˆ°€Ä¤°Õ±ÑÕÉ•%¹™¼¹%¹Ù…É¥…¹ÑÕ±ÑÕÉ”¤ì4(€€€€€€€€€€€€€€€€€€€É•ÑÕÉ¸ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹M¡½Õ±‘IÕ¹=¹á¥Ð¡Ù…±Õ”¤ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ìÉ•ÑÕÉ¸ÑÉÕ”ìô4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥Œ‰½½°%Í½¹¹•Ñ¥½¹±•ÉÑÍ¹…‰±• ¤4(€€€€€€€ì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡I•¥ÍÑÉå-•äÍ•ÑÑ¥¹Ì€ôI•¥ÍÑÉä¹ÕÉÉ•¹ÑUÍ•È¹=Á•¹MÕ‰-•ä¡ ‰M½™ÑÝ…É•q9•ÑÝ½É­MåÍÑ•µ5½¹¥Ñ½Èˆ°™…±Í”¤¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€¥¹ÐÙ…±Õ”€ôÍ•ÑÑ¥¹Ì€ôô¹Õ±°€ü€Ä€è½¹Ù•ÉÐ¹Q½%¹ÐÌÈ¡Í•ÑÑ¥¹Ì¹•ÑY…±Õ” ‰½¹¹•Ñ¥½¹±•ÉÑÍ¹…‰±•ˆ°€Ä¤°Õ±ÑÕÉ•%¹™¼¹%¹Ù…É¥…¹ÑÕ±ÑÕÉ”¤ì4(€€€€€€€€€€€€€€€€€€€É•ÑÕÉ¸Ù…±Õ”€„ô€Àì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ìÉ•ÑÕÉ¸ÑÉÕ”ìô4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”Ù½¥ÁÁM•ÑÑ¥¹Í±¥­•¡½‰©•ÐÍ•¹‘•È°Ù•¹ÑÉÌ”¤4(€€€€€€€ì4(€€€€€€€€€€€‰½½°É¼€ô±…¹Õ…”€ôôÁÁ1…¹Õ…”¹I½µ…¹¥…¸ì4(€€€€€€€€€€€ÕÍ¥¹œ€¡½É´‘¥…±½œ€ô¹•Ü½É´ ¤¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹Q•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰ÁÁ±¥…Ñ¥½¹M•ÑÑ¥¹Ìˆ¤ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹MÑ…ÉÑA½Í¥Ñ¥½¸€ô½ÉµMÑ…ÉÑA½Í¥Ñ¥½¸¹•¹Ñ•ÉA…É•¹Ðì4(€€€€€€€€€€€€€€€‘¥…±½œ¹½Éµ	½É‘•ÉMÑå±”€ô½Éµ	½É‘•ÉMÑå±”¹9½¹”ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹5…á¥µ¥é•	½à€ô™…±Í”ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹5¥¹¥µ¥é•	½à€ô™…±Í”ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹M¡½Ý%¹Q…Í­‰…È€ô™…±Í”ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹±¥•¹ÑM¥é”€ô¹•ÜM¥é” ÔÈÀ°€ÌÜÀ¤ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹½¹Ð€ô¹•Ü½¹Ð ‰M•½”U$ˆ°€å¤ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹	…­½±½È€ô½±½È¹É½µÉˆ ÄÈ°€ÄØ°€ÈÀ¤ì4(€€€€€€€€€€€€€€€A…¹•°Ñ¥Ñ±•	…È€ô¹•ÜA…¹•°ì½¬€ô½­MÑå±”¹Q½À°!•¥¡Ð€ô€ÐÐ°	…­½±½È€ô½±½È¹É½µÉˆ ÈÌ°€ÌÀ°€ÌÐ¤ôì4(€€€€€€€€€€€€€€€1…‰•°Ñ¥Ñ±”€ô¹•Ü1…‰•°ìQ•áÐ€ô‘¥…±½œ¹Q•áÐ°1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÈÀ°€À¤°M¥é”€ô¹•ÜM¥é” ÌäÀ°€ÐÐ¤°½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ°½¹Ð€ô¹•Ü½¹Ð ‰M•½”U$M•µ¥‰½±ˆ°€ÄÁ°½¹ÑMÑå±”¹	½±¤°Q•áÑ±¥¸€ô½¹Ñ•¹Ñ±¥¹µ•¹Ð¹5¥‘‘±•1•™Ðôì4(€€€€€€€€€€€€€€€Ñ¥Ñ±”¹5½ÕÍ•½Ý¸€¬ô‘•±•…Ñ”¡½‰©•ÐÑ¥Ñ±•M•¹‘•È°5½ÕÍ•Ù•¹ÑÉÌ‘É…Ù•¹Ð¤ì¥˜€¡‘É…Ù•¹Ð¹	ÕÑÑ½¸€ôô5½ÕÍ•	ÕÑÑ½¹Ì¹1•™Ð¤±…ÍÍ]¥¹‘½Ý™™•ÑÌ¹	•¥¹]¥¹‘½ÝÉ…œ¡‘¥…±½œ¤ìôì4(€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸±½Í”€ô¹•Ü±…ÍÍ	ÕÑÑ½¸ìQ•áÐ€ô€‹\ˆ°M¥é”€ô¹•ÜM¥é” ÌØ°€ÌÈ¤°1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÐÜØ°€Ø¤°	…­½±½È€ô½±½È¹É½µÉˆ ÌÔ°€ÐÐ°€Ðà¤°½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ°½¹Ð€ô¹•Ü½¹Ð ‰M•½”U$ˆ°€ÄÑ¤°¥…±½I•ÍÕ±Ð€ô¥…±½I•ÍÕ±Ð¹…¹•°ôì4(€€€€€€€€€€€€€€€Ñ¥Ñ±•	…È¹½¹ÑÉ½±Ì¹‘¡Ñ¥Ñ±”¤ìÑ¥Ñ±•	…È¹½¹ÑÉ½±Ì¹‘¡±½Í”¤ì‘¥…±½œ¹½¹ÑÉ½±Ì¹‘¡Ñ¥Ñ±•	…È¤ì4(€€€€€€€€€€€€€€€¡•­	½àÍÑ…ÉÑÕÀ€ô¹•Ü¡•­	½à4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€Q•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰MÑ…ÉÑ]¥Ñ¡]¥¹‘½ÝÌˆ¤°4(€€€€€€€€€€€€€€€€€€€¡•­•€ô%ÍIÕ¹Ñ]¥¹‘½ÝÍMÑ…ÉÑÕÁ¹…‰±• ¤°4(€€€€€€€€€€€€€€€€€€€ÕÑ½M¥é”€ô™…±Í”°4(€€€€€€€€€€€€€€€€€€€1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÈÈ°€Ôà¤°4(€€€€€€€€€€€€€€€€€€€M¥é”€ô¹•ÜM¥é” ÐÜØ°€ÌÐ¤°4(€€€€€€€€€€€€€€€€€€€½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ°4(€€€€€€€€€€€€€€€€€€€	…­½±½È€ô½±½È¹QÉ…¹ÍÁ…É•¹Ð4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€‘¥…±½œ¹½¹ÑÉ½±Ì¹‘¡ÍÑ…ÉÑÕÀ¤ì4(€€€€€€€€€€€€€€€¡•­	½à±•…¹ÕÁ=¹á¥Ð€ô¹•Ü¡•­	½à4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€Q•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰±•…¹Q•µÁ½É…Éå¥±•Í=¹á¥Ðˆ¤°4(€€€€€€€€€€€€€€€€€€€¡•­•€ô%ÍÕÑ½µ…Ñ¥±•…¹ÕÁ=¹á¥Ñ¹…‰±• ¤°4(€€€€€€€€€€€€€€€€€€€ÕÑ½M¥é”€ô™…±Í”°4(€€€€€€€€€€€€€€€€€€€1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÈÈ°€ÄÀÐ¤°4(€€€€€€€€€€€€€€€€€€€M¥é”€ô¹•ÜM¥é” ÐÜØ°€ÐÀ¤°4(€€€€€€€€€€€€€€€€€€€½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ°4(€€€€€€€€€€€€€€€€€€€	…­½±½È€ô½±½È¹QÉ…¹ÍÁ…É•¹Ð4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€‘¥…±½œ¹½¹ÑÉ½±Ì¹‘¡±•…¹ÕÁ=¹á¥Ð¤ì4(€€€€€€€€€€€€€€€1…‰•°±•…¹ÕÁ%¹™¼€ô¹•Ü1…‰•°4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€Q•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰±•…¹Q•µÁ½É…Éå¥±•Í=¹á¥Ñ•Ñ…¥±Ìˆ¤°4(€€€€€€€€€€€€€€€€€€€1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÐØ°€ÄÐÔ¤°4(€€€€€€€€€€€€€€€€€€€M¥é”€ô¹•ÜM¥é” ÐÔÀ°€ØÐ¤°4(€€€€€€€€€€€€€€€€€€€½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹M•½¹‘…ÉåQ•áÐ°4(€€€€€€€€€€€€€€€€€€€	…­½±½È€ô½±½È¹QÉ…¹ÍÁ…É•¹Ð4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€‘¥…±½œ¹½¹ÑÉ½±Ì¹‘¡±•…¹ÕÁ%¹™¼¤ì4(€€€€€€€€€€€€€€€¡•­	½à½¹¹•Ñ¥½¹±•ÉÑÌ€ô¹•Ü¡•­	½à4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€Q•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰½¹¹•Ñ¥½¹±•ÉÑÍ¹…‰±•ˆ¤°4(€€€€€€€€€€€€€€€€€€€¡•­•€ô%Í½¹¹•Ñ¥½¹±•ÉÑÍ¹…‰±• ¤°4(€€€€€€€€€€€€€€€€€€€ÕÑ½M¥é”€ô™…±Í”°4(€€€€€€€€€€€€€€€€€€€1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÈÈ°€ÈÄØ¤°4(€€€€€€€€€€€€€€€€€€€M¥é”€ô¹•ÜM¥é” ÐÜØ°€ÌÐ¤°4(€€€€€€€€€€€€€€€€€€€½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ°4(€€€€€€€€€€€€€€€€€€€	…­½±½È€ô½±½È¹QÉ…¹ÍÁ…É•¹Ð4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€‘¥…±½œ¹½¹ÑÉ½±Ì¹‘¡½¹¹•Ñ¥½¹±•ÉÑÌ¤ì4(€€€€€€€€€€€€€€€1…‰•°½¹¹•Ñ¥½¹±•ÉÑÍ%¹™¼€ô¹•Ü1…‰•°4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€Q•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰½¹¹•Ñ¥½¹±•ÉÑÍ•Ñ…¥±Ìˆ¤°4(€€€€€€€€€€€€€€€€€€€1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÐØ°€ÈÔÀ¤°4(€€€€€€€€€€€€€€€€€€€M¥é”€ô¹•ÜM¥é” ÐÔÀ°€ÔÈ¤°4(€€€€€€€€€€€€€€€€€€€½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹M•½¹‘…ÉåQ•áÐ°4(€€€€€€€€€€€€€€€€€€€	…­½±½È€ô½±½È¹QÉ…¹ÍÁ…É•¹Ð4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€‘¥…±½œ¹½¹ÑÉ½±Ì¹‘¡½¹¹•Ñ¥½¹±•ÉÑÍ%¹™¼¤ì4(€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸Í…Ù”€ô¹•Ü±…ÍÍ	ÕÑÑ½¸ìQ•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰M…Ù”ˆ¤°M¥é”€ô¹•ÜM¥é” ÄÄÈ°€ÌØ¤°1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÈØÐ°€ÌÄä¤°	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹M…ÁÁ¡¥É”°½É•½±½È€ô½±½È¹É½µÉˆ ä°€ÄÔ°€ÈÐ¤°½¹Ð€ô¹•Ü½¹Ð ‰M•½”U$M•µ¥‰½±ˆ°€å°½¹ÑMÑå±”¹	½±¤°¥…±½I•ÍÕ±Ð€ô¥…±½I•ÍÕ±Ð¹=,ôì4(€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸…¹•°€ô¹•Ü±…ÍÍ	ÕÑÑ½¸ìQ•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡±…¹Õ…”°€‰…¹•°ˆ¤°M¥é”€ô¹•ÜM¥é” ÄÄÈ°€ÌØ¤°1½…Ñ¥½¸€ô¹•ÜA½¥¹Ð ÌàÐ°€ÌÄä¤°	…­½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹±…ÍÍ%¹Í•Ð°½É•½±½È€ô1¥ÅÕ¥‘±…ÍÍQ¡•µ”¹Q•áÐ°½¹Ð€ô¹•Ü½¹Ð ‰M•½”U$ˆ°€å¤°¥…±½I•ÍÕ±Ð€ô¥…±½I•ÍÕ±Ð¹…¹•°ôì4(€€€€€€€€€€€€€€€‘¥…±½œ¹½¹ÑÉ½±Ì¹‘¡Í…Ù”¤ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹½¹ÑÉ½±Ì¹‘¡…¹•°¤ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹•ÁÑ	ÕÑÑ½¸€ôÍ…Ù”ì4(€€€€€€€€€€€€€€€‘¥…±½œ¹…¹•±	ÕÑÑ½¸€ô…¹•°ì4(€€€€€€€€€€€€€€€±…ÍÍ]¥¹‘½Ý™™•ÑÌ¹ÑÑ… ¡‘¥…±½œ°ÑÉÕ”¤ì4(€€€€€€€€€€€€€€€¥˜€¡‘¥…±½œ¹M¡½Ý¥…±½œ¡Ñ¡¥Ì¤€ôô¥…±½I•ÍÕ±Ð¹=,¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€M•ÑIÕ¹Ñ]¥¹‘½ÝÍMÑ…ÉÑÕÀ¡ÍÑ…ÉÑÕÀ¹¡•­•¤ì4(€€€€€€€€€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡I•¥ÍÑÉå-•äÍ•ÑÑ¥¹Ì€ôI•¥ÍÑÉä¹ÕÉÉ•¹ÑUÍ•È¹É•…Ñ•MÕ‰-•ä¡ ‰M½™ÑÝ…É•q9•ÑÝ½É­MåÍÑ•µ5½¹¥Ñ½Èˆ¤¤4(€€€€€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€€€€€¥˜€¡Í•ÑÑ¥¹Ì€„ô¹Õ±°¤4(€€€€€€€€€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€Í•ÑÑ¥¹Ì¹M•ÑY…±Õ” ‰MÑ…ÉÑÕÁ½¹™¥ÕÉ•ˆ°€Ä°I•¥ÍÑÉåY…±Õ•-¥¹¹]½É¤ì4(€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€Í•ÑÑ¥¹Ì¹M•ÑY…±Õ” ‰ÕÑ½±•…¹ÕÁ=¹á¥Ðˆ°±•…¹ÕÁ=¹á¥Ð¹¡•­•€ü€Ä€è€À°I•¥ÍÑÉåY…±Õ•-¥¹¹]½É¤ì4(€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€Í•ÑÑ¥¹Ì¹M•ÑY…±Õ” ‰½¹¹•Ñ¥½¹±•ÉÑÍ¹…‰±•ˆ°½¹¹•Ñ¥½¹±•ÉÑÌ¹¡•­•€ü€Ä€è€À°I•¥ÍÑÉåY…±Õ•-¥¹¹]½É¤ì4(€€€€€€€€€€€€€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€€€€€€€€€½¹¹•Ñ¥½¹±•ÉÑÍ¹…‰±•€ô½¹¹•Ñ¥½¹±•ÉÑÌ¹¡•­•ì4(€€€€€€€€€€€€€€€€€€€€€€€½¹¹•Ñ¥½¹±•ÉÑQÉ…­•È¹I•Í•ÑÁ¥Í½‘” ¤ì4(€€€€€€€€€€€€€€€€€€€€€€€µ•µ½ÉåA…”¹M•Ñ9•ÑÝ½É­±•ÉÑÍ¹…‰±•¡½¹¹•Ñ¥½¹±•ÉÑÍ¹…‰±•¤ì4(€€€€€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€€€€€…Ñ €¡á•ÁÑ¥½¸•à¤4(€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€±…ÍÍ5•ÍÍ…•¥…±½œ¹M¡½Ü¡Ñ¡¥Ì°€¡É¼€ü€‰9Ô…´ÁÕÑÕÐÍ…±Ù„Í•ÓÉ¥±”…Á±¥‡"m¥•¤è€ˆ€è€‰½Õ±¹½ÐÍ…Ù”…ÁÁ±¥…Ñ¥½¸Í•ÑÑ¥¹Ìè€ˆ¤€¬•à¹5•ÍÍ…”°4(€€€€€€€€€€€€€€€€€€€€€€€€€€€É¼€ü€‰M•ÓÉ¤…Á±¥‡"m¥”ˆ€è€‰ÁÁ±¥…Ñ¥½¸Í•ÑÑ¥¹Ìˆ°5•ÍÍ…•	½á	ÕÑÑ½¹Ì¹=,°5•ÍÍ…•	½á%½¸¹ÉÉ½È¤ì4(€€€€€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ô4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”Ù½¥M…™•	•¥¹%¹Ù½­”¡5•Ñ¡½‘%¹Ù½­•È…Ñ¥½¸¤4(€€€€€€€ì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¥˜€ …%Í¥ÍÁ½Í•€˜˜%Í!…¹‘±•É•…Ñ•¤	•¥¹%¹Ù½­”¡…Ñ¥½¸¤ì4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ìô4(€€€€€€€ô4(€€€ô4(4(€€€¥¹Ñ•É¹…°ÍÑ…Ñ¥Œ±…ÍÌ5½¹¥Ñ½É¥¹M•ÍÍ¥½¹A½±¥ä4(€€€ì4(€€€€€€€¥¹Ñ•É¹…°ÍÑ…Ñ¥Œ‰½½°…¹MÑ½À¡‰½½°¥Í5½¹¥Ñ½É¥¹œ°‰½½°¥¹¥Ñ¥…±M…µÁ±•…ÁÑÕÉ•¤4(€€€€€€€ì4(€€€€€€€€€€€É•ÑÕÉ¸¥Í5½¹¥Ñ½É¥¹œ€˜˜¥¹¥Ñ¥…±M…µÁ±•…ÁÑÕÉ•ì4(€€€€€€€ô4(4(€€€€€€€¥¹Ñ•É¹…°ÍÑ…Ñ¥Œ‰½½°M¡½Õ±‘•ÁÑQ½±”¡±½¹œÁÉ•Ù¥½ÕÍÑ¥½¹Q¥­Ì°±½¹œÕÉÉ•¹ÑÑ¥½¹Q¥­Ì°±½¹œ™É•ÅÕ•¹ä°¥¹Ð‘½Õ‰±•±¥­5¥±±¥Í•½¹‘Ì¤4(€€€€€€€ì4(€€€€€€€€€€€¥˜€¡ÁÉ•Ù¥½ÕÍÑ¥½¹Q¥­Ì€ðô€ÀñðÕÉÉ•¹ÑÑ¥½¹Q¥­Ì€ðÁÉ•Ù¥½ÕÍÑ¥½¹Q¥­Ìñð™É•ÅÕ•¹ä€ðô€À¤É•ÑÕÉ¸ÑÉÕ”ì4(€€€€€€€€€€€‘½Õ‰±”µ¥¹¥µÕµ%¹Ñ•ÉÙ…°€ô™É•ÅÕ•¹ä€¨5…Ñ ¹5…à À°‘½Õ‰±•±¥­5¥±±¥Í•½¹‘Ì¤€¼€ÄÀÀÀ¸Àì4(€€€€€€€€€€€É•ÑÕÉ¸ÕÉÉ•¹ÑÑ¥½¹Q¥­Ì€´ÁÉ•Ù¥½ÕÍÑ¥½¹Q¥­Ì€øôµ¥¹¥µÕµ%¹Ñ•ÉÙ…°ì4(€€€€€€€ô4(€€€ô4(4(€€€¥¹Ñ•É¹…°•¹Õ´½¹¹•Ñ¥½¹±•ÉÑ-¥¹ì9½¹”°=ÕÑ…•MÑ…ÉÑ•°I•½Ù•É•ô4(4(€€€¥¹Ñ•É¹…°Í•…±•±…ÍÌ½¹¹•Ñ¥½¹±•ÉÑQÉ…­•È4(€€€ì4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥ŒÉ•…‘½¹±äQ¥µ•MÁ…¸5…á¥µÕµM…µÁ±•…À€ôQ¥µ•MÁ…¸¹É½µM•½¹‘Ì ÌÀ¤ì4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥ŒÉ•…‘½¹±äQ¥µ•MÁ…¸=ÕÑ…•9½Ñ¥™¥…Ñ¥½¹½½±‘½Ý¸€ôQ¥µ•MÁ…¸¹É½µ5¥¹ÕÑ•Ì Ô¤ì4(€€€€€€€ÁÉ¥Ù…Ñ”…Ñ•Q¥µ•=™™Í•ÐüÁÉ•Ù¥½ÕÍM…µÁ±”ì4(€€€€€€€ÁÉ¥Ù…Ñ”…Ñ•Q¥µ•=™™Í•Ðü±…ÍÑ=ÕÑ…•9½Ñ¥™¥…Ñ¥½¸ì4(€€€€€€€ÁÉ¥Ù…Ñ”¥¹Ð½ÕÑ…•MÑÉ•…¬ì4(€€€€€€€ÁÉ¥Ù…Ñ”¥¹ÐÉ•½Ù•ÉåMÑÉ•…¬ì4(€€€€€€€ÁÉ¥Ù…Ñ”‰½½°½ÕÑ…•Ñ¥Ù”ì4(€€€€€€€ÁÉ¥Ù…Ñ”‰½½°½ÕÑ…•9½Ñ¥™¥…Ñ¥½¹M•¹Ðì4(4(€€€€€€€¥¹Ñ•É¹…°½¹¹•Ñ¥½¹±•ÉÑ-¥¹=‰Í•ÉÙ”¡ÍÑÉ¥¹œÍÑ…Ñ”°…Ñ•Q¥µ•=™™Í•ÐÑ¥µ•ÍÑ…µÀ°‰½½°•¹…‰±•¤4(€€€€€€€ì4(€€€€€€€€€€€¥˜€ …•¹…‰±•¤ìI•Í•ÑÁ¥Í½‘” ¤ì±…ÍÑ=ÕÑ…•9½Ñ¥™¥…Ñ¥½¸€ô¹Õ±°ìÉ•ÑÕÉ¸½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”ìô4(€€€€€€€€€€€¥˜€¡ÁÉ•Ù¥½ÕÍM…µÁ±”¹!…ÍY…±Õ”€˜˜€¡Ñ¥µ•ÍÑ…µÀ€ðôÁÉ•Ù¥½ÕÍM…µÁ±”¹Y…±Õ”ñðÑ¥µ•ÍÑ…µÀ€´ÁÉ•Ù¥½ÕÍM…µÁ±”¹Y…±Õ”€ø5…á¥µÕµM…µÁ±•…À¤¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€½ÕÑ…•MÑÉ•…¬€ô€Àì4(€€€€€€€€€€€€€€€É•½Ù•ÉåMÑÉ•…¬€ô€Àì4(€€€€€€€€€€€ô4(€€€€€€€€€€€ÁÉ•Ù¥½ÕÍM…µÁ±”€ôÑ¥µ•ÍÑ…µÀì4(€€€€€€€€€€€¥˜€¡MÑÉ¥¹œ¹ÅÕ…±Ì¡ÍÑ…Ñ”°€‰=ÕÑ…•MÕÍÁ•Ñ•ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€½ÕÑ…•MÑÉ•…¬¬¬ì4(€€€€€€€€€€€€€€€É•½Ù•ÉåMÑÉ•…¬€ô€Àì4(€€€€€€€€€€€€€€€¥˜€ …½ÕÑ…•Ñ¥Ù”€˜˜½ÕÑ…•MÑÉ•…¬€øô€È¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€½ÕÑ…•Ñ¥Ù”€ôÑÉÕ”ì4(€€€€€€€€€€€€€€€€€€€Q¥µ•MÁ…¸Í¥¹•1…ÍÑ±•ÉÐ€ô±…ÍÑ=ÕÑ…•9½Ñ¥™¥…Ñ¥½¸¹!…ÍY…±Õ”€üÑ¥µ•ÍÑ…µÀ€´±…ÍÑ=ÕÑ…•9½Ñ¥™¥…Ñ¥½¸¹Y…±Õ”€è=ÕÑ…•9½Ñ¥™¥…Ñ¥½¹½½±‘½Ý¸ì4(€€€€€€€€€€€€€€€€€€€½ÕÑ…•9½Ñ¥™¥…Ñ¥½¹M•¹Ð€ô€…±…ÍÑ=ÕÑ…•9½Ñ¥™¥…Ñ¥½¸¹!…ÍY…±Õ”ñðÍ¥¹•1…ÍÑ±•ÉÐ€ðQ¥µ•MÁ…¸¹i•É¼ñðÍ¥¹•1…ÍÑ±•ÉÐ€øô=ÕÑ…•9½Ñ¥™¥…Ñ¥½¹½½±‘½Ý¸ì4(€€€€€€€€€€€€€€€€€€€¥˜€¡½ÕÑ…•9½Ñ¥™¥…Ñ¥½¹M•¹Ð¤4(€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€±…ÍÑ=ÕÑ…•9½Ñ¥™¥…Ñ¥½¸€ôÑ¥µ•ÍÑ…µÀì4(€€€€€€€€€€€€€€€€€€€€€€€É•ÑÕÉ¸½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹=ÕÑ…•MÑ…ÉÑ•ì4(€€€€€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€É•ÑÕÉ¸½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”ì4(€€€€€€€€€€€ô4(€€€€€€€€€€€½ÕÑ…•MÑÉ•…¬€ô€Àì4(€€€€€€€€€€€‰½½°¹½Éµ…°€ôMÑÉ¥¹œ¹ÅÕ…±Ì¡ÍÑ…Ñ”°€‰½¹¹•Ñ•ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤ñðMÑÉ¥¹œ¹ÅÕ…±Ì¡ÍÑ…Ñ”°€‰=,ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤ì4(€€€€€€€€€€€¥˜€ …¹½Éµ…°¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€É•½Ù•ÉåMÑÉ•…¬€ô€Àì4(€€€€€€€€€€€€€€€É•ÑÕÉ¸½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”ì4(€€€€€€€€€€€ô4(€€€€€€€€€€€¥˜€ …½ÕÑ…•Ñ¥Ù”¤ìÉ•½Ù•ÉåMÑÉ•…¬€ô€ÀìÉ•ÑÕÉ¸½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”ìô4(€€€€€€€€€€€É•½Ù•ÉåMÑÉ•…¬¬¬ì4(€€€€€€€€€€€¥˜€¡É•½Ù•ÉåMÑÉ•…¬€ð€È¤É•ÑÕÉ¸½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”ì4(€€€€€€€€€€€‰½½°¹½Ñ¥™åI•½Ù•Éä€ô½ÕÑ…•9½Ñ¥™¥…Ñ¥½¹M•¹Ðì4(€€€€€€€€€€€½ÕÑ…•Ñ¥Ù”€ô™…±Í”ì4(€€€€€€€€€€€½ÕÑ…•9½Ñ¥™¥…Ñ¥½¹M•¹Ð€ô™…±Í”ì4(€€€€€€€€€€€É•½Ù•ÉåMÑÉ•…¬€ô€Àì4(€€€€€€€€€€€É•ÑÕÉ¸¹½Ñ¥™åI•½Ù•Éä€ü½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹I•½Ù•É•€è½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”ì4(€€€€€€€ô4(4(€€€€€€€¥¹Ñ•É¹…°Ù½¥I•Í•ÑÁ¥Í½‘” ¤4(€€€€€€€ì4(€€€€€€€€€€€ÁÉ•Ù¥½ÕÍM…µÁ±”€ô¹Õ±°ì4(€€€€€€€€€€€½ÕÑ…•MÑÉ•…¬€ô€Àì4(€€€€€€€€€€€É•½Ù•ÉåMÑÉ•…¬€ô€Àì4(€€€€€€€€€€€½ÕÑ…•Ñ¥Ù”€ô™…±Í”ì4(€€€€€€€€€€€½ÕÑ…•9½Ñ¥™¥…Ñ¥½¹M•¹Ð€ô™…±Í”ì4(€€€€€€€ô4(€€€ô4(4(€€€¥¹Ñ•É¹…°ÍÑ…Ñ¥Œ±…ÍÌM•±™Q•ÍÑÌ4(€€€ì4(€€€€€€€ÁÕ‰±¥ŒÍÑ…Ñ¥Œ¥¹ÐIÕ¸¡ÍÑÉ¥¹œ½ÕÑÁÕÑA…Ñ ¤4(€€€€€€€ì4(€€€€€€€€€€€1¥ÍÐñÍÑÉ¥¹œøÉ•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñÍÑÉ¥¹œø ¤ì4(€€€€€€€€€€€‰½½°±•…¹ÕÁ	Õ±­M•±•Ñ¥½¸€ô™…±Í”ì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡Q•µÁ½É…Éå±•…¹ÕÁA…”±•…¹ÕÁA…”€ô¹•ÜQ•µÁ½É…Éå±•…¹ÕÁA…” ¤¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€MåÍÑ•´¹I•™±•Ñ¥½¸¹	¥¹‘¥¹±…Ì™±…Ì€ôMåÍÑ•´¹I•™±•Ñ¥½¸¹	¥¹‘¥¹±…Ì¹%¹ÍÑ…¹”ðMåÍÑ•´¹I•™±•Ñ¥½¸¹	¥¹‘¥¹±…Ì¹9½¹AÕ‰±¥Œì4(€€€€€€€€€€€€€€€€€€€MåÍÑ•´¹I•™±•Ñ¥½¸¹¥•±‘%¹™¼Í•±•Ñ¥•±€ôÑåÁ•½˜¡Q•µÁ½É…Éå±•…¹ÕÁA…”¤¹•Ñ¥•± ‰Í•±•Ñ±±¡•­	½àˆ°™±…Ì¤ì4(€€€€€€€€€€€€€€€€€€€MåÍÑ•´¹I•™±•Ñ¥½¸¹¥•±‘%¹™¼…Ñ•½É¥•Í¥•±€ôÑåÁ•½˜¡Q•µÁ½É…Éå±•…¹ÕÁA…”¤¹•Ñ¥•± ‰…Ñ•½É¥•Ìˆ°™±…Ì¤ì4(€€€€€€€€€€€€€€€€€€€¡•­	½àÍ•±•Ñ±°€ôÍ•±•Ñ¥•±€ôô¹Õ±°€ü¹Õ±°€èÍ•±•Ñ¥•±¹•ÑY…±Õ”¡±•…¹ÕÁA…”¤…Ì¡•­	½àì4(€€€€€€€€€€€€€€€€€€€1¥ÍÐñ±•…¹ÕÁ…Ñ•½Éäø±•…¹ÕÁ…Ñ•½É¥•Ì€ô…Ñ•½É¥•Í¥•±€ôô¹Õ±°€ü¹Õ±°€è…Ñ•½É¥•Í¥•±¹•ÑY…±Õ”¡±•…¹ÕÁA…”¤…Ì1¥ÍÐñ±•…¹ÕÁ…Ñ•½Éäøì4(€€€€€€€€€€€€€€€€€€€¥˜€¡Í•±•Ñ±°€„ô¹Õ±°€˜˜±•…¹ÕÁ…Ñ•½É¥•Ì€„ô¹Õ±°€˜˜±•…¹ÕÁ…Ñ•½É¥•Ì¹½Õ¹Ð€ø€À¤4(€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€Í•±•Ñ±°¹¡•­•€ôÑÉÕ”ì4(€€€€€€€€€€€€€€€€€€€€€€€‰½½°…±±¡•­•€ô±•…¹ÕÁ…Ñ•½É¥•Ì¹±°¡‘•±•…Ñ”¡±•…¹ÕÁ…Ñ•½Éä…Ñ•½Éä¤ìÉ•ÑÕÉ¸…Ñ•½Éä¹M•±•Ñ•¹¡•­•ìô¤ì4(€€€€€€€€€€€€€€€€€€€€€€€Í•±•Ñ±°¹¡•­•€ô™…±Í”ì4(€€€€€€€€€€€€€€€€€€€€€€€‰½½°…±±U¹¡•­•€ô±•…¹ÕÁ…Ñ•½É¥•Ì¹±°¡‘•±•…Ñ”¡±•…¹ÕÁ…Ñ•½Éä…Ñ•½Éä¤ìÉ•ÑÕÉ¸€……Ñ•½Éä¹M•±•Ñ•¹¡•­•ìô¤ì4(€€€€€€€€€€€€€€€€€€€€€€€±•…¹ÕÁ	Õ±­M•±•Ñ¥½¸€ô…±±¡•­•€˜˜…±±U¹¡•­•ì4(€€€€€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡±•…¹ÕÁ	Õ±­M•±•Ñ¥½¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð±•…¹ÕÀÍ•±•Ð½‘•Í•±•Ð…±°ð€ˆ€¬€¡±•…¹ÕÁ	Õ±­M•±•Ñ¥½¸€ü€‰µ…ÍÑ•È½¹ÑÉ½°ÕÁ‘…Ñ•Ì•Ù•Éä±•…¹ÕÀ…Ñ•½Éä¥¸‰½Ñ ‘¥É•Ñ¥½¹Ìˆ€è€‰‰Õ±¬…Ñ•½ÉäÍ•±•Ñ¥½¸‘¥¹½Ð½µÁ±•Ñ”ˆ¤¤ì4(€€€€€€€€€€€¥¹ÐÝ¡••±I•µ…¥¹‘•È€ô€Àì4(€€€€€€€€€€€¥¹ÐÁ…ÉÑ¥…±]¡••±½Ý¸€ôÕÑ½MÉ½±±]¡••±¥±Ñ•È¹…±Õ±…Ñ•9•áÑY•ÉÑ¥…±=™™Í•Ð ÄÀÀ°€ÔÀÀ°€´ÌÀ°€Ì°€ÄÈÀ°É•˜Ý¡••±I•µ…¥¹‘•È¤ì4(€€€€€€€€€€€¥¹ÐÁ…ÉÑ¥…±]¡••±UÀ€ôÕÑ½MÉ½±±]¡••±¥±Ñ•È¹…±Õ±…Ñ•9•áÑY•ÉÑ¥…±=™™Í•Ð¡Á…ÉÑ¥…±]¡••±½Ý¸°€ÔÀÀ°€ÌÀ°€Ì°€ÄÈÀ°É•˜Ý¡••±I•µ…¥¹‘•È¤ì4(€€€€€€€€€€€¥¹ÐÝ¡••±Ñ	½ÑÑ½´€ôÕÑ½MÉ½±±]¡••±¥±Ñ•È¹…±Õ±…Ñ•9•áÑY•ÉÑ¥…±=™™Í•Ð ÐäÔ°€ÔÀÀ°€´ÄÈÀ°€Ì°€ÄÈÀ°É•˜Ý¡••±I•µ…¥¹‘•È¤ì4(€€€€€€€€€€€‰½½°ÍÉ½±±]¡••±I½ÕÑ¥¹œ€ôÁ…ÉÑ¥…±]¡••±½Ý¸€ôô€ÄÄÔ€˜˜Á…ÉÑ¥…±]¡••±UÀ€ôô€ÄÀÀ€˜˜Ý¡••±Ñ	½ÑÑ½´€ôô€ÔÀÀì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÍÉ½±±]¡••±I½ÕÑ¥¹œ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÍÉ½±°Ý¡••°É½ÕÑ¥¹œð€ˆ€¬€¡ÍÉ½±±]¡••±I½ÕÑ¥¹œ€ü€‰Á…ÉÑ¥…°Ý¡••°‘•±Ñ…ÌÍÉ½±°Íµ½½Ñ¡±ä…¹½™™Í•ÑÌ±…µÀÑ¼Ñ¡”½¹Ñ•¹ÐÉ…¹”ˆ€è€‰Ý¡••°‘•±Ñ„½ÈÍÉ½±°‰½Õ¹‘…Éäµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°Ù•ÉÍ¥½¹¹‘	É…¹‘¥¹œ€ôÁÁY•ÉÍ¥½¸¹ÕÉÉ•¹Ð€ôô€ˆÈ¸È¸àˆ€˜˜4(€€€€€€€€€€€€€€€ÑåÁ•½˜¡5…¥¹½É´¤¹ÍÍ•µ‰±ä¹•Ñ9…µ” ¤¹Y•ÉÍ¥½¸¹5…©½È€ôô€È€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰ÁÁQ¥Ñ±”ˆ¤€ôô€‰9•ÑÝ½É¬€˜MåÍÑ•´5½¹¥Ñ½Èˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰ÁÁQ¥Ñ±”ˆ¤€ôô€‰9•ÑÝ½É¬€˜MåÍÑ•´5½¹¥Ñ½Èˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Ù•ÉÍ¥½¹¹‘	É…¹‘¥¹œ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðØÈ¸È¸àÁÉ½‘ÕÐ¥‘•¹Ñ¥Ñäð€ˆ€¬€¡Ù•ÉÍ¥½¹¹‘	É…¹‘¥¹œ€ü€‰…ÁÁ±¥…Ñ¥½¸Ù•ÉÍ¥½¸…¹±½…±¥é•ÁÉ½‘ÕÐÑ¥Ñ±”µ…Ñ Ñ¡”AT½ATÕÍ…”…¹•áÁ…¹‘•ÍåÍÑ•´‘•Ñ…¥±Ìˆ€è€‰Ù•ÉÍ¥½¸½ÈÁÉ½‘ÕÐÑ¥Ñ±”µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°ÁÕ½Õ¹Ñ•ÉEÕ•Éä€ô!…É‘Ý…É•UÍ…•A½±¥ä¹ÁÕ¹¥¹•EÕ•Éä¹%¹‘•á=˜ ‰9…µ”ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€À€˜˜!…É‘Ý…É•UÍ…•A½±¥ä¹ÁÕ¹¥¹•EÕ•Éä¹%¹‘•á=˜ ‰UÑ¥±¥é…Ñ¥½¹A•É•¹Ñ…”ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÁÕ½Õ¹Ñ•ÉEÕ•Éä€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðAT½Õ¹Ñ•ÈÅÕ•Éä™¥•±‘Ìð€ˆ€¬€¡ÁÕ½Õ¹Ñ•ÉEÕ•Éä€ü€‰É•…‘Ì…‘…ÁÑ•È•¹¥¹”¹…µ•Ì…¹ÕÑ¥±¥é…Ñ¥½¸Ù…±Õ•ÌÉ•ÅÕ¥É•™½È…É•…Ñ¥½¸ˆ€è€‰AT•¹¥¹”¹…µ•Ì…É”¹½ÐÍ•±•Ñ•ˆ¤¤ì4(€€€€€€€€€€€‰½½°ÍåÍÑ•µ1…‰•±Ì€ô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰MåÍÑ•µ!•…±Ñ¡Q¥Ñ±”ˆ¤€ôô€‰MåÍÑ•´¡•…±Ñ ˆ€˜˜1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰MåÍÑ•µÉ…Á¡¥Ìˆ¤€ôô€‰IA!%Lˆ€˜˜1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰MåÍÑ•µÉ…Á¡¥Ìˆ¤€ôô€‰A1Y%<ˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÍåÍÑ•µ1…‰•±Ì€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÍåÍÑ•´Á…”½É”±…‰•±Ìð€ˆ€¬€¡ÍåÍÑ•µ1…‰•±Ì€ü€‰¹±¥Í …¹I½µ…¹¥…¸¡•…±Ñ ¡•…‘¥¹ÌÉ•Í½±Ù”Ñ¼‘¥ÍÁ±…äÑ•áÐˆ€è€‰ÍåÍÑ•´Á…”±½…±¥é…Ñ¥½¸­•äµ¥ÍÍ¥¹œˆ¤¤ì4(€€€€€€€€€€€‰½½°¡…É‘Ý…É•±•ÉÑIÕ±•Ì€ô4(€€€€€€€€€€€€€€€!…É‘Ý…É•±•ÉÑA½±¥ä¹¥Í­M•Ù•É¥Ñä¡¹Õ±°°€ÄÀÁ0€¨€ÄÀÈÐ€¨€ÄÀÈÐ€¨€ÄÀÈÐ°ÑÉÕ”¤€ôô€À€˜˜4(€€€€€€€€€€€€€€€!…É‘Ý…É•±•ÉÑA½±¥ä¹¥Í­M•Ù•É¥Ñä Ñ0€¨€ÄÀÈÐ€¨€ÄÀÈÐ€¨€ÄÀÈÐ°€ÄÀÁ0€¨€ÄÀÈÐ€¨€ÄÀÈÐ€¨€ÄÀÈÐ°ÑÉÕ”¤€ôô€È€˜˜4(€€€€€€€€€€€€€€€!…É‘Ý…É•±•ÉÑA½±¥ä¹¥Í­M•Ù•É¥Ñä ÄÁ0€¨€ÄÀÈÐ€¨€ÄÀÈÐ€¨€ÄÀÈÐ°€ÄÀÁ0€¨€ÄÀÈÐ€¨€ÄÀÈÐ€¨€ÄÀÈÐ°ÑÉÕ”¤€ôô€Ä€˜˜4(€€€€€€€€€€€€€€€!…É‘Ý…É•±•ÉÑA½±¥ä¹¥Í­M•Ù•É¥Ñä ÈÁ0€¨€ÄÀÈÐ€¨€ÄÀÈÐ€¨€ÄÀÈÐ°€ÄÀÁ0€¨€ÄÀÈÐ€¨€ÄÀÈÐ€¨€ÄÀÈÐ°ÑÉÕ”¤€ôô€À€˜˜4(€€€€€€€€€€€€€€€!…É‘Ý…É•±•ÉÑA½±¥ä¹¥Í­M•Ù•É¥Ñä Å0€¨€ÄÀÈÐ€¨€ÄÀÈÐ€¨€ÄÀÈÐ°€ÄÀÁ0€¨€ÄÀÈÐ€¨€ÄÀÈÐ€¨€ÄÀÈÐ°™…±Í”¤€ôô€È€˜˜4(€€€€€€€€€€€€€€€!…É‘Ý…É•±•ÉÑA½±¥ä¹M¡½Õ±‘9½Ñ¥™ä À°€Ä°…Ñ•Q¥µ”¹5¥¹Y…±Õ”°…Ñ•Q¥µ”¹UÑ9½Ü°Q¥µ•MÁ…¸¹É½µ5¥¹ÕÑ•Ì ÌÀ¤¤€˜˜4(€€€€€€€€€€€€€€€€…!…É‘Ý…É•±•ÉÑA½±¥ä¹M¡½Õ±‘9½Ñ¥™ä Ä°€Ä°…Ñ•Q¥µ”¹UÑ9½Ü°…Ñ•Q¥µ”¹UÑ9½Ü¹‘‘5¥¹ÕÑ•Ì È¤°Q¥µ•MÁ…¸¹É½µ5¥¹ÕÑ•Ì ÌÀ¤¤€˜˜4(€€€€€€€€€€€€€€€!…É‘Ý…É•±•ÉÑA½±¥ä¹M¡½Õ±‘9½Ñ¥™ä Ä°€È°…Ñ•Q¥µ”¹UÑ9½Ü°…Ñ•Q¥µ”¹UÑ9½Ü¹‘‘5¥¹ÕÑ•Ì È¤°Q¥µ•MÁ…¸¹É½µ5¥¹ÕÑ•Ì ÌÀ¤¤€˜˜4(€€€€€€€€€€€€€€€€…!…É‘Ý…É•±•ÉÑA½±¥ä¹M¡½Õ±‘9½Ñ¥™ä È°€Ä°…Ñ•Q¥µ”¹UÑ9½Ü°…Ñ•Q¥µ”¹UÑ9½Ü¹‘‘5¥¹ÕÑ•Ì ÐÀ¤°Q¥µ•MÁ…¸¹É½µ5¥¹ÕÑ•Ì ÌÀ¤¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡¡…É‘Ý…É•±•ÉÑIÕ±•Ì€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð‘¥Í¬ÍÁ…”…±•ÉÐÁ½±¥äð€ˆ€¬€¡¡…É‘Ý…É•±•ÉÑIÕ±•Ì€ü€‰‘¥Í¬Ý…É¹¥¹œ½É¥Ñ¥…°Ñ¡É•Í¡½±‘Ì…¹¹½Ñ¥™¥…Ñ¥½¸½½±‘½Ý¸‰•¡…Ù”…ÌÍÁ•¥™¥•ˆ€è€‰‘¥Í¬…±•ÉÐÁ½±¥ä‰½Õ¹‘…Éäµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‘½Õ‰±”üÁÕ¹¥¹•A•…¬€ô!…É‘Ý…É•UÍ…•A½±¥ä¹É•…Ñ•ÁÕ¹¥¹•UÍ…”¡¹•Ýmt4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü-•åY…±Õ•A…¥ÈñÍÑÉ¥¹œ°‘½Õ‰±”ø ‰Á¥‘|Å}±Õ¥‘}}Á¡åÍ|Á}•¹|Á}•¹ÑåÁ•|Íˆ°€ÌÀ¤°4(€€€€€€€€€€€€€€€¹•Ü-•åY…±Õ•A…¥ÈñÍÑÉ¥¹œ°‘½Õ‰±”ø ‰Á¥‘|É}±Õ¥‘}}Á¡åÍ|Á}•¹|Á}•¹ÑåÁ•|Íˆ°€ÐÔ¤°4(€€€€€€€€€€€€€€€¹•Ü-•åY…±Õ•A…¥ÈñÍÑÉ¥¹œ°‘½Õ‰±”ø ‰Á¥‘|Å}±Õ¥‘}}Á¡åÍ|Á}•¹|Å}•¹ÑåÁ•}½Áäˆ°€ØÀ¤°4(€€€€€€€€€€€€€€€¹•Ü-•åY…±Õ•A…¥ÈñÍÑÉ¥¹œ°‘½Õ‰±”ø ‰Á¥‘|Å}±Õ¥‘}	}Á¡åÍ|Á}•¹|Á}•¹ÑåÁ•|Íˆ°€ÄÀ¤4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€‰½½°ÁÕUÍ…•É•…Ñ¥½¸€ôÁÕ¹¥¹•A•…¬¹!…ÍY…±Õ”€˜˜ÁÕ¹¥¹•A•…¬¹Y…±Õ”€ôô€ÜÔ€˜˜4(€€€€€€€€€€€€€€€!…É‘Ý…É•UÍ…•A½±¥ä¹É•…Ñ•ÁÕ¹¥¹•UÍ…”¡¹•Ýmtì¹•Ü-•åY…±Õ•A…¥ÈñÍÑÉ¥¹œ°‘½Õ‰±”ø ‰Á¥‘|Å}±Õ¥‘}}Á¡åÍ|Á}•¹|Á}•¹ÑåÁ•|Íˆ°€àÀ¤°¹•Ü-•åY…±Õ•A…¥ÈñÍÑÉ¥¹œ°‘½Õ‰±”ø ‰Á¥‘|É}±Õ¥‘}}Á¡åÍ|Á}•¹|Á}•¹ÑåÁ•|Íˆ°€àÀ¤ô¤¹Y…±Õ”€ôô€ÄÀÀ€˜˜4(€€€€€€€€€€€€€€€€…!…É‘Ý…É•UÍ…•A½±¥ä¹É•…Ñ•ÁÕ¹¥¹•UÍ…”¡¹•Ýmtì¹•Ü-•åY…±Õ•A…¥ÈñÍÑÉ¥¹œ°‘½Õ‰±”ø ‰àˆ°½Õ‰±”¹9…8¤°¹•Ü-•åY…±Õ•A…¥ÈñÍÑÉ¥¹œ°‘½Õ‰±”ø ‰äˆ°½Õ‰±”¹A½Í¥Ñ¥Ù•%¹™¥¹¥Ñä¤°¹•Ü-•åY…±Õ•A…¥ÈñÍÑÉ¥¹œ°‘½Õ‰±”ø ‰èˆ°€´Ä¤°¹•Ü-•åY…±Õ•A…¥ÈñÍÑÉ¥¹œ°‘½Õ‰±”ø ‰Üˆ°€ÄÀÄ¤ô¤¹!…ÍY…±Õ”€˜˜4(€€€€€€€€€€€€€€€€…!…É‘Ý…É•UÍ…•A½±¥ä¹É•…Ñ•ÁÕ¹¥¹•UÍ…”¡¹•Ü-•åY…±Õ•A…¥ÈñÍÑÉ¥¹œ°‘½Õ‰±”ùlÁt¤¹!…ÍY…±Õ”ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÁÕUÍ…•É•…Ñ¥½¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðAT•¹¥¹”ÕÑ¥±¥é…Ñ¥½¸…É•…Ñ¥½¸ð€ˆ€¬€¡ÁÕUÍ…•É•…Ñ¥½¸€ü€‰…É•…Ñ•ÌÕÑ¥±¥é…Ñ¥½¸…É½ÍÌÁÉ½•ÍÍ•Ì½¸•… Á¡åÍ¥…°•¹¥¹”°…ÁÌ…Ð€ÄÀÀ”°…¹Í•±•ÑÌÑ¡”‰ÕÍ¥•ÍÐ•¹¥¹”ˆ€è€‰ATÕÑ¥±¥é…Ñ¥½¸…É•…Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°ÍåÍÑ•µA…•1½…±¥é…Ñ¥½¸€ô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰MåÍÑ•µQ…ˆˆ¤€ôô€‰MåÍÑ•´ˆ€˜˜1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰MåÍÑ•µQ…ˆˆ¤€ôô€‰M¥ÍÑ•´ˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÍåÍÑ•µA…•1½…±¥é…Ñ¥½¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÍåÍÑ•´µ½‘Õ±”¹…Ù¥…Ñ¥½¸±½…±¥é…Ñ¥½¸ð€ˆ€¬€¡ÍåÍÑ•µA…•1½…±¥é…Ñ¥½¸€ü€‰ÍåÍÑ•´Á…”¡…Ì¹±¥Í …¹I½µ…¹¥…¸¹…Ù¥…Ñ¥½¸±…‰•±Ìˆ€è€‰ÍåÍÑ•´Á…”¹…Ù¥…Ñ¥½¸ÑÉ…¹Í±…Ñ¥½¸µ¥ÍÍ¥¹œˆ¤¤ì4(€€€€€€€€€€€‰½½°…‘‘¥Ñ¥½¹…±1…¹Õ…•Ì€ô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹É•¹ °€‰5½¹¥Ñ½É=Ù•ÉÙ¥•Üˆ¤€ôô€‰YÕ”“Še•¹Í•µ‰±”ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹MÁ…¹¥Í °€‰5½¹¥Ñ½É=Ù•ÉÙ¥•Üˆ¤€ôô€‰I•ÍÕµ•¸ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹%Ñ…±¥…¸°€‰5½¹¥Ñ½É=Ù•ÉÙ¥•Üˆ¤€ôô€‰A…¹½É…µ¥„ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹•Éµ…¸°€‰5½¹¥Ñ½É=Ù•ÉÙ¥•Üˆ¤€ôô€‹q‰•ÉÍ¥¡Ðˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹A½ÉÑÕÕ•Í”°€‰5½¹¥Ñ½É=Ù•ÉÙ¥•Üˆ¤€ôô€‰Y¥Ï¼•É…°ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹É•¹ °€‰9•ÑÝ½É­Q…ˆˆ¤€ôô€‰K¥Í•…Ôˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹MÁ…¹¥Í °€‰1…Ñ•¹åQ…ˆˆ¤€ôô€‰1…Ñ•¹¥„ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹%Ñ…±¥…¸°€‰M•ÑÑ¥¹ÍQ…ˆˆ¤€ôô€‰%µÁ½ÍÑ…é¥½¹¤ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹•Éµ…¸°€‰M•ÑÑ¥¹ÍQ…ˆˆ¤€ôô€‰¥¹ÍÑ•±±Õ¹•¸ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹A½ÉÑÕÕ•Í”°€‰M•ÑÑ¥¹Í!•…‘¥¹œˆ¤€ôô€‰•™¥¹§ŸÕ•Ìˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹É•¹ °€‰UÁ‘…Ñ•Ù…¥±…‰±•Q¥Ñ±”ˆ¤€ôô€‰5¥Í”ƒ€©½ÕÈ‘¥ÍÁ½¹¥‰±”ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹•Éµ…¸°€‰UÁ‘…Ñ•Ù…¥±…‰±•Q¥Ñ±”ˆ¤€ôô€‰UÁ‘…Ñ”Ù•É›ñ‰…Èˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…‘‘¥Ñ¥½¹…±1…¹Õ…•Ì€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð…‘‘¥Ñ¥½¹…°U$±…¹Õ…•Ìð€ˆ€¬€¡…‘‘¥Ñ¥½¹…±1…¹Õ…•Ì€ü€‰É•¹ °MÁ…¹¥Í °%Ñ…±¥…¸°•Éµ…¸°…¹ÕÉ½Á•…¸A½ÉÑÕÕ•Í”ÑÉ…¹Í±…Ñ”­•ä¹…Ù¥…Ñ¥½¸…¹ÕÁ‘…Ñ”µ•ÍÍ…•Ìˆ€è€‰…‘‘¥Ñ¥½¹…°±…¹Õ…”É•Í½ÕÉ”µ¥ÍÍ¥¹œ½È¥¹½ÉÉ•Ðˆ¤¤ì4(€€€€€€€€€€€‰½½°±•…¹ÕÁQÉ…¹Í±…Ñ¥½¹Ì€ô1½…±¥é…Ñ¥½¸¹A…¥È¡ÁÁ1…¹Õ…”¹É•¹ °€‰M•±•Ð…±°ˆ°€‰M•±•Ñ•…ëÑ½Ðˆ¤€„ô€‰M•±•Ð…±°ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹A…¥È¡ÁÁ1…¹Õ…”¹MÁ…¹¥Í °€‰•Í•±•Ð…±°ˆ°€‰•Í•±•Ñ•…ëÑ½Ðˆ¤€„ô€‰•Í•±•Ð…±°ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹A…¥È¡ÁÁ1…¹Õ…”¹%Ñ…±¥…¸°€‰½¹™¥É´½½­¥”‘•±•Ñ¥½¸ˆ°€‰½¹™¥É·ƒ"eÑ•É•É•„½½­¥”µÕÉ¥±½Èˆ¤€„ô€‰½¹™¥É´½½­¥”‘•±•Ñ¥½¸ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹A…¥È¡ÁÁ1…¹Õ…”¹•Éµ…¸°€‰½¹™¥É´¡¥ÍÑ½Éä‘•±•Ñ¥½¸ˆ°€‰½¹™¥É·ƒ"eÑ•É•É•„¥ÍÑ½É¥Õ±Õ¤ˆ¤€„ô€‰½¹™¥É´¡¥ÍÑ½Éä‘•±•Ñ¥½¸ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹A…¥È¡ÁÁ1…¹Õ…”¹A½ÉÑÕÕ•Í”°€‰½¹™¥É´±•…¹ÕÀˆ°€‰½¹™¥É·ÕË"m…É•„ˆ¤€„ô€‰½¹™¥É´±•…¹ÕÀˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹Q•áÐ¡ÁÁ1…¹Õ…”¹É•¹ °€‰±½Í”½Á•¸‰É½ÝÍ•ÉÌ…¹É•Í…¸‰•™½É”±•…¹ÕÀ¸9½Ñ¡¥¹œÝ…Ì‘•±•Ñ•¸ˆ¤€„ô€‰±½Í”½Á•¸‰É½ÝÍ•ÉÌ…¹É•Í…¸‰•™½É”±•…¹ÕÀ¸9½Ñ¡¥¹œÝ…Ì‘•±•Ñ•¸ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹Q•áÐ¡ÁÁ1…¹Õ…”¹MÁ…¹¥Í °€‰•±•Ñ”ìÁôÑ•µÁ½É…Éä™¥±•Ì™É½´ìÅô…Ñ•½É¥•Ì€¡…‰½ÕÐìÉô¤ü1½­•°É••¹Ð°½È½ÕÐµ½˜µÍ½Á”™¥±•ÌÝ¥±°‰”­•ÁÐ¸ˆ¤€„ô€‰•±•Ñ”ìÁôÑ•µÁ½É…Éä™¥±•Ì™É½´ìÅô…Ñ•½É¥•Ì€¡…‰½ÕÐìÉô¤ü1½­•°É••¹Ð°½È½ÕÐµ½˜µÍ½Á”™¥±•ÌÝ¥±°‰”­•ÁÐ¸ˆì4(€€€€€€€€€€€ÍÑÉ¥¹œ±•…¹ÕÁQÉ…¹Í±…Ñ¥½¹•Ñ…¥±Ì€ôMÑÉ¥¹œ¹)½¥¸ ˆ°ˆ°¹•Ýmt4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€¡1½…±¥é…Ñ¥½¸¹A…¥È¡ÁÁ1…¹Õ…”¹É•¹ °€‰M•±•Ð…±°ˆ°€‰I<ˆ¤€„ô€‰M•±•Ð…±°ˆ¤¹Q½MÑÉ¥¹œ ¤°4(€€€€€€€€€€€€€€€€¡1½…±¥é…Ñ¥½¸¹A…¥È¡ÁÁ1…¹Õ…”¹MÁ…¹¥Í °€‰•Í•±•Ð…±°ˆ°€‰I<ˆ¤€„ô€‰•Í•±•Ð…±°ˆ¤¹Q½MÑÉ¥¹œ ¤°4(€€€€€€€€€€€€€€€€¡1½…±¥é…Ñ¥½¸¹A…¥È¡ÁÁ1…¹Õ…”¹%Ñ…±¥…¸°€‰½¹™¥É´½½­¥”‘•±•Ñ¥½¸ˆ°€‰I<ˆ¤€„ô€‰½¹™¥É´½½­¥”‘•±•Ñ¥½¸ˆ¤¹Q½MÑÉ¥¹œ ¤°4(€€€€€€€€€€€€€€€€¡1½…±¥é…Ñ¥½¸¹A…¥È¡ÁÁ1…¹Õ…”¹•Éµ…¸°€‰½¹™¥É´¡¥ÍÑ½Éä‘•±•Ñ¥½¸ˆ°€‰I<ˆ¤€„ô€‰½¹™¥É´¡¥ÍÑ½Éä‘•±•Ñ¥½¸ˆ¤¹Q½MÑÉ¥¹œ ¤°4(€€€€€€€€€€€€€€€€¡1½…±¥é…Ñ¥½¸¹A…¥È¡ÁÁ1…¹Õ…”¹A½ÉÑÕÕ•Í”°€‰½¹™¥É´±•…¹ÕÀˆ°€‰I<ˆ¤€„ô€‰½¹™¥É´±•…¹ÕÀˆ¤¹Q½MÑÉ¥¹œ ¤°4(€€€€€€€€€€€€€€€€¡1½…±¥é…Ñ¥½¸¹Q•áÐ¡ÁÁ1…¹Õ…”¹É•¹ °€‰±½Í”…±°½Á•¸‰É½ÝÍ•ÉÌ…¹É•Í…¸‰•™½É”±•…¹ÕÀ¸9½Ñ¡¥¹œÝ…Ì‘•±•Ñ•¸ˆ¤€„ô€‰±½Í”…±°½Á•¸‰É½ÝÍ•ÉÌ…¹É•Í…¸‰•™½É”±•…¹ÕÀ¸9½Ñ¡¥¹œÝ…Ì‘•±•Ñ•¸ˆ¤¹Q½MÑÉ¥¹œ ¤°4(€€€€€€€€€€€€€€€€¡1½…±¥é…Ñ¥½¸¹Q•áÐ¡ÁÁ1…¹Õ…”¹MÁ…¹¥Í °€‰•±•Ñ”ìÁôÑ•µÁ½É…Éä™¥±•Ì™É½´ìÅô…Ñ•½É¥•Ì€¡…‰½ÕÐìÉô¤ü1½­•°É••¹Ð°½È½ÕÐµ½˜µÍ½Á”™¥±•ÌÝ¥±°‰”­•ÁÐ¸ˆ¤€„ô€‰•±•Ñ”ìÁôÑ•µÁ½É…Éä™¥±•Ì™É½´ìÅô…Ñ•½É¥•Ì€¡…‰½ÕÐìÉô¤ü1½­•°É••¹Ð°½È½ÕÐµ½˜µÍ½Á”™¥±•ÌÝ¥±°‰”­•ÁÐ¸ˆ¤¹Q½MÑÉ¥¹œ ¤4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€±•…¹ÕÁQÉ…¹Í±…Ñ¥½¹Ì€ô±•…¹ÕÁQÉ…¹Í±…Ñ¥½¹•Ñ…¥±Ì€ôô€‰QÉÕ”±QÉÕ”±QÉÕ”±QÉÕ”±QÉÕ”±QÉÕ”±QÉÕ”ˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡±•…¹ÕÁQÉ…¹Í±…Ñ¥½¹Ì€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð±•…¹ÕÀÍ…™•ÑäÑÉ…¹Í±…Ñ¥½¹Ìð€ˆ€¬€¡±•…¹ÕÁQÉ…¹Í±…Ñ¥½¹Ì€ü€‰ÑÉ…¹Í±…Ñ•ˆ€è±•…¹ÕÁQÉ…¹Í±…Ñ¥½¹•Ñ…¥±Ì¤¤ì4(€€€€€€€€€€€‰½½°½Ù•ÉÙ¥•Ý5•ÑÉ¥Y…±Õ•ÍY¥Í¥‰±”€ô™…±Í”ì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡Q…‰±•1…å½ÕÑA…¹•°±…å½ÕÐ€ô¹•ÜQ…‰±•1…å½ÕÑA…¹•°ìM¥é”€ô¹•ÜM¥é” àÀÀ°€ÄÀà¤°½±Õµ¹½Õ¹Ð€ô€Ð°I½Ý½Õ¹Ð€ô€È°A…‘‘¥¹œ€ôA…‘‘¥¹œ¹µÁÑäô¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€™½È€¡¥¹Ð¤€ô€Àì¤€ð€Ðì¤¬¬¤±…å½ÕÐ¹½±Õµ¹MÑå±•Ì¹‘¡¹•Ü½±Õµ¹MÑå±”¡M¥é•QåÁ”¹A•É•¹Ð°€ÈÕ¤¤ì4(€€€€€€€€€€€€€€€€€€€±…å½ÕÐ¹I½ÝMÑå±•Ì¹‘¡¹•ÜI½ÝMÑå±”¡M¥é•QåÁ”¹‰Í½±ÕÑ”°€ÔÑ¤¤ì4(€€€€€€€€€€€€€€€€€€€±…å½ÕÐ¹I½ÝMÑå±•Ì¹‘¡¹•ÜI½ÝMÑå±”¡M¥é•QåÁ”¹‰Í½±ÕÑ”°€ÔÑ¤¤ì4(€€€€€€€€€€€€€€€€€€€1¥ÍÐñ1…‰•°øÙ…±Õ•Ì€ô¹•Ü1¥ÍÐñ1…‰•°ø ¤ì4(€€€€€€€€€€€€€€€€€€€™½È€¡¥¹ÐÉ½Ü€ô€ÀìÉ½Ü€ð€ÈìÉ½Ü¬¬¤4(€€€€€€€€€€€€€€€€€€€€€€€™½È€¡¥¹Ð½±Õµ¸€ô€Àì½±Õµ¸€ð€Ðì½±Õµ¸¬¬¤4(€€€€€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€€€€€1…‰•°Ù…±Õ”ì4(€€€€€€€€€€€€€€€€€€€€€€€€€€€5…¥¹½É´¹‘‘5•ÑÉ¥•±°¡±…å½ÕÐ°½±Õµ¸°É½Ü°€‰5•ÑÉ¥Œˆ°½ÕÐÙ…±Õ”¤ì4(€€€€€€€€€€€€€€€€€€€€€€€€€€€Ù…±Õ•Ì¹‘¡Ù…±Õ”¤ì4(€€€€€€€€€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€€€€€±…å½ÕÐ¹É•…Ñ•½¹ÑÉ½° ¤ì4(€€€€€€€€€€€€€€€€€€€±…å½ÕÐ¹A•É™½Éµ1…å½ÕÐ ¤ì4(€€€€€€€€€€€€€€€€€€€™½É•… €¡½¹ÑÉ½°•±°¥¸±…å½ÕÐ¹½¹ÑÉ½±Ì¤•±°¹A•É™½Éµ1…å½ÕÐ ¤ì4(€€€€€€€€€€€€€€€€€€€½Ù•ÉÙ¥•Ý5•ÑÉ¥Y…±Õ•ÍY¥Í¥‰±”€ôÙ…±Õ•Ì¹±°¡‘•±•…Ñ”¡1…‰•°Ù…±Õ”¤ìÉ•ÑÕÉ¸Ù…±Õ”¹Q•áÐ€ôô€‹ŠPˆ€˜˜Ù…±Õ”¹!•¥¡Ð€øô€ÄÐìô¤ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡½Ù•ÉÙ¥•Ý5•ÑÉ¥Y…±Õ•ÍY¥Í¥‰±”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð½Ù•ÉÙ¥•Üµ•ÑÉ¥Œ…ÉÙ…±Õ”±…å½ÕÐð€ˆ€¬€¡½Ù•ÉÙ¥•Ý5•ÑÉ¥Y…±Õ•ÍY¥Í¥‰±”€ü€‰‰½Ñ ‘…Í¡‰½…ÉÉ½ÝÌÉ•Í•ÉÙ”•¹½Õ ¡•¥¡Ð™½ÈÑ¡”‘¥ÍÁ±…å•Ù…±Õ•Ìˆ€è€‰µ•ÑÉ¥ŒÙ…±Õ•Ì…É”±¥ÁÁ•‰äÑ¡•¥È…ÉÉ½ÝÌˆ¤¤ì4(€€€€€€€€€€€‰½½°¡•±Á•É%µ…•M¥é•A½±¥ä€ô5•µ½Éå‘µ¥¹!•±Á•É±¥•¹Ð¹%ÍY…±¥‘!•±Á•É%µ…•1•¹Ñ  ÄÄÜÜØ¤€˜˜4(€€€€€€€€€€€€€€€5•µ½Éå‘µ¥¹!•±Á•É±¥•¹Ð¹%ÍY…±¥‘!•±Á•É%µ…•1•¹Ñ  ÐÀäØ¤€˜˜€…5•µ½Éå‘µ¥¹!•±Á•É±¥•¹Ð¹%ÍY…±¥‘!•±Á•É%µ…•1•¹Ñ  ÐÀäÔ¤€˜˜4(€€€€€€€€€€€€€€€5•µ½Éå‘µ¥¹!•±Á•É±¥•¹Ð¹%ÍY…±¥‘!•±Á•É%µ…•1•¹Ñ  á0€¨€ÄÀÈÐ€¨€ÄÀÈÐ¤€˜˜€…5•µ½Éå‘µ¥¹!•±Á•É±¥•¹Ð¹%ÍY…±¥‘!•±Á•É%µ…•1•¹Ñ  á0€¨€ÄÀÈÐ€¨€ÄÀÈÐ€¬€Ä¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡¡•±Á•É%µ…•M¥é•A½±¥ä€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð•±•Ù…Ñ•¡•±Á•È¥µ…”Ù…±¥‘…Ñ¥½¸ð€ˆ€¬€¡¡•±Á•É%µ…•M¥é•A½±¥ä€ü€‰…•ÁÑÌÑ¡”½µÁ¥±•¡•±Á•ÈÍ¥é”…¹É•©•ÑÌ½ÕÐµ½˜µÉ…¹”¥µ…•Ìˆ€è€‰¡•±Á•È¥µ…”Í¥é”Á½±¥äµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°ÁÉ½‘ÕÑ%½¹Y…±¥€ô™…±Í”ì4(€€€€€€€€€€€ÍÑÉ¥¹œÁÉ½‘ÕÑ%½¹•Ñ…¥±Ì€ô€‰¥½¸¹½Ð¡•­•ˆì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÍÑÉ¥¹œ¥½¹A…Ñ €ôA…Ñ ¹•ÑÕ±±A…Ñ ¡A…Ñ ¹½µ‰¥¹”¡ÁÁ½µ…¥¸¹ÕÉÉ•¹Ñ½µ…¥¸¹	…Í•¥É•Ñ½Éä°€ˆ¸¸ˆ°€‰…ÍÍ•ÑÌˆ°€‰9•ÑÝ½É­5½¹¥Ñ½È¹¥¼ˆ¤¤ì4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡	¥¹…ÉåI•…‘•È¥½¹I•…‘•È€ô¹•Ü	¥¹…ÉåI•…‘•È¡¥±”¹=Á•¹I•…¡¥½¹A…Ñ ¤¤¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€ÕÍ¡½ÉÐÉ•Í•ÉÙ•€ô¥½¹I•…‘•È¹I•…‘U%¹ÐÄØ ¤ì4(€€€€€€€€€€€€€€€€€€€ÕÍ¡½ÉÐÑåÁ”€ô¥½¹I•…‘•È¹I•…‘U%¹ÐÄØ ¤ì4(€€€€€€€€€€€€€€€€€€€ÕÍ¡½ÉÐ½Õ¹Ð€ô¥½¹I•…‘•È¹I•…‘U%¹ÐÄØ ¤ì4(€€€€€€€€€€€€€€€€€€€!…Í¡M•Ðñ¥¹ÐøÍ¥é•Ì€ô¹•Ü!…Í¡M•Ðñ¥¹Ðø ¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°•¹ÑÉ¥•ÍY…±¥€ôÉ•Í•ÉÙ•€ôô€À€˜˜ÑåÁ”€ôô€Ä€˜˜½Õ¹Ð€ôô€Üì4(€€€€€€€€€€€€€€€€€€€™½È€¡¥¹Ð¤€ô€Àì¤€ð½Õ¹Ðì¤¬¬¤4(€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€¥¹ÐÝ¥‘Ñ €ô¥½¹I•…‘•È¹I•…‘	åÑ” ¤ì4(€€€€€€€€€€€€€€€€€€€€€€€¥¹Ð¡•¥¡Ð€ô¥½¹I•…‘•È¹I•…‘	åÑ” ¤ì4(€€€€€€€€€€€€€€€€€€€€€€€¥½¹I•…‘•È¹I•…‘	åÑ•Ì È¤ì4(€€€€€€€€€€€€€€€€€€€€€€€ÕÍ¡½ÉÐÁ±…¹•Ì€ô¥½¹I•…‘•È¹I•…‘U%¹ÐÄØ ¤ì4(€€€€€€€€€€€€€€€€€€€€€€€ÕÍ¡½ÉÐ‰¥ÑÍA•ÉA¥á•°€ô¥½¹I•…‘•È¹I•…‘U%¹ÐÄØ ¤ì4(€€€€€€€€€€€€€€€€€€€€€€€Õ¥¹Ð‰åÑ•½Õ¹Ð€ô¥½¹I•…‘•È¹I•…‘U%¹ÐÌÈ ¤ì4(€€€€€€€€€€€€€€€€€€€€€€€Õ¥¹Ð½™™Í•Ð€ô¥½¹I•…‘•È¹I•…‘U%¹ÐÌÈ ¤ì4(€€€€€€€€€€€€€€€€€€€€€€€¥¹ÐÍ¥é”€ôÝ¥‘Ñ €ôô€À€ü€ÈÔØ€èÝ¥‘Ñ ì4(€€€€€€€€€€€€€€€€€€€€€€€Í¥é•Ì¹‘¡Í¥é”¤ì4(€€€€€€€€€€€€€€€€€€€€€€€•¹ÑÉ¥•ÍY…±¥€ô•¹ÑÉ¥•ÍY…±¥€˜˜¡•¥¡Ð€ôôÝ¥‘Ñ €˜˜Á±…¹•Ì€ôô€Ä€˜˜‰¥ÑÍA•ÉA¥á•°€ôô€ÌÈ€˜˜‰åÑ•½Õ¹Ð€ø€À€˜˜½™™Í•Ð€øô€Ø€¬€ ÄØ€¨½Õ¹Ð¤€˜˜½™™Í•Ð€¬‰åÑ•½Õ¹Ð€ðô¥½¹I•…‘•È¹	…Í•MÑÉ•…´¹1•¹Ñ ì4(€€€€€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€€€€€¥¹ÑmtÉ•ÅÕ¥É•‘%½¹M¥é•Ì€ô¹•Ü¥¹Ñmtì€ÄØ°€ÈÐ°€ÌÈ°€Ðà°€ØÐ°€ÄÈà°€ÈÔØôì4(€€€€€€€€€€€€€€€€€€€ÁÉ½‘ÕÑ%½¹Y…±¥€ô•¹ÑÉ¥•ÍY…±¥€˜˜É•ÅÕ¥É•‘%½¹M¥é•Ì¹±°¡‘•±•…Ñ”¡¥¹ÐÍ¥é”¤ìÉ•ÑÕÉ¸Í¥é•Ì¹½¹Ñ…¥¹Ì¡Í¥é”¤ìô¤ì4(€€€€€€€€€€€€€€€€€€€ÁÉ½‘ÕÑ%½¹•Ñ…¥±Ì€ô€‰É•Í•ÉÙ•ôˆ€¬É•Í•ÉÙ•€¬€ˆ°ÑåÁ”ôˆ€¬ÑåÁ”€¬€ˆ°™É…µ•Ìôˆ€¬½Õ¹Ð€¬€ˆ°Í¥é•Ìôˆ€¬MÑÉ¥¹œ¹)½¥¸ ˆ°ˆ°Í¥é•Ì¹=É‘•É	ä¡‘•±•…Ñ”¡¥¹ÐÍ¥é”¤ìÉ•ÑÕÉ¸Í¥é”ìô¤¹M•±•Ð¡‘•±•…Ñ”¡¥¹ÐÍ¥é”¤ìÉ•ÑÕÉ¸Í¥é”¹Q½MÑÉ¥¹œ¡Õ±ÑÕÉ•%¹™¼¹%¹Ù…É¥…¹ÑÕ±ÑÕÉ”¤ìô¤¹Q½ÉÉ…ä ¤¤ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ €¡á•ÁÑ¥½¸•à¤ìÁÉ½‘ÕÑ%½¹•Ñ…¥±Ì€ô•à¹•ÑQåÁ” ¤¹9…µ”€¬€ˆè€ˆ€¬•à¹5•ÍÍ…”ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÁÉ½‘ÕÑ%½¹Y…±¥€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðµÕ±Ñ¤µÉ•Í½±ÕÑ¥½¸ÁÉ½‘ÕÐ¥½¸ð€ˆ€¬€¡ÁÉ½‘ÕÑ%½¹Y…±¥€ü€‰%<‘¥É•Ñ½Éä½¹Ñ…¥¹ÌÙ…±¥€ÌÈµ‰¥Ð™É…µ•Ì™½È€ÄÛŠLÈÔØÁàˆ€èÁÉ½‘ÕÑ%½¹•Ñ…¥±Ì¤¤ì4(€€€€€€€€€€€…Ñ•Q¥µ”±•…¹ÕÁÕÑ½™˜€ô¹•Ü…Ñ•Q¥µ” ÈÀÈØ°€ÄÄ°€ÌÀ°€ÄÈ°€À°€À°…Ñ•Q¥µ•-¥¹¹UÑŒ¤ì4(€€€€€€€€€€€‰½½°…ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä€ô4(€€€€€€€€€€€€€€€ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹M¡½Õ±‘IÕ¹=¹á¥Ð Ä¤€˜˜4(€€€€€€€€€€€€€€€€…ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹M¡½Õ±‘IÕ¹=¹á¥Ð À¤€˜˜4(€€€€€€€€€€€€€€€ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹%Í…Ñ•½Éå±¥¥‰±” ‰ÕÍ•ÈµÑ•µÀˆ°ÑÉÕ”¤€˜˜4(€€€€€€€€€€€€€€€ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹%Í…Ñ•½Éå±¥¥‰±” ‰ÕÍ•ÈµÑ•µÀˆ°™…±Í”¤€˜˜4(€€€€€€€€€€€€€€€€…ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹%Í…Ñ•½Éå±¥¥‰±” ‰‰É½ÝÍ•Èµ…¡”ˆ°ÑÉÕ”¤€˜˜4(€€€€€€€€€€€€€€€ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹%Í…Ñ•½Éå±¥¥‰±” ‰‰É½ÝÍ•Èµ…¡”ˆ°™…±Í”¤€˜˜4(€€€€€€€€€€€€€€€€…ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹%Í…Ñ•½Éå±¥¥‰±” ‰‰É½ÝÍ•Èµ½½­¥•Ìˆ°™…±Í”¤€˜˜4(€€€€€€€€€€€€€€€€…ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹%Í…Ñ•½Éå±¥¥‰±” ‰‰É½ÝÍ•Èµ¡¥ÍÑ½Éäˆ°™…±Í”¤€˜˜4(€€€€€€€€€€€€€€€€…ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹%Í…Ñ•½Éå±¥¥‰±” ‰Õ¹­¹½Ý¸ˆ°™…±Í”¤€˜˜4(€€€€€€€€€€€€€€€ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹%Í=±‘¹½Õ ¡±•…¹ÕÁÕÑ½™˜¹‘‘Q¥­Ì ´Ä¤°±•…¹ÕÁÕÑ½™˜¤€˜˜4(€€€€€€€€€€€€€€€€…ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹%Í=±‘¹½Õ ¡±•…¹ÕÁÕÑ½™˜°±•…¹ÕÁÕÑ½™˜¤€˜˜4(€€€€€€€€€€€€€€€€…ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä¹%Í=±‘¹½Õ ¡±•…¹ÕÁÕÑ½™˜¹‘‘Q¥­Ì Ä¤°±•…¹ÕÁÕÑ½™˜¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð…ÕÑ½µ…Ñ¥Œ•á¥Ð±•…¹ÕÀÍ…™•ÑäÁ½±¥äð€ˆ€¬€¡…ÕÑ½µ…Ñ¥±•…¹ÕÁA½±¥ä€ü€‰½¹±ä…ÁÁÉ½Ù•Ñ•µÀ½…¡”…Ñ•½É¥•ÌÅÕ…±¥™ä°‰É½ÝÍ•È…¡”Ý…¥ÑÌ™½È‰É½ÝÍ•ÉÌÑ¼±½Í”°…¹…”ÕÑ½™˜¥ÌÍÑÉ¥Ðˆ€è€‰…ÕÑ½µ…Ñ¥Œ±•…¹ÕÀ•±¥¥‰¥±¥Ñä½È…”‰½Õ¹‘…Éäµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°Í•ÑÑ¥¹ÍQÉ…¹Í±…Ñ¥½¹Ì€ô¹•ÝmtìÁÁ1…¹Õ…”¹¹±¥Í °ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°ÁÁ1…¹Õ…”¹É•¹ °ÁÁ1…¹Õ…”¹MÁ…¹¥Í °ÁÁ1…¹Õ…”¹%Ñ…±¥…¸°ÁÁ1…¹Õ…”¹•Éµ…¸°ÁÁ1…¹Õ…”¹A½ÉÑÕÕ•Í”ô¹±°¡‘•±•…Ñ”¡ÁÁ1…¹Õ…”¥Ñ•´¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€É•ÑÕÉ¸€…MÑÉ¥¹œ¹%Í9Õ±±=É]¡¥Ñ•MÁ…”¡1½…±¥é…Ñ¥½¸¹•Ð¡¥Ñ•´°€‰MÑ…ÉÑ]¥Ñ¡]¥¹‘½ÝÌˆ¤¤€˜˜4(€€€€€€€€€€€€€€€€€€€€…MÑÉ¥¹œ¹%Í9Õ±±=É]¡¥Ñ•MÁ…”¡1½…±¥é…Ñ¥½¸¹•Ð¡¥Ñ•´°€‰±•…¹Q•µÁ½É…Éå¥±•Í=¹á¥Ðˆ¤¤€˜˜4(€€€€€€€€€€€€€€€€€€€€…MÑÉ¥¹œ¹%Í9Õ±±=É]¡¥Ñ•MÁ…”¡1½…±¥é…Ñ¥½¸¹•Ð¡¥Ñ•´°€‰±•…¹Q•µÁ½É…Éå¥±•Í=¹á¥Ñ•Ñ…¥±Ìˆ¤¤ì4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Í•ÑÑ¥¹ÍQÉ…¹Í±…Ñ¥½¹Ì€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÍÑ…ÉÑÕÀ…¹•á¥Ðµ±•…¹ÕÀÍ•ÑÑ¥¹Ì±…‰•±Ìð€ˆ€¬€¡Í•ÑÑ¥¹ÍQÉ…¹Í±…Ñ¥½¹Ì€ü€‰…±°Í•Ù•¸ÍÕÁÁ½ÉÑ•±…¹Õ…•Ì¡…Ù”ÑÉ…¹Í±…Ñ•±…‰•±Ì…¹±•…¹ÕÀ‘•Ñ…¥±Ìˆ€è€‰„Í•ÑÑ¥¹ÌÑÉ…¹Í±…Ñ¥½¸¥Ìµ¥ÍÍ¥¹œˆ¤¤ì4(€€€€€€€€€€€…Ñ•Q¥µ”µ•µ½Éå9½Ü€ô¹•Ü…Ñ•Q¥µ” ÈÀÈØ°€Ä°€Ä°€À°€Ä°€À°…Ñ•Q¥µ•-¥¹¹1½…°¤ì4(€€€€€€€€€€€‰½½°µ•µ½ÉåA½±¥ä€ô€…5•µ½Éå=ÁÑ¥µ¥é•ÉA½±¥ä¹M¡½Õ±‘=ÁÑ¥µ¥é”¡™…±Í”°€Ô°€ÄÔ°µ•µ½Éå9½Ü¹‘‘M•½¹‘Ì ´ÐÀ¤°µ•µ½Éå9½Ü°¹Õ±°°€Ô°™…±Í”¤€˜˜4(€€€€€€€€€€€€€€€€…5•µ½Éå=ÁÑ¥µ¥é•ÉA½±¥ä¹M¡½Õ±‘=ÁÑ¥µ¥é”¡ÑÉÕ”°€ÄÔ°€ÄÔ°µ•µ½Éå9½Ü¹‘‘M•½¹‘Ì ´ÐÀ¤°µ•µ½Éå9½Ü°¹Õ±°°€Ô°™…±Í”¤€˜˜4(€€€€€€€€€€€€€€€€…5•µ½Éå=ÁÑ¥µ¥é•ÉA½±¥ä¹M¡½Õ±‘=ÁÑ¥µ¥é”¡ÑÉÕ”°€Ô°€ÄÔ°µ•µ½Éå9½Ü¹‘‘M•½¹‘Ì ´Èä¤°µ•µ½Éå9½Ü°¹Õ±°°€Ô°™…±Í”¤€˜˜4(€€€€€€€€€€€€€€€5•µ½Éå=ÁÑ¥µ¥é•ÉA½±¥ä¹M¡½Õ±‘=ÁÑ¥µ¥é”¡ÑÉÕ”°€Ô°€ÄÔ°µ•µ½Éå9½Ü¹‘‘M•½¹‘Ì ´ÌÀ¤°µ•µ½Éå9½Ü°¹Õ±°°€Ô°™…±Í”¤€˜˜4(€€€€€€€€€€€€€€€€…5•µ½Éå=ÁÑ¥µ¥é•ÉA½±¥ä¹M¡½Õ±‘=ÁÑ¥µ¥é”¡ÑÉÕ”°€Ô°€ÄÔ°µ•µ½Éå9½Ü¹‘‘M•½¹‘Ì ´ÐÀ¤°µ•µ½Éå9½Ü°µ•µ½Éå9½Ü¹‘‘5¥¹ÕÑ•Ì ´Ð¤°€Ô°™…±Í”¤€˜˜4(€€€€€€€€€€€€€€€€…5•µ½Éå=ÁÑ¥µ¥é•ÉA½±¥ä¹M¡½Õ±‘=ÁÑ¥µ¥é”¡ÑÉÕ”°€Ô°€ÄÔ°µ•µ½Éå9½Ü¹‘‘M•½¹‘Ì ´ÐÀ¤°µ•µ½Éå9½Ü°¹Õ±°°€Ô°ÑÉÕ”¤€˜˜4(€€€€€€€€€€€€€€€5•µ½Éå=ÁÑ¥µ¥é•ÉA½±¥ä¹…¹QÉ¥µAÉ½•ÍÌ ÄÈÌ°€äää°€ÐÔØ°€‰½É‘¥¹…Éå…ÁÀˆ¤€˜˜4(€€€€€€€€€€€€€€€€…5•µ½Éå=ÁÑ¥µ¥é•ÉA½±¥ä¹…¹QÉ¥µAÉ½•ÍÌ ÄÈÌ°€äää°€ÐÔØ°€‰ÍÙ¡½ÍÐˆ¤€˜˜4(€€€€€€€€€€€€€€€€…5•µ½Éå=ÁÑ¥µ¥é•ÉA½±¥ä¹…¹QÉ¥µAÉ½•ÍÌ ÐÔØ°€äää°€ÐÔØ°€‰½É‘¥¹…Éå…ÁÀˆ¤€˜˜4(€€€€€€€€€€€€€€€€…5•µ½Éå=ÁÑ¥µ¥é•ÉA½±¥ä¹…¹QÉ¥µAÉ½•ÍÌ äää°€äää°€ÐÔØ°€‰½É‘¥¹…Éå…ÁÀˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡µ•µ½ÉåA½±¥ä€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðµ•µ½Éä½ÁÑ¥µ¥é•ÈÁ½±¥äð€ˆ€¬€¡µ•µ½ÉåA½±¥ä€ü€‰ÍÕÍÑ…¥¹•Ñ¡É•Í¡½±°½½±‘½Ý¸°™Õ±±ÍÉ••¸Á…ÕÍ”°…¹ÁÉ½Ñ•Ñ•µÁÉ½•ÍÌ•á±ÕÍ¥½¹Ì•¹™½É•ˆ€è€‰µ•µ½Éä½ÁÑ¥µ¥é•ÈÁ½±¥äµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€]¥™¥Q•±•µ•ÑÉäÁ…ÉÍ•‘]¥™¤€ô]¥™¥Q•±•µ•ÑÉåI•…‘•È¹A…ÉÍ” ‰M¥¹…°€è€àÜ•qÉq¹I…‘¥¼ÑåÁ”€è€àÀÈ¸ÄÅ…áqÉq¹¡…¹¹•°€è€ÐÑqÉq¹	…¹€è€Ô!éqÉq¹I••¥Ù”É…Ñ”€¡5‰ÁÌ¤€è€ÄÈÀÅqÉq¹QÉ…¹Íµ¥ÐÉ…Ñ”€¡5‰ÁÌ¤€è€äØÁqÉq¹	MM%€èµ	µµµµqÉq¹MM%€èAÉ¥Ù…Ñ•9•ÑÝ½É¬ˆ¤ì4(€€€€€€€€€€€‰½½°Ý¥™¥Q•±•µ•ÑÉåA…ÉÍ¥¹œ€ôÁ…ÉÍ•‘]¥™¤¹M¥¹…±A•É•¹Ð€ôô€àÜ€˜˜Á…ÉÍ•‘]¥™¤¹¡…¹¹•°€ôô€ÐÐ€˜˜Á…ÉÍ•‘]¥™¤¹	…¹€ôô€ˆÔ!èˆ€˜˜4(€€€€€€€€€€€€€€€Á…ÉÍ•‘]¥™¤¹I…‘¥½QåÁ”€ôô€ˆàÀÈ¸ÄÅ…àˆ€˜˜Á…ÉÍ•‘]¥™¤¹I••¥Ù•I…Ñ•5‰ÁÌ€ôô€ÄÈÀÄ€˜˜Á…ÉÍ•‘]¥™¤¹QÉ…¹Íµ¥ÑI…Ñ•5‰ÁÌ€ôô€äØÀì4(€€€€€€€€€€€]¥™¥Q•±•µ•ÑÉäÍ•±•Ñ•‘]¥™¤€ô]¥™¥Q•±•µ•ÑÉåI•…‘•È¹A…ÉÍ” ‰9…µ”€è]¤µ¥qÉq¹M¥¹…°€è€ÌÀ•qÉq¹¡…¹¹•°€è€ÙqÉq¹qÉq¹9…µ”€è]¤µ¤€ÉqÉq¹M¥¹…°€è€àÜ•qÉq¹¡…¹¹•°€è€ÐÑqÉq¸ˆ°€‰]¤µ¤€Èˆ¤ì4(€€€€€€€€€€€Ý¥™¥Q•±•µ•ÑÉåA…ÉÍ¥¹œ€ôÝ¥™¥Q•±•µ•ÑÉåA…ÉÍ¥¹œ€˜˜Í•±•Ñ•‘]¥™¤¹M¥¹…±A•É•¹Ð€ôô€àÜ€˜˜Í•±•Ñ•‘]¥™¤¹¡…¹¹•°€ôô€ÐÐ€˜˜Í•±•Ñ•‘]¥™¤¹	…¹€ôô¹Õ±°€˜˜4(€€€€€€€€€€€€€€€]¥™¥Q•±•µ•ÑÉåI•…‘•È¹A…ÉÍ” ‰¡…¹¹•°€è€äääˆ¤¹¡…¹¹•°€ôô¹Õ±°€˜˜]¥™¥Q•±•µ•ÑÉåI•…‘•È¹A…ÉÍ” ‰M¥¹…°€è€ÄÈÀ”ˆ¤¹M¥¹…±A•É•¹Ð€ôô¹Õ±°ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Ý¥™¥Q•±•µ•ÑÉåA…ÉÍ¥¹œ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð]¤µ¤Ñ•±•µ•ÑÉäÁ…ÉÍ¥¹œð€ˆ€¬€¡Ý¥™¥Q•±•µ•ÑÉåA…ÉÍ¥¹œ€ü€‰Í¥¹…°°¡…¹¹•°°‰…¹…¹±¥¹¬É…Ñ•ÌÁ…ÉÍ•Ý¥Ñ¡½ÕÐÍÑ½É¥¹œ	MM%½MM%ˆ€è€‰Á…ÉÍ•]¤µ¤Ñ•±•µ•ÑÉäµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°¹…Ñ¥Ù•]¥™¥IÕ±•Ì€ô9…Ñ¥Ù•]¥™¥I•…‘•È¹	…¹‘É½µ•¹Ñ•ÉÉ•ÅÕ•¹å-!è ÈÐÌÜÀÀÀ¤€ôô€ˆÈ¸Ð!èˆ€˜˜4(€€€€€€€€€€€€€€€9…Ñ¥Ù•]¥™¥I•…‘•È¹	…¹‘É½µ•¹Ñ•ÉÉ•ÅÕ•¹å-!è ÔÄàÀÀÀÀ¤€ôô€ˆÔ!èˆ€˜˜4(€€€€€€€€€€€€€€€9…Ñ¥Ù•]¥™¥I•…‘•È¹	…¹‘É½µ•¹Ñ•ÉÉ•ÅÕ•¹å-!è ÔäÜÔÀÀÀ¤€ôô€ˆØ!èˆ€˜˜4(€€€€€€€€€€€€€€€9…Ñ¥Ù•]¥™¥I•…‘•È¹	…¹‘É½µ•¹Ñ•ÉÉ•ÅÕ•¹å-!è À¤€ôô¹Õ±°€˜˜4(€€€€€€€€€€€€€€€9…Ñ¥Ù•]¥™¥I•…‘•È¹A¡å9…µ” ÄÀ¤€ôô€ˆàÀÈ¸ÄÅ…à€¼!ˆ€˜˜9…Ñ¥Ù•]¥™¥I•…‘•È¹A¡å9…µ” ÄÄ¤€ôô€ˆàÀÈ¸ÄÅ‰”€¼!Pˆ€˜˜4(€€€€€€€€€€€€€€€9…Ñ¥Ù•]¥™¥I•…‘•È¹A¡å9…µ” äää¤€ôô¹Õ±°ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡¹…Ñ¥Ù•]¥™¥IÕ±•Ì€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð¹…Ñ¥Ù”]¤µ¤™É•ÅÕ•¹ä…¹A!d¥¹Ñ•ÉÁÉ•Ñ…Ñ¥½¸ð€ˆ€¬€¡¹…Ñ¥Ù•]¥™¥IÕ±•Ì€ü€‰‰…¹ÕÍ•Ì¹…Ñ¥Ù”™É•ÅÕ•¹ä°¹½Ð…¸…µ‰¥Õ½ÕÌ¡…¹¹•°ìÕ¹­¹½Ý¸Ù…±Õ•ÌÍÑ…äÕ¹…Ù…¥±…‰±”ˆ€è€‰¹…Ñ¥Ù”™É•ÅÕ•¹ä½A!dµ…ÁÁ¥¹œµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€1½…‘1…Ñ•¹åI•ÅÕ•ÍÑ	Õ‘•Ð±½…‘	Õ‘•Ð€ô¹•Ü1½…‘1…Ñ•¹åI•ÅÕ•ÍÑ	Õ‘•Ð ¤ì4(€€€€€€€€€€€UÉ¤‘½Ý¹±½…‘I•ÅÕ•ÍÐ€ô¹•ÜUÉ¤¡1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹=É¥¥¸€¬€ˆ½}}‘½Ý¸ý‰åÑ•Ìôˆ€¬1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹½Ý¹±½…‘	åÑ•ÍA•ÉI•ÅÕ•ÍÐ¹Q½MÑÉ¥¹œ¡Õ±ÑÕÉ•%¹™¼¹%¹Ù…É¥…¹ÑÕ±ÑÕÉ”¤¤ì4(€€€€€€€€€€€‰½½°‰½Õ¹‘•‘½Ý¹±½…€ô1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹QÉåI•Í•ÉÙ”¡‘½Ý¹±½…‘I•ÅÕ•ÍÐ°€‰Pˆ°€À°±½…‘	Õ‘•Ð¤€˜˜4(€€€€€€€€€€€€€€€1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹QÉåI•Í•ÉÙ”¡‘½Ý¹±½…‘I•ÅÕ•ÍÐ°€‰Pˆ°€À°±½…‘	Õ‘•Ð¤€˜˜4(€€€€€€€€€€€€€€€€…1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹QÉåI•Í•ÉÙ”¡‘½Ý¹±½…‘I•ÅÕ•ÍÐ°€‰Pˆ°€À°±½…‘	Õ‘•Ð¤ì4(€€€€€€€€€€€UÉ¤ÕÁ±½…‘I•ÅÕ•ÍÐ€ô¹•ÜUÉ¤¡1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹=É¥¥¸€¬€ˆ½}}ÕÀý‰åÑ•Ìôˆ€¬1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹UÁ±½…‘	åÑ•ÍA•ÉI•ÅÕ•ÍÐ¹Q½MÑÉ¥¹œ¡Õ±ÑÕÉ•%¹™¼¹%¹Ù…É¥…¹ÑÕ±ÑÕÉ”¤¤ì4(€€€€€€€€€€€‰½½°‰½Õ¹‘•‘UÁ±½…€ô1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹QÉåI•Í•ÉÙ”¡ÕÁ±½…‘I•ÅÕ•ÍÐ°€‰A=MPˆ°1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹UÁ±½…‘	åÑ•ÍA•ÉI•ÅÕ•ÍÐ°±½…‘	Õ‘•Ð¤€˜˜4(€€€€€€€€€€€€€€€1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹QÉåI•Í•ÉÙ”¡ÕÁ±½…‘I•ÅÕ•ÍÐ°€‰A=MPˆ°1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹UÁ±½…‘	åÑ•ÍA•ÉI•ÅÕ•ÍÐ°±½…‘	Õ‘•Ð¤€˜˜4(€€€€€€€€€€€€€€€€…1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹QÉåI•Í•ÉÙ”¡ÕÁ±½…‘I•ÅÕ•ÍÐ°€‰A=MPˆ°1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹UÁ±½…‘	åÑ•ÍA•ÉI•ÅÕ•ÍÐ°±½…‘	Õ‘•Ð¤ì4(€€€€€€€€€€€‰½½°±½…‘Q…É•ÑÕ…É€ô€…1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹QÉåI•Í•ÉÙ”¡¹•ÜUÉ¤ ‰¡ÑÑÁÌè¼½•á…µÁ±”¹½´½}}‘½Ý¸ý‰åÑ•ÌôàÌààØÀàˆ¤°€‰Pˆ°€À°¹•Ü1½…‘1…Ñ•¹åI•ÅÕ•ÍÑ	Õ‘•Ð ¤¤€˜˜4(€€€€€€€€€€€€€€€€…1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹QÉåI•Í•ÉÙ”¡¹•ÜUÉ¤¡1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹=É¥¥¸€¬€ˆ½}}É•ÍÕ±ÑÌý‰åÑ•ÌôÀˆ¤°€‰Pˆ°€À°¹•Ü1½…‘1…Ñ•¹åI•ÅÕ•ÍÑ	Õ‘•Ð ¤¤€˜˜4(€€€€€€€€€€€€€€€€…1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹QÉåI•Í•ÉÙ”¡‘½Ý¹±½…‘I•ÅÕ•ÍÐ°€‰A=MPˆ°€À°¹•Ü1½…‘1…Ñ•¹åI•ÅÕ•ÍÑ	Õ‘•Ð ¤¤€˜˜4(€€€€€€€€€€€€€€€€…1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹QÉåI•Í•ÉÙ”¡ÕÁ±½…‘I•ÅÕ•ÍÐ°€‰A=MPˆ°€Ä°¹•Ü1½…‘1…Ñ•¹åI•ÅÕ•ÍÑ	Õ‘•Ð ¤¤€˜˜4(€€€€€€€€€€€€€€€±½…‘	Õ‘•Ð¹A…å±½…‘	åÑ•Ì€ôô1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹5…á¥µÕµA…å±½…‘	åÑ•Ìì4(€€€€€€€€€€€1½…‘1…Ñ•¹åI•ÅÕ•ÍÑ	Õ‘•Ðé•É½	Õ‘•Ð€ô¹•Ü1½…‘1…Ñ•¹åI•ÅÕ•ÍÑ	Õ‘•Ð ¤ì4(€€€€€€€€€€€‰½½°‰½Õ¹‘•‘i•É½I•ÅÕ•ÍÑÌ€ôÑÉÕ”ì4(€€€€€€€€€€€™½È€¡¥¹Ð¤€ô€Àì¤€ð1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹5…á¥µÕµi•É½	åÑ•I•ÅÕ•ÍÑÌì¤¬¬¤4(€€€€€€€€€€€€€€€‰½Õ¹‘•‘i•É½I•ÅÕ•ÍÑÌ€ô‰½Õ¹‘•‘i•É½I•ÅÕ•ÍÑÌ€˜˜1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹QÉåI•Í•ÉÙ”¡¹•ÜUÉ¤¡1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹=É¥¥¸€¬€ˆ½}}‘½Ý¸ý‰åÑ•ÌôÀˆ¤°€‰Pˆ°€À°é•É½	Õ‘•Ð¤ì4(€€€€€€€€€€€‰½Õ¹‘•‘i•É½I•ÅÕ•ÍÑÌ€ô‰½Õ¹‘•‘i•É½I•ÅÕ•ÍÑÌ€˜˜€…1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹QÉåI•Í•ÉÙ”¡¹•ÜUÉ¤¡1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹=É¥¥¸€¬€ˆ½}}‘½Ý¸ý‰åÑ•ÌôÀˆ¤°€‰Pˆ°€À°é•É½	Õ‘•Ð¤ì4(€€€€€€€€€€€‰½½°±½…‘	Õ‘•ÑIÕ±•Ì€ô‰½Õ¹‘•‘½Ý¹±½…€˜˜‰½Õ¹‘•‘UÁ±½…€˜˜±½…‘Q…É•ÑÕ…É€˜˜‰½Õ¹‘•‘i•É½I•ÅÕ•ÍÑÌ€˜˜4(€€€€€€€€€€€€€€€1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹5…á¥µÕµA…å±½…‘	åÑ•Ì€ôô€ÈÐ€¨€ÄÀÈÐ€¨€ÄÀÈÐ€˜˜1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹5…á¥µÕµÕÉ…Ñ¥½¹M•½¹‘Ì€ôô€ØÀì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡±½…‘	Õ‘•ÑIÕ±•Ì€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð±½…‘•µ±…Ñ•¹ä‘•ÍÑ¥¹…Ñ¥½¸…¹ÑÉ…™™¥Œ‰Õ‘•Ðð€ˆ€¬€¡±½…‘	Õ‘•ÑIÕ±•Ì€ü€‰½¹±ä‘½Õµ•¹Ñ•±½Õ‘™±…É”•¹‘Á½¥¹ÑÌ°™¥á•ÑÉ…¹Í™•ÈÍ¥é•Ì½½Õ¹ÑÌ°€ÈÐ5¥Á…å±½……¹é•É¼µ‰åÑ”ÁÉ½‰•Ì…ÁÁ•ˆ€è€‰±½…‘•µ±…Ñ•¹äÉ•ÅÕ•ÍÐÁ½±¥ä‘¥¹½Ð•¹™½É”¥ÑÌ‰½Õ¹‘Ìˆ¤¤ì4(€€€€€€€€€€€…Ñ•Q¥µ”±½±¥­Q¥µ”€ô¹•Ü…Ñ•Q¥µ” ÈÀÈØ°€Ä°€Ä°€À°€À°€À°…Ñ•Q¥µ•-¥¹¹UÑŒ¤ì4(€€€€€€€€€€€…Ñ•Q¥µ”±…ÍÑ1½1…Õ¹ €ô…Ñ•Q¥µ”¹5¥¹Y…±Õ”ì4(€€€€€€€€€€€‰½½°™¥ÉÍÑ1½±¥¬€ô5…¥¹½É´¹M¡½Õ±‘1…Õ¹¡1½Ì¡±½±¥­Q¥µ”°É•˜±…ÍÑ1½1…Õ¹ ¤ì4(€€€€€€€€€€€‰½½°‘ÕÁ±¥…Ñ•1½±¥¬€ô5…¥¹½É´¹M¡½Õ±‘1…Õ¹¡1½Ì¡±½±¥­Q¥µ”¹‘‘5¥±±¥Í•½¹‘Ì ÄÔÀ¤°É•˜±…ÍÑ1½1…Õ¹ ¤ì4(€€€€€€€€€€€‰½½°±…Ñ•É1½±¥¬€ô5…¥¹½É´¹M¡½Õ±‘1…Õ¹¡1½Ì¡±½±¥­Q¥µ”¹‘‘5¥±±¥Í•½¹‘Ì ÄÌÀÀ¤°É•˜±…ÍÑ1½1…Õ¹ ¤ì4(€€€€€€€€€€€‰½½°±½1…Õ¹¡•‰½Õ¹”€ô™¥ÉÍÑ1½±¥¬€˜˜€…‘ÕÁ±¥…Ñ•1½±¥¬€˜˜±…Ñ•É1½±¥¬ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡±½1…Õ¹¡•‰½Õ¹”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð½Á•¸µ±½Ì±¥¬‘•‰½Õ¹”ð€ˆ€¬€¡±½1…Õ¹¡•‰½Õ¹”€ü€‰„‘½Õ‰±”±¥¬±…Õ¹¡•ÌáÁ±½É•È½¹”ì„±…Ñ•È¥¹Ñ•¹Ñ¥½¹…°±¥¬ÍÑ¥±°Ý½É­Ìˆ€è€‰‘ÕÁ±¥…Ñ”áÁ±½É•È±…Õ¹ Ý…Ì¹½ÐÍÕÁÁÉ•ÍÍ•ˆ¤¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œ±½…‘5½‘Õ±”€ô1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹	Õ¥±‘5½‘Õ±”¡ÁÁ1…¹Õ…”¹¹±¥Í ¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œ±½…‘5½‘Õ±•I¼€ô1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹	Õ¥±‘5½‘Õ±”¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸¤ì4(€€€€€€€€€€€‰½½°±½…‘AÉ¥Ù…ä€ô±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰±½¥µÁ¥UÉ°é¹Õ±°ˆ¤€˜˜±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰±½5•…ÍÕÉ•µ•¹ÑÁ¥UÉ°é¹Õ±°ˆ¤€˜˜4(€€€€€€€€€€€€€€€±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰½¹¹•ÐµÍÉŒ€Í•±˜œˆ¤€˜˜1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹	½½ÑÍÑÉ…ÁUÉ¤€ôô1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹=É¥¥¸€¬€ˆ½É½‰½ÑÌ¹ÑáÐˆ€˜˜±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰É•‘¥É•Ðè•ÉÉ½Èœˆ¤€˜˜4(€€€€€€€€€€€€€€€±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰µ•…ÍÕÉ•µ•¹ÑÌémíÑåÁ”è±…Ñ•¹äœ±¹ÕµA…­•ÑÌèÄÁôˆ¤€˜˜4(€€€€€€€€€€€€€€€±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰•Ù•¹Ð¹‘…Ñ„ôôô…¹•°œˆ¤€˜˜±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰•Ù•¹Ð¹‘…Ñ„ôôôÍÑ…ÉÐœˆ¤€˜˜±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰Í•¹ É•…‘äœ¤ˆ¤€˜˜4(€€€€€€€€€€€€€€€±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰•¹¥¹”¹Á…ÕÍ” ¤ˆ¤€˜˜±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰Á½±¥ä¹‘ÕÉ…Ñ¥½¹M•½¹‘Ì¨ÄÀÀÀˆ¤€˜˜4(€€€€€€€€€€€€€€€±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰‰…¹‘Ý¥‘Ñ¡‰½ÉÑI•ÅÕ•ÍÑÕÉ…Ñ¥½¸éÁ½±¥ä¹É•ÅÕ•ÍÑ‰½ÉÑ5Ìˆ¤€˜˜±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰•¹¥¹”¹½¹ÉÉ½Èôˆ¤€˜˜±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰Í•¹ ÁÉ½É•ÍÌœˆ¤€˜˜4(€€€€€€€€€€€€€€€1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹•Ñ½¹™¥Éµ…Ñ¥½¸¡ÁÁ1…¹Õ…”¹¹±¥Í ¤¹½¹Ñ…¥¹Ì ‰9¼…½Õ¹Ð°A$­•ä°½ÈÁ…åµ•¹Ðˆ¤€˜˜4(€€€€€€€€€€€€€€€1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹•Ñ½¹™¥Éµ…Ñ¥½¸¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸¤¹½¹Ñ…¥¹Ì ‰9Ô•É”½¹Ð°¡•¥”A$Í…ÔÁ±…Óˆ¤€˜˜4(€€€€€€€€€€€€€€€±½…‘5½‘Õ±•I¼¹½¹Ñ…¥¹Ì ‰É•éÕ±Ñ…Ñ•±”¹ÔÍÕ¹ÐÃÍÑÉ…Ñ”‘”…Á±¥‡"m¥”ˆ¤€˜˜€…±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰™•Ñ  ¡ÑÑÁÌè¼¼ˆ¤€˜˜4(€€€€€€€€€€€€€€€€…±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰Í•¹ É•ÍÕ±ÑÌœ¤ˆ¤ì4(€€€€€€€€€€€‰½½°±½…‘MÑ…ÉÑÍ=¹±å=¹áÁ±¥¥ÑMÑ…ÉÐ€ô±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰¥˜¡•Ù•¹Ð¹‘…Ñ„ôôôÍÑ…ÉÐœ˜™•¹¥¹”˜˜…‘½¹”˜˜…ÍÑ…ÉÑ•¤ˆ¤€˜˜4(€€€€€€€€€€€€€€€±½…‘5½‘Õ±”¹½¹Ñ…¥¹Ì ‰Í•¹ É•…‘äœ¤ìˆ¤ì4(€€€€€€€€€€€‰½½°±½…‘¥…±½½¹ÑÉ½±Ì€ô™…±Í”ì4(€€€€€€€€€€€ÍÑÉ¥¹œ±½…‘¥…±½½¹ÑÉ½±•Ñ…¥±Ì€ô€‰¹½Ð¥¹ÍÁ•Ñ•ˆì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€‰½½°ÍÑ…ÉÑ…±±‰…­…±±•€ô™…±Í”ì4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡1½…‘1…Ñ•¹åQ•ÍÑ¥…±½œ‘¥…±½œ€ô¹•Ü1½…‘1…Ñ•¹åQ•ÍÑ¥…±½œ¡ÁÁ1…¹Õ…”¹¹±¥Í °‘•±•…Ñ” ¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€ÍÑ…ÉÑ…±±‰…­…±±•€ôÑÉÕ”ì4(€€€€€€€€€€€€€€€€€€€É•ÑÕÉ¸Q…Í¬¹É½µI•ÍÕ±Ð¡ÑÉÕ”¤ì4(€€€€€€€€€€€€€€€ô¤¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€½¹ÑÉ½±mtÍÑ…ÉÑ½¹ÑÉ½±Ì€ô‘¥…±½œ¹½¹ÑÉ½±Ì¹¥¹ ‰±½…‘MÑ…ÉÑ	ÕÑÑ½¸ˆ°ÑÉÕ”¤ì4(€€€€€€€€€€€€€€€€€€€½¹ÑÉ½±mt…¹•±½¹ÑÉ½±Ì€ô‘¥…±½œ¹½¹ÑÉ½±Ì¹¥¹ ‰±½…‘…¹•±	ÕÑÑ½¸ˆ°ÑÉÕ”¤ì4(€€€€€€€€€€€€€€€€€€€±½…‘¥…±½½¹ÑÉ½±Ì€ôÍÑ…ÉÑ½¹ÑÉ½±Ì¹1•¹Ñ €ôô€Ä€˜˜…¹•±½¹ÑÉ½±Ì¹1•¹Ñ €ôô€Ä€˜˜ÍÑ…ÉÑ½¹ÑÉ½±ÍlÁt¹¹…‰±•€˜˜…¹•±½¹ÑÉ½±ÍlÁt¹¹…‰±•€˜˜4(€€€€€€€€€€€€€€€€€€€€€€€ÍÑ…ÉÑ½¹ÑÉ½±ÍlÁt¹Q•áÐ€ôô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰1½…‘MÑ…ÉÑ	ÕÑÑ½¸ˆ¤€˜˜4(€€€€€€€€€€€€€€€€€€€€€€€…¹•±½¹ÑÉ½±ÍlÁt¹Q•áÐ€ôô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰1½…‘…¹•°ˆ¤€˜˜€…ÍÑ…ÉÑ…±±‰…­…±±•ì4(€€€€€€€€€€€€€€€€€€€±½…‘¥…±½½¹ÑÉ½±Ì€ô±½…‘¥…±½½¹ÑÉ½±Ì€˜˜€…ÍÑ…ÉÑ…±±‰…­…±±•ì4(€€€€€€€€€€€€€€€€€€€±½…‘¥…±½½¹ÑÉ½±•Ñ…¥±Ì€ô€‰ÍÑ…ÉÐôˆ€¬ÍÑ…ÉÑ½¹ÑÉ½±Ì¹1•¹Ñ €¬€ˆ°…¹•°ôˆ€¬…¹•±½¹ÑÉ½±Ì¹1•¹Ñ €¬€ˆ°…±±‰…¬ôˆ€¬ÍÑ…ÉÑ…±±‰…­…±±•ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ì±½…‘¥…±½½¹ÑÉ½±Ì€ô™…±Í”ìô4(€€€€€€€€€€€‰½½°±½…‘¥Í±½ÍÕÉ•1½…±¥é•€ô1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹•Ñ¥Í±½ÍÕÉ”¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸¤¹½¹Ñ…¥¹Ì ‰±½Õ‘™±…É”ˆ¤€˜˜4(€€€€€€€€€€€€€€€€…1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹•Ñ¥Í±½ÍÕÉ”¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸¤¹¹‘Í]¥Ñ  ‰½¹Ñ¥¹Õ¤üˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€˜˜4(€€€€€€€€€€€€€€€1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹•Ñ¥Í±½ÍÕÉ”¡ÁÁ1…¹Õ…”¹¹±¥Í ¤¹½¹Ñ…¥¹Ì ‰å½ÕÈ%¹Ñ•É¹•ÐÁ±…¸µ…ä½Õ¹ÐÑ¡”ÑÉ…™™¥Œˆ¤ì4(€€€€€€€€€€€‰½½°±½…‘AÉ•™±¥¡ÑM…™”€ô±½…‘MÑ…ÉÑÍ=¹±å=¹áÁ±¥¥ÑMÑ…ÉÐ€˜˜±½…‘¥…±½½¹ÑÉ½±Ì€˜˜±½…‘¥Í±½ÍÕÉ•1½…±¥é•ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡±½…‘AÉ•™±¥¡ÑM…™”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð±½…‘•µ±…Ñ•¹äÁÉ•™±¥¡ÐU$ð€ˆ€¬4(€€€€€€€€€€€€€€€€¡±½…‘AÉ•™±¥¡ÑM…™”€ü€‰¹…Ñ¥Ù”±½…±¥é•MÑ…ÉÐ…¹…¹•°½¹ÑÉ½±Ìì±½Í¥¹œ‰•™½É”MÑ…ÉÐÍ•¹‘Ì¹¼Ñ•ÍÐÑÉ…™™¥Œˆ€è€‰ÁÉ•™±¥¡Ð½¹ÑÉ½±Ì°ÍÑ…ÉÐ…Ñ”°½È‘¥Í±½ÍÕÉ”µ¥ÍÍ¥¹œ€¡…Ñ”ôˆ€¬±½…‘MÑ…ÉÑÍ=¹±å=¹áÁ±¥¥ÑMÑ…ÉÐ€¬€ˆ°½¹ÑÉ½±Ìôˆ€¬±½…‘¥…±½½¹ÑÉ½±Ì€¬€ˆ°‘•Ñ…¥±Ìôˆ€¬±½…‘¥…±½½¹ÑÉ½±•Ñ…¥±Ì€¬€ˆ°‘¥Í±½ÍÕÉ”ôˆ€¬±½…‘¥Í±½ÍÕÉ•1½…±¥é•€¬€ˆ¤ˆ¤¤ì4(€€€€€€€€€€€1¥ÍÐñ1½…‘1…Ñ•¹åM•ÍÍ¥½¹5…É­•Èø±½…‘5…É­•ÉÌ€ô¹•Ü1¥ÍÐñ1½…‘1…Ñ•¹åM•ÍÍ¥½¹5…É­•Èø4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü1½…‘1…Ñ•¹åM•ÍÍ¥½¹5…É­•ÈìQ¥µ•ÍÑ…µÀ€ô…Ñ•Q¥µ•=™™Í•Ð¹A…ÉÍ” ˆÈÀÈØ´ÀÄ´ÀÉPÀÌèÀÐèÀÕhˆ°Õ±ÑÕÉ•%¹™¼¹%¹Ù…É¥…¹ÑÕ±ÑÕÉ”¤°-¥¹€ô€‰ÍÑ…ÉÐˆ°=ÕÑ½µ”€ô€‰ÉÕ¹¹¥¹œˆô°4(€€€€€€€€€€€€€€€¹•Ü1½…‘1…Ñ•¹åM•ÍÍ¥½¹5…É­•ÈìQ¥µ•ÍÑ…µÀ€ô…Ñ•Q¥µ•=™™Í•Ð¹A…ÉÍ” ˆÈÀÈØ´ÀÄ´ÀÉPÀÌèÀÔèÀÕhˆ°Õ±ÑÕÉ•%¹™¼¹%¹Ù…É¥…¹ÑÕ±ÑÕÉ”¤°-¥¹€ô€‰•¹ˆ°=ÕÑ½µ”€ô€‰…¹•±±•ˆô4(€€€€€€€€€€€ôì4(€€€€€€€€€€€ÍÑÉ¥¹œ±½…‘Q¥µ•±¥¹”€ô1½…‘1…Ñ•¹åQ•ÍÑA½±¥ä¹½Éµ…ÑQ¥µ•±¥¹”¡±½…‘5…É­•ÉÌ°ÁÁ1…¹Õ…”¹¹±¥Í ¤ì4(€€€€€€€€€€€‰½½°±½…‘Q¥µ•±¥¹•M…™”€ô±½…‘Q¥µ•±¥¹”¹½¹Ñ…¥¹Ì ‰½É‘¥¹…ÉäÁÉ½‰•ÌÝ•É”Á…ÕÍ•ˆ¤€˜˜±½…‘Q¥µ•±¥¹”¹½¹Ñ…¥¹Ì ‰…¹•±±•ˆ¤€˜˜4(€€€€€€€€€€€€€€€€…±½…‘Q¥µ•±¥¹”¹½¹Ñ…¥¹Ì ‰5‰ÁÌˆ¤€˜˜€…±½…‘Q¥µ•±¥¹”¹½¹Ñ…¥¹Ì ‰µÌˆ¤€˜˜€…±½…‘Q¥µ•±¥¹”¹½¹Ñ…¥¹Ì ‰‰åÑ•Ìˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡±½…‘AÉ¥Ù…ä€˜˜±½…‘Q¥µ•±¥¹•M…™”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð±½…‘•µ±…Ñ•¹ä‘¥Í±½ÍÕÉ”°¹¼É•ÍÕ±ÐÕÁ±½…°…¹É•Á½ÉÐÍ•Á…É…Ñ¥½¸ð€ˆ€¬€¡±½…‘AÉ¥Ù…ä€˜˜±½…‘Q¥µ•±¥¹•M…™”€ü€‰‰½Ñ ±…¹Õ…•Ì‘¥Í±½Í”ÁÉ½Ù¥‘•ÈÑÉ…™™¥Œ…¹…ÁÀÁ…åµ•¹Ð½…½Õ¹ÐÉ•ÅÕ¥É•µ•¹ÑÌìÉ•Á½ÉÐÉ•Ñ…¥¹Ì¥¹Ñ•ÉÙ…°µ…É­•ÉÌ½¹±äˆ€è€‰±½…‘•µ±…Ñ•¹äÁÉ¥Ù…ä½±…¹Õ…”½Ñ¥µ•±¥¹”É•É•ÍÍ¥½¸ˆ¤¤ì4(€€€€€€€€€€€M…µÁ±”Ý¥™¥AÉ¥Ù…åM…µÁ±”€ô	…Í•M…µÁ±” ¤ì4(€€€€€€€€€€€Ý¥™¥AÉ¥Ù…åM…µÁ±”¹]¥™¥MÍ¥€ô€‰AÉ¥Ù…Ñ•9•ÑÝ½É¬µ½9½ÑáÁ½ÉÐˆì4(€€€€€€€€€€€Ý¥™¥AÉ¥Ù…åM…µÁ±”¹]¥™¥	ÍÍ¥€ô€‰µ	µµµµˆì4(€€€€€€€€€€€Ý¥™¥AÉ¥Ù…åM…µÁ±”¹]¥™¥M¥¹…±M½ÕÉ”€ô€‰]¥¹‘½ÝÌ9…Ñ¥Ù”]¤µ¤A$ˆì4(€€€€€€€€€€€Ý¥™¥AÉ¥Ù…åM…µÁ±”¹]¥™¥M¥¹…±AÉ•¥Í¥½¸€ô€‰É¥Ù•ÈµÉ•Á½ÉÑ•Á•É•¹Ñ…”ˆì4(€€€€€€€€€€€ÍÑÉ¥¹œÝ¥™¥AÉ¥Ù…åÍØ€ôÍÙ1½•È¹½Éµ…ÑM…µÁ±•I½Ü¡Ý¥™¥AÉ¥Ù…åM…µÁ±”¤ì4(€€€€€€€€€€€‰½½°Ý¥™¥%‘•¹Ñ¥™¥•ÉÍá±Õ‘•€ô€…Ý¥™¥AÉ¥Ù…åÍØ¹½¹Ñ…¥¹Ì¡Ý¥™¥AÉ¥Ù…åM…µÁ±”¹]¥™¥MÍ¥¤€˜˜€…Ý¥™¥AÉ¥Ù…åÍØ¹½¹Ñ…¥¹Ì¡Ý¥™¥AÉ¥Ù…åM…µÁ±”¹]¥™¥	ÍÍ¥¤€˜˜4(€€€€€€€€€€€€€€€Ý¥™¥AÉ¥Ù…åÍØ¹½¹Ñ…¥¹Ì¡Ý¥™¥AÉ¥Ù…åM…µÁ±”¹]¥™¥M¥¹…±M½ÕÉ”¤€˜˜Ý¥™¥AÉ¥Ù…åÍØ¹½¹Ñ…¥¹Ì¡Ý¥™¥AÉ¥Ù…åM…µÁ±”¹]¥™¥M¥¹…±AÉ•¥Í¥½¸¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Ý¥™¥%‘•¹Ñ¥™¥•ÉÍá±Õ‘•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð]¤µ¤Ñ•±•µ•ÑÉäMXÁÉ½Ù•¹…¹”…¹¥‘•¹Ñ¥™¥•È•á±ÕÍ¥½¸ð€ˆ€¬€¡Ý¥™¥%‘•¹Ñ¥™¥•ÉÍá±Õ‘•€ü€‰Í½ÕÉ”…¹ÁÉ•¥Í¥½¸•áÁ½ÉÐÝ¥Ñ¡½ÕÐMM%½	MM%ˆ€è€‰]¤µ¤•áÁ½ÉÐÁÉ¥Ù…ä½ÁÉ½Ù•¹…¹”µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°•Ù•¹Ñ5…ÁÁ¥¹œ€ô]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹±…ÍÍ¥™ä ‰5¥É½Í½™Ðµ]¥¹‘½ÝÌµ]18µÕÑ½½¹™¥œ½=Á•É…Ñ¥½¹…°ˆ°€‰5¥É½Í½™Ðµ]¥¹‘½ÝÌµ]18µÕÑ½½¹™¥œˆ°€àÀÀÌ¤€ôô€‰]¥¹‘½ÝÍ]¥™¥¥Í½¹¹•Ñ•ˆ€˜˜4(€€€€€€€€€€€€€€€]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹±…ÍÍ¥™ä ‰MåÍÑ•´ˆ°€‰5¥É½Í½™Ðµ]¥¹‘½ÝÌµ9Lµ±¥•¹Ðˆ°€ÄÀÄÐ¤€ôô€‰]¥¹‘½ÝÍ¹ÍQ¥µ•½ÕÐˆ€˜˜4(€€€€€€€€€€€€€€€]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹±…ÍÍ¥™ä ‰5¥É½Í½™Ðµ]¥¹‘½ÝÌµ¡Àµ±¥•¹Ð½=Á•É…Ñ¥½¹…°ˆ°€‰5¥É½Í½™Ðµ]¥¹‘½ÝÌµ¡Àµ±¥•¹Ðˆ°€ÄÀÀÄ°€È¤€ôô€‰]¥¹‘½ÝÍ¡Á%ÍÍÕ”ˆ€˜˜4(€€€€€€€€€€€€€€€]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹±…ÍÍ¥™ä ‰MåÍÑ•´ˆ°€‰5¥É½Í½™Ðµ]¥¹‘½ÝÌµ9%Lˆ°€ÄÀÐÀÀ°€Ì¤€ôô€‰]¥¹‘½ÝÍ‘…ÁÑ•ÉI•Í•Ðˆ€˜˜4(€€€€€€€€€€€€€€€]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹±…ÍÍ¥™ä ‰5¥É½Í½™Ðµ]¥¹‘½ÝÌµ¡Àµ±¥•¹Ð½=Á•É…Ñ¥½¹…°ˆ°€‰5¥É½Í½™Ðµ]¥¹‘½ÝÌµ¡Àµ±¥•¹Ðˆ°€ÄÀÀÄ°€Ð¤€ôô¹Õ±°€˜˜4(€€€€€€€€€€€€€€€]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹±…ÍÍ¥™ä ‰MåÍÑ•´ˆ°€‰U¹É•±…Ñ•‘AÉ½Ù¥‘•Èˆ°€ääää¤€ôô¹Õ±°ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡•Ù•¹Ñ5…ÁÁ¥¹œ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð]¥¹‘½ÝÌ•Ù•¹Ð±…ÍÍ¥™¥…Ñ¥½¸…¹™¥±Ñ•É¥¹œð€ˆ€¬€¡•Ù•¹Ñ5…ÁÁ¥¹œ€ü€‰­¹½Ý¸]18½9L…Ñ•½É¥•ÌÉ•Ñ…¥¹•ìÕ¹É•±…Ñ•%Ì¥¹½É•ˆ€è€‰•Ù•¹Ð±…ÍÍ¥™¥…Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹	•¥¹M•ÍÍ¥½¸¡…Ñ•Q¥µ•=™™Í•Ð¹9½Ü¤ì4(€€€€€€€€€€€1¥ÍÐñÍÑÉ¥¹œøÉ•…‘…‰±•]¥¹‘½ÝÍÙ•¹ÑÌ€ô]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹…ÁÑÕÉ”¡…Ñ•Q¥µ•=™™Í•Ð¹9½Ü¤ì4(€€€€€€€€€€€‰½½°•Ù•¹ÑI•…‘•ÉM…™”€ôÉ•…‘…‰±•]¥¹‘½ÝÍÙ•¹ÑÌ¹±°¡‘•±•…Ñ”¡ÍÑÉ¥¹œÙ…±Õ”¤ìÉ•ÑÕÉ¸I••à¹%Í5…Ñ ¡Ù…±Õ”° ‰y]¥¹‘½ÝÍmµi„µét¬éq¬ˆ°I••á=ÁÑ¥½¹Ì¹Õ±ÑÕÉ•%¹Ù…É¥…¹Ð¤ìô¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡•Ù•¹ÑI•…‘•ÉM…™”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð]¥¹‘½ÝÌ•Ù•¹Ð±½œÉ•…µ½¹±ä™…±±‰…¬ð€ˆ€¬€¡•Ù•¹ÑI•…‘•ÉM…™”€ü€¡]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹I•…‘…‰±•Q¡¥ÍM•ÍÍ¥½¸€ü€‰…•ÍÍ¥‰±”¡…¹¹•±ÌÉ•ÑÕÉ¸…Ñ•½É¥•Ì½¹±äˆ€è€‰Õ¹…Ù…¥±…‰±”¡…¹¹•±Ì‘•É…‘”É…•™Õ±±äÝ¥Ñ¡½ÕÐ…‘µ¥¸ˆ¤€è€‰Õ¹•áÁ•Ñ••Ù•¹ÐÁ…å±½…Í¡…Á”ˆ¤¤ì4(€€€€€€€€€€€‰½½°•Ù•¹ÑA•Éµ¥ÍÍ¥½¹MÑ…Ñ•Ì€ô]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹•ÍÍMÑ…ÑÕÍ-•ä¡™…±Í”°™…±Í”°™…±Í”¤€ôô€‰]¥¹‘½ÝÍÙ•¹Ñ•ÍÍ9½Ñ½¹Í•¹Ñ•ˆ€˜˜4(€€€€€€€€€€€€€€€]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹•ÍÍMÑ…ÑÕÍ-•ä¡ÑÉÕ”°ÑÉÕ”°™…±Í”¤€ôô€‰]¥¹‘½ÝÍÙ•¹Ñ•ÍÍ•¹¥•ˆ€˜˜4(€€€€€€€€€€€€€€€]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹•ÍÍMÑ…ÑÕÍ-•ä¡ÑÉÕ”°™…±Í”°™…±Í”¤€ôô€‰]¥¹‘½ÝÍÙ•¹Ñ•ÍÍU¹…Ù…¥±…‰±”ˆ€˜˜4(€€€€€€€€€€€€€€€]¥¹‘½ÝÍ9•ÑÝ½É­Ù•¹ÑÌ¹•ÍÍMÑ…ÑÕÍ-•ä¡ÑÉÕ”°™…±Í”°ÑÉÕ”¤€ôô€‰]¥¹‘½ÝÍÙ•¹Ñ•ÍÍI•…‘…‰±”ˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡•Ù•¹ÑA•Éµ¥ÍÍ¥½¹MÑ…Ñ•Ì€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð•Ù•¹Ð½¹Í•¹Ð…¹Á•Éµ¥ÍÍ¥½¸É•Á½ÉÑ¥¹œð€ˆ€¬€¡•Ù•¹ÑA•Éµ¥ÍÍ¥½¹MÑ…Ñ•Ì€ü€‰¹½Ðµ½¹Í•¹Ñ•°‘•¹¥•°Õ¹…Ù…¥±…‰±”°…¹É•…‘…‰±”…É”‘¥ÍÑ¥¹Ðˆ€è€‰•Ù•¹Ð…•ÍÌÍÑ…Ñ•Ì½±±…ÁÍ•ˆ¤¤ì4(€€€€€€€€€€€‰½½°¹•ÝÙ•¹Ñ1½…±¥é…Ñ¥½¸€ô1½…±¥é…Ñ¥½¸¹Ù•¹Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰]¥¹‘½ÝÍ]¥™¥¥Í½¹¹•Ñ•èÈˆ¤¹½¹Ñ…¥¹Ì ‰]¤µ¤‘¥Í½¹¹•Ñ•ƒ\Èˆ¤€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹Ù•¹Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰]¥™¥•ÍÍA½¥¹Ñ¡…¹•ˆ¤¹½¹Ñ…¥¹Ì ‰AÕ¹ÑÕ°‘”…•Ì]¤µ¤Ìµ„Í¡¥µ‰…Ðˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡¹•ÝÙ•¹Ñ1½…±¥é…Ñ¥½¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð¹•Ü‘¥…¹½ÍÑ¥Œ•Ù•¹Ð±½…±¥é…Ñ¥½¸ð€ˆ€¬€¡¹•ÝÙ•¹Ñ1½…±¥é…Ñ¥½¸€ü€‰¹±¥Í …¹I½µ…¹¥…¸ÍÑÉ¥¹ÌÉ•¹‘•È•Ù•¹Ð…Ñ•½É¥•Ìˆ€è€‰¹•Ü•Ù•¹ÐÑÉ…¹Í±…Ñ¥½¸µ¥ÍÍ¥¹œˆ¤¤ì4(€€€€€€€€€€€‰½½°…¥…Ñ…¥Í±½ÍÕÉ”€ô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰%…Ñ…9½Ñ¥”ˆ¤¹½¹Ñ…¥¹Ì ‰½Õ¹ÑÌ‰ä]¥¹‘½ÝÌ•Ù•¹Ð…Ñ•½Éäˆ¤€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰%½¹Í•¹ÑAÉ½µÁÐˆ¤¹½¹Ñ…¥¹Ì ‰‘½•Ì¹½ÐÍ•¹É…ÜMXˆ¤€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰%…Ñ…9½Ñ¥”ˆ¤¹½¹Ñ…¥¹Ì ‰¹Õµ…ÉÕ°Á”…Ñ•½É¥¤‘”•Ù•¹¥µ•¹Ñ”]¥¹‘½ÝÌˆ¤€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰%½¹Í•¹ÑAÉ½µÁÐˆ¤¹½¹Ñ…¥¹Ì ‰	MM%ˆ¤€˜˜4(€€€€€€€€€€€€€€€€…1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰%½¹Í•¹ÑAÉ½µÁÐˆ¤¹½¹Ñ…¥¹Ì ‰•Ù•¹Ðµ•ÍÍ…”½¹Ñ•¹ÑÌˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…¥…Ñ…¥Í±½ÍÕÉ”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð$‘…Ñ„‘¥Í±½ÍÕÉ”™½È¹•Ü•Ù¥‘•¹”ð€ˆ€¬€¡…¥…Ñ…¥Í±½ÍÕÉ”€ü€‰‰½Ñ ±…¹Õ…•Ì‘¥Í±½Í”…É•…Ñ”]¤µ¤½•Ù•¹Ð™¥•±‘Ì…¹•á±Õ‘•¥‘•¹Ñ¥™¥•ÉÌˆ€è€‰$‘…Ñ„½¹Í•¹Ð¹½Ñ¥”½µ¥ÑÌ¹•Ü…É•…Ñ”™¥•±‘Ìˆ¤¤ì4(€€€€€€€€€€€‰½½°ÍÑ½Á…Ñ”€ô€…5½¹¥Ñ½É¥¹M•ÍÍ¥½¹A½±¥ä¹…¹MÑ½À¡ÑÉÕ”°™…±Í”¤€˜˜4(€€€€€€€€€€€€€€€5½¹¥Ñ½É¥¹M•ÍÍ¥½¹A½±¥ä¹…¹MÑ½À¡ÑÉÕ”°ÑÉÕ”¤€˜˜€…5½¹¥Ñ½É¥¹M•ÍÍ¥½¹A½±¥ä¹…¹MÑ½À¡™…±Í”°ÑÉÕ”¤ì4(€€€€€€€€€€€‰½½°‘ÕÁ±¥…Ñ•±¥­…Ñ”€ô5½¹¥Ñ½É¥¹M•ÍÍ¥½¹A½±¥ä¹M¡½Õ±‘•ÁÑQ½±” À°€ÄÀÀ°€ÄÀÀÀ°€ÔÀÀ¤€˜˜4(€€€€€€€€€€€€€€€€…5½¹¥Ñ½É¥¹M•ÍÍ¥½¹A½±¥ä¹M¡½Õ±‘•ÁÑQ½±” ÄÀÀÀ°€ÄÐÀÀ°€ÄÀÀÀ°€ÔÀÀ¤€˜˜4(€€€€€€€€€€€€€€€5½¹¥Ñ½É¥¹M•ÍÍ¥½¹A½±¥ä¹M¡½Õ±‘•ÁÑQ½±” ÄÀÀÀ°€ÄØÀÀ°€ÄÀÀÀ°€ÔÀÀ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÍÑ½Á…Ñ”€˜˜‘ÕÁ±¥…Ñ•±¥­…Ñ”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðµ½¹¥Ñ½É¥¹œÍÑ…ÉÐ…¹¹½Ð¥µµ•‘¥…Ñ•±äÍÑ½À¥¹Ñ¼…¸•µÁÑä‘¥…¹½Í¥Ìð€ˆ€¬4(€€€€€€€€€€€€€€€€¡ÍÑ½Á…Ñ”€˜˜‘ÕÁ±¥…Ñ•±¥­…Ñ”€ü€‰™¥ÉÍÐÍ…µÁ±”…Ñ”…¹‘½Õ‰±”µ±¥¬‘•‰½Õ¹”ÁÉ•Ù•¹Ð…¸•µÁÑäÉ•Á½ÉÐˆ€è€‰ÍÑ…ÉÑÕÀÁÉ½Ñ•Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€Q•ÍÐ¡É•ÍÕ±ÑÌ°€‰¡•…±Ñ¡äÝ¥¹‘½Üˆ°!•…±Ñ¡å]¥¹‘½Ü ¤°€‰9ÔÌµ…Ô‘•Ñ•Ñ…Ð¥¹ÑÉ•ÉÕÁ•É¤ˆ¤ì4(€€€€€€€€€€€Q•ÍÐ¡É•ÍÕ±ÑÌ°€‰Ý¥™¤‘¥Í½¹¹•Ðˆ°]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤ìÌ¹]¥™¥MÑ…Ñ”€ô€‰¥Í½¹¹•Ñ•ˆìô¤°€‰]¤µ¤ˆ¤ì4(€€€€€€€€€€€Q•ÍÐ¡É•ÍÕ±ÑÌ°€‰Ý•…¬Í¥¹…°ˆ°]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤ìÌ¹]¥™¥M¥¹…±A•É•¹Ð€ô€ÈÀìô¤°€‰M•µ¹…°]¤µ¤ˆ¤ì4(€€€€€€€€€€€%1¥ÍÐñM…µÁ±”øÝ¥¹‘½ÝÍÙ¥‘•¹”€ô]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€Ì¹]¥™¥¡…¹¹•°€ô€ÐÐìÌ¹]¥™¥	…¹€ô€ˆÔ!èˆìÌ¹]¥™¥I…‘¥½QåÁ”€ô€ˆàÀÈ¸ÄÅ…àˆìÌ¹]¥™¥I••¥Ù•I…Ñ•5‰ÁÌ€ô€ÄÈÀÄìÌ¹]¥™¥QÉ…¹Íµ¥ÑI…Ñ•5‰ÁÌ€ô€äØÀì4(€€€€€€€€€€€€€€€Ì¹Ù•¹ÑÌ€ô€‰]¥¹‘½ÝÍ]¥™¥¥Í½¹¹•Ñ•èÄí]¥¹‘½ÝÍ¡Á%ÍÍÕ”èÈí]¥™¥•ÍÍA½¥¹Ñ¡…¹•ˆì4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œÝ¥¹‘½ÝÍÙ¥‘•¹•I•Á½ÉÐ€ô¥…¹½ÍÑ¥¹¥¹”¹¹…±åé”¡Ý¥¹‘½ÝÍÙ¥‘•¹”°ÁÁ1…¹Õ…”¹¹±¥Í ¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œÝ¥¹‘½ÝÍÙ¥‘•¹•I½µ…¹¥…¸€ô¥…¹½ÍÑ¥¹¥¹”¹¹…±åé”¡Ý¥¹‘½ÝÍÙ¥‘•¹”°ÁÁ1…¹Õ…”¹I½µ…¹¥…¸¤ì4(€€€€€€€€€€€‰½½°Ý¥¹‘½ÝÍÙ¥‘•¹•I•Á½ÉÑ•€ôÝ¥¹‘½ÝÍÙ¥‘•¹•I•Á½ÉÐ¹½¹Ñ…¥¹Ì ‰¡…¹¹•°€ÐÐˆ¤€˜˜Ý¥¹‘½ÝÍÙ¥‘•¹•I•Á½ÉÐ¹½¹Ñ…¥¹Ì ‰]¥¹‘½ÝÌ±½œè]¤µ¤‘¥Í½¹¹•Ñ•ƒ\Øˆ¤€˜˜4(€€€€€€€€€€€€€€€Ý¥¹‘½ÝÍÙ¥‘•¹•I•Á½ÉÐ¹½¹Ñ…¥¹Ì ‰]¥¹‘½ÝÌ±½Ìèˆ¤€˜˜Ý¥¹‘½ÝÍÙ¥‘•¹•I½µ…¹¥…¸¹½¹Ñ…¥¹Ì ‰…¹…°€ÐÐˆ¤€˜˜Ý¥¹‘½ÝÍÙ¥‘•¹•I½µ…¹¥…¸¹½¹Ñ…¥¹Ì ‰)ÕÉ¹…°]¥¹‘½ÝÌè]¤µ¤‘•½¹•Ñ…Ðƒ\Øˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Ý¥¹‘½ÝÍÙ¥‘•¹•I•Á½ÉÑ•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð]¤µ¤…¹]¥¹‘½ÝÌ•Ù¥‘•¹”É•Á½ÉÐð€ˆ€¬€¡Ý¥¹‘½ÝÍÙ¥‘•¹•I•Á½ÉÑ•€ü€‰É…‘¥¼‘•Ñ…¥±Ì…¹•Ù•¹Ð…Ñ•½É¥•Ì…ÁÁ•…È¥¸¹±¥Í …¹I½µ…¹¥…¸ˆ€è€‰¡…¹¹•°ôˆ€¬Ý¥¹‘½ÝÍÙ¥‘•¹•I•Á½ÉÐ¹½¹Ñ…¥¹Ì ‰¡…¹¹•°€ÐÐˆ¤€¬€ˆ°½Õ¹Ðôˆ€¬Ý¥¹‘½ÝÍÙ¥‘•¹•I•Á½ÉÐ¹½¹Ñ…¥¹Ì ‰]¥¹‘½ÝÌ±½œè]¤µ¤‘¥Í½¹¹•Ñ•ƒ\Øˆ¤€¬€ˆ°…•ÍÌôˆ€¬Ý¥¹‘½ÝÍÙ¥‘•¹•I•Á½ÉÐ¹½¹Ñ…¥¹Ì ‰]¥¹‘½ÝÌ±½Ìèˆ¤€¬€ˆ°É½¡…¹¹•°ôˆ€¬Ý¥¹‘½ÝÍÙ¥‘•¹•I½µ…¹¥…¸¹½¹Ñ…¥¹Ì ‰…¹…°€ÐÐˆ¤€¬€ˆ°É½½Õ¹Ðôˆ€¬Ý¥¹‘½ÝÍÙ¥‘•¹•I½µ…¹¥…¸¹½¹Ñ…¥¹Ì ‰)ÕÉ¹…°]¥¹‘½ÝÌè]¤µ¤‘•½¹•Ñ…Ðƒ\Øˆ¤¤¤ì4(€€€€€€€€€€€Q•ÍÐ¡É•ÍÕ±ÑÌ°€‰…Ñ•Ý…ä%5@¹½¸µÉ•ÍÁ½¹Í”ˆ°]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤ìÌ¹…Ñ•Ý…åA¥¹MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆìÌ¹…Ñ•Ý…å1…Ñ•¹å5Ì€ô¹Õ±°ìô¤°€‰ÁÉ½‰•±”%5@¹Ô…ÔÁÉ¥µ¥ÐËÍÁÕ¹Ìˆ¤ì4(€€€€€€€€€€€Q•ÍÐ¡É•ÍÕ±ÑÌ°€‰…±°¥¹‘•Á•¹‘•¹ÐÁÉ½‰•Ì™…¥°ˆ°]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤ìÌ¹%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆìÌ¹!ÑÑÁÍMÑ…ÑÕÌ€ô€‰±±…¥±•ˆìÌ¹!ÑÑÁÍMÕ••‘•€ô€ÀìÌ¹!ÑÑÁÍÑÑ•µÁÑ•€ô€Ììô¤°€‰Ñ½…Ñ”Ñ¥¹Ñ•±”%5@%AØÐ½%AØØÍ¤•±”ÑÉ•¤•¹‘Á½¥¹ÑÕÉ¤!QQAL…Ô•ÍÕ…Ð¥µÁÉ•Õ¹„ˆ¤ì4(€€€€€€€€€€€Q•ÍÐ¡É•ÍÕ±ÑÌ°€‰½¹”!QQAL•¹‘Á½¥¹Ð™…¥±Ì‰ÕÐ½Ñ¡•ÉÌÝ½É¬ˆ°]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤ìÌ¹%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆìÌ¹!ÑÑÁÍMÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆìÌ¹!ÑÑÁÍMÕ••‘•€ô€ÈìÌ¹!ÑÑÁÍÑÑ•µÁÑ•€ô€Ììô¤°€‰¹Ô½¹™¥Éµ„¼…‘•É”‘”%¹Ñ•É¹•Ðˆ¤ì4(€€€€€€€€€€€Q•ÍÐ¡É•ÍÕ±ÑÌ°€‰‘¹Ì™…¥±ÕÉ”ˆ°]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤ìÌ¹¹ÍMÑ…ÑÕÌ€ô€‰…¥±•ˆìô¤°€‰9Lˆ¤ì4(€€€€€€€€€€€Q•ÍÐ¡É•ÍÕ±ÑÌ°€‰…±°9L¹…µ•Ì™…¥°ˆ°]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤ìÌ¹¹ÍMÑ…ÑÕÌ€ô€‰±±…¥±•ˆìÌ¹¹ÍMÕ••‘•€ô€ÀìÌ¹¹ÍÑÑ•µÁÑ•€ô€Ììô¤°€‰Ñ½…Ñ”•±”ÑÉ•¤¹Õµ”‘”Ñ•ÍÐˆ¤ì4(€€€€€€€€€€€Q•ÍÐ¡É•ÍÕ±ÑÌ°€‰Á…ÉÑ¥…°9LÉ•ÍÕ±ÑÌˆ°]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤ìÌ¹¹ÍMÕ••‘•€ô€ÈìÌ¹¹ÍÑÑ•µÁÑ•€ô€Ììô¤°€‰É…ÍÁÕ¹ÍÕÉ¤‘¥™•É¥Ñ”ˆ¤ì4(€€€€€€€€€€€Q•ÍÐ¡É•ÍÕ±ÑÌ°€‰Á•È•¹‘Á½¥¹Ð‰É•…­‘½Ý¸ˆ°]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤ìÌ¹!ÑÑÁÍ¹‘Á½¥¹ÑI•ÍÕ±ÑÌ€ô€‰ÝÝÜ¹µÍ™Ñ½¹¹•ÑÑ•ÍÐ¹½´õQ¥µ•½ÕÐíÝÝÜ¹½½±”¹½´õMÕ•ÍÍ ÈÑµÌíÀ¹±½Õ‘™±…É”¹½´õ…¥±•ˆìÌ¹!ÑÑÁÍÑÑ•µÁÑ•€ô€ÌìÌ¹!ÑÑÁÍMÕ••‘•€ô€Äìô¤°€‰ÝÝÜ¹½½±”¹½´€Ø¼Øˆ¤ì4(€€€€€€€€€€€Q•ÍÐ¡É•ÍÕ±ÑÌ°€‰¥µÀ™¥±Ñ•É•‰ÕÐ¡ÑÑÁÌÝ½É­Ìˆ°]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤ìÌ¹%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ€ô€‰U¹…Ù…¥±…‰±”ˆìÌ¹!ÑÑÁÍMÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆìô¤°€‰¹Ô½¹™¥Éµ„¼…‘•É”‘”%¹Ñ•É¹•Ðˆ¤ì4(€€€€€€€€€€€%1¥ÍÐñM…µÁ±”ø…Ñ•Ý…åMÁ¥­•]¥¹‘½Ü€ô!•…±Ñ¡å]¥¹‘½Ü ¤¹…ÍÐñM…µÁ±”ø ¤¹Q½1¥ÍÐ ¤ì4(€€€€€€€€€€€™½È€¡¥¹Ð¤€ô€Àì¤€ð…Ñ•Ý…åMÁ¥­•]¥¹‘½Ü¹½Õ¹Ðì¤¬¬¤…Ñ•Ý…åMÁ¥­•]¥¹‘½Ým¥t¹…Ñ•Ý…å1…Ñ•¹å5Ì€ô¤€ôô…Ñ•Ý…åMÁ¥­•]¥¹‘½Ü¹½Õ¹Ð€´€Ä€ü€ÄàÀ€è€àì4(€€€€€€€€€€€…Ñ•Ý…åMÁ¥­•]¥¹‘½Ým…Ñ•Ý…åMÁ¥­•]¥¹‘½Ü¹½Õ¹Ð€´€Åt¹Ù•¹ÑÌ€ôMÑÉ¥¹œ¹)½¥¸ ˆìˆ°9•ÑÝ½É­AÉ½‰”¹¥¹‘M…µÁ±•Ù•¹ÑÌ¡…Ñ•Ý…åMÁ¥­•]¥¹‘½Ým…Ñ•Ý…åMÁ¥­•]¥¹‘½Ü¹½Õ¹Ð€´€Åt°4(€€€€€€€€€€€€€€€…Ñ•Ý…åMÁ¥­•]¥¹‘½Ü¹Q…­”¡…Ñ•Ý…åMÁ¥­•]¥¹‘½Ü¹½Õ¹Ð€´€Ä¤¹Q½1¥ÍÐ ¤¤¤ì4(€€€€€€€€€€€Q•ÍÐ¡É•ÍÕ±ÑÌ°€‰…Ñ•Ý…ä±…Ñ•¹äÍÁ¥­”É•±…Ñ¥Ù”Ñ¼É••¹Ð‰…Í•±¥¹”ˆ°…Ñ•Ý…åMÁ¥­•]¥¹‘½Ü°€‰É—"eÑ•É”‰ÉÕÍ„±…Ñ•»"m•¤±½…±”ˆ¤ì4(€€€€€€€€€€€AÉ½‰•I•ÍÕ±Ðµ…©½É¥ÑåQ…É•ÑÌ€ô9•ÑÝ½É­AÉ½‰”¹É•…Ñ•%¹Ñ•É¹•ÑQ…É•ÑÌ¡¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¹mt4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”ˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°1…Ñ•¹å5Ì€ô€ÈÀô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”ˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°1…Ñ•¹å5Ì€ô€ÐÀô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…äˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€‰½½°µ…©½É¥ÑåQ…É•ÑÉ•…Ñ¥½¸€ôµ…©½É¥ÑåQ…É•ÑÌ¹MÑ…ÑÕÌ€ôô€‰MÕ•ÍÌˆ€˜˜µ…©½É¥ÑåQ…É•ÑÌ¹1…Ñ•¹å5Ì€ôô€ÌÀì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡µ…©½É¥ÑåQ…É•ÑÉ•…Ñ¥½¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðµÕ±Ñ¤µÑ…É•Ðµ…©½É¥Ñä…¹µ•‘¥…¸ð€ˆ€¬€¡µ…©½É¥ÑåQ…É•ÑÉ•…Ñ¥½¸€ü€ˆÈ¼ÌÑ…É•ÑÌÉ•…¡…‰±”ìµ•‘¥…¸±…Ñ•¹äÍ•±•Ñ•ˆ€è€‰Ñ…É•Ð…É•…Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€AÉ½‰•I•ÍÕ±Ð½¹•Q…É•Ð€ô9•ÑÝ½É­AÉ½‰”¹É•…Ñ•%¹Ñ•É¹•ÑQ…É•ÑÌ¡¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¹mt4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”ˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°1…Ñ•¹å5Ì€ô€Äàô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…äˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€AÉ½‰•I•ÍÕ±Ð¹½Q…É•ÑÌ€ô9•ÑÝ½É­AÉ½‰”¹É•…Ñ•%¹Ñ•É¹•ÑQ…É•ÑÌ¡¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¹mt4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…äˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€‰½½°Ñ…É•Ñ…¥±ÕÉ•MÑ…Ñ•Ì€ô½¹•Q…É•Ð¹MÑ…ÑÕÌ€ôô€‰A…ÉÑ¥…°ˆ€˜˜½¹•Q…É•Ð¹1…Ñ•¹å5Ì€ôô€Äà€˜˜¹½Q…É•ÑÌ¹MÑ…ÑÕÌ€ôô€‰±±…¥±•ˆ€˜˜€…¹½Q…É•ÑÌ¹1…Ñ•¹å5Ì¹!…ÍY…±Õ”ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Ñ…É•Ñ…¥±ÕÉ•MÑ…Ñ•Ì€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÁ…ÉÑ¥…°…¹Ñ½Ñ…°Ñ…É•Ð™…¥±ÕÉ”ð€ˆ€¬€¡Ñ…É•Ñ…¥±ÕÉ•MÑ…Ñ•Ì€ü€‰Í¥¹±”Ñ…É•ÐÍÑ…åÌÉ•…¡…‰±”ì…±°µ™…¥±•ÍÑ…åÌ‘¥ÍÑ¥¹Ðˆ€è€‰Ñ…É•Ð™…¥±ÕÉ”±…ÍÍ¥™¥…Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€M…µÁ±”™¥±Ñ•É•‘Q…É•Ð€ô	…Í•M…µÁ±” ¤ì4(€€€€€€€€€€€™¥±Ñ•É•‘Q…É•Ð¹%¹Ñ•É¹•ÑQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ø4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”ˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°1…Ñ•¹å5Ì€ô€ÈÀô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”ˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°1…Ñ•¹å5Ì€ô€ÈÐô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…äˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô4(€€€€€€€€€€€ôì4(€€€€€€€€€€€™¥±Ñ•É•‘Q…É•Ð¹Ù•¹ÑÌ€ô€‰%¹Ñ•É¹•ÑQ…É•Ñ¥Í…É••µ•¹Ðˆì4(€€€€€€€€€€€M…µÁ±”½¹•Q…É•Ñ9½!ÑÑÁÌ€ô	…Í•M…µÁ±” ¤ì4(€€€€€€€€€€€½¹•Q…É•Ñ9½!ÑÑÁÌ¹%¹Ñ•É¹•ÑQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ø4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”ˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°1…Ñ•¹å5Ì€ô€ÈÀô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…äˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô4(€€€€€€€€€€€ôì4(€€€€€€€€€€€½¹•Q…É•Ñ9½!ÑÑÁÌ¹!ÑÑÁÍMÑ…ÑÕÌ€ô€‰±±…¥±•ˆì4(€€€€€€€€€€€½¹•Q…É•Ñ9½!ÑÑÁÌ¹Ù•¹ÑÌ€ô€‰%¹Ñ•É¹•ÑQ…É•Ñ¥Í…É••µ•¹Ðˆì4(€€€€€€€€€€€M…µÁ±”…±±U¹…Ù…¥±…‰±”€ô	…Í•M…µÁ±” ¤ì4(€€€€€€€€€€€…±±U¹…Ù…¥±…‰±”¹%¹Ñ•É¹•ÑQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ø4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…äˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô4(€€€€€€€€€€€ôì4(€€€€€€€€€€€…±±U¹…Ù…¥±…‰±”¹!ÑÑÁÍMÑ…ÑÕÌ€ô€‰±±…¥±•ˆì4(€€€€€€€€€€€‰½½°½¹¹•Ñ¥Ù¥Ñå½¹Í•¹ÍÕÌ€ô9•ÑÝ½É­AÉ½‰”¹•Ñ•Éµ¥¹•½¹¹•Ñ¥Ù¥Ñä¡™¥±Ñ•É•‘Q…É•Ð¤€ôô€‰A…ÉÑ¥…°ˆ€˜˜4(€€€€€€€€€€€€€€€9•ÑÝ½É­AÉ½‰”¹•Ñ•Éµ¥¹•½¹¹•Ñ¥Ù¥Ñä¡½¹•Q…É•Ñ9½!ÑÑÁÌ¤€ôô€‰A…ÉÑ¥…°ˆ€˜˜9•ÑÝ½É­AÉ½‰”¹•Ñ•Éµ¥¹•½¹¹•Ñ¥Ù¥Ñä¡…±±U¹…Ù…¥±…‰±”¤€ôô€‰=ÕÑ…•MÕÍÁ•Ñ•ˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡½¹¹•Ñ¥Ù¥Ñå½¹Í•¹ÍÕÌ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð•¹‘Á½¥¹Ð‘¥Í…É••µ•¹Ð…¹½ÕÑ…”ÍÑ…Ñ•Ìð€ˆ€¬€¡½¹¹•Ñ¥Ù¥Ñå½¹Í•¹ÍÕÌ€ü€‰Á…ÉÑ¥…°•¹‘Á½¥¹ÐÉ•…¡…‰¥±¥Ñä¥ÌÍ•Á…É…Ñ•™É½´ÍÕÍÁ•Ñ•Ñ½Ñ…°½ÕÑ…”ˆ€è€‰½¹¹•Ñ¥Ù¥Ñä½¹Í•¹ÍÕÌµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€%1¥ÍÐñM…µÁ±”ø‘¥™™•É¥¹Q…É•ÑÌ€ô]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€Ì¹%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆì4(€€€€€€€€€€€€€€€Ì¹%¹Ñ•É¹•ÑQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ø4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”ˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°1…Ñ•¹å5Ì€ô€ÈÀô°4(€€€€€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…äˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°1…Ñ•¹å5Ì€ô€ÈÐô4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€‰½½°‘•ÍÑ¥¹…Ñ¥½¹¥¹‘¥¹œ€ô¥…¹½ÍÑ¥¹¥¹”¹ÍÍ•ÍÍ1¥­•±åM•µ•¹Ð¡‘¥™™•É¥¹Q…É•ÑÌ°ÁÁ1…¹Õ…”¹¹±¥Í ¤¹%¹‘•á=˜ ‰M½µ”•áÑ•É¹…°‘•ÍÑ¥¹…Ñ¥½¹Ìˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€øô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡‘•ÍÑ¥¹…Ñ¥½¹¥¹‘¥¹œ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð‘•ÍÑ¥¹…Ñ¥½¸µÍÁ•¥™¥ŒÉ•ÍÁ½¹Í”‘¥Í…É••µ•¹Ðð€ˆ€¬€¡‘•ÍÑ¥¹…Ñ¥½¹¥¹‘¥¹œ€ü€‰‘½•Ì¹½Ðµ¥Í±…‰•°„Í¥¹±”™¥±Ñ•É•Ñ…É•Ð…Ì™Õ±°½ÕÑ…”ˆ€è€‰‘•ÍÑ¥¹…Ñ¥½¸‘¥Í…É••µ•¹Ð¹½Ð‘¥…¹½Í•ˆ¤¤ì4(€€€€€€€€€€€%1¥ÍÐñM…µÁ±”øÕÁÍÑÉ•…µ=ÕÑ…”€ô]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€Ì¹%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ€ô€‰±±…¥±•ˆì4(€€€€€€€€€€€€€€€Ì¹%¹Ñ•É¹•ÑQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ø4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…äˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€Ì¹!ÑÑÁÍMÑ…ÑÕÌ€ô€‰±±…¥±•ˆì4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€‰½½°ÕÁÍÑÉ•…µ¥¹‘¥¹œ€ô¥…¹½ÍÑ¥¹¥¹”¹ÍÍ•ÍÍ1¥­•±åM•µ•¹Ð¡ÕÁÍÑÉ•…µ=ÕÑ…”°ÁÁ1…¹Õ…”¹¹±¥Í ¤¹%¹‘•á=˜ ‰	•å½¹Ñ¡”…Ñ•Ý…äˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€øô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÕÁÍÑÉ•…µ¥¹‘¥¹œ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð…Ñ•Ý…äµ¥Í½±…Ñ••áÑ•É¹…°½ÕÑ…”ð€ˆ€¬€¡ÕÁÍÑÉ•…µ¥¹‘¥¹œ€ü€‰…Ñ•Ý…äÍÕ•ÍÌÍ•Á…É…Ñ•ÌÕÁÍÑÉ•…´µÁ…Ñ ÍÕÍÁ¥¥½¸ˆ€è€‰ÕÁÍÑÉ•…´Í•µ•¹Ð¹½Ð¥‘•¹Ñ¥™¥•ˆ¤¤ì4(€€€€€€€€€€€%1¥ÍÐñM…µÁ±”ø±½…±=ÕÑ…”€ô]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€Ì¹…Ñ•Ý…åA¥¹MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆì4(€€€€€€€€€€€€€€€Ì¹…Ñ•Ý…å1…Ñ•¹å5Ì€ô¹Õ±°ì4(€€€€€€€€€€€€€€€Ì¹%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ€ô€‰±±…¥±•ˆì4(€€€€€€€€€€€€€€€Ì¹%¹Ñ•É¹•ÑQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ø4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…äˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€Ì¹!ÑÑÁÍMÑ…ÑÕÌ€ô€‰±±…¥±•ˆì4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€‰½½°±½…±¥¹‘¥¹œ€ô¥…¹½ÍÑ¥¹¥¹”¹ÍÍ•ÍÍ1¥­•±åM•µ•¹Ð¡±½…±=ÕÑ…”°ÁÁ1…¹Õ…”¹¹±¥Í ¤¹%¹‘•á=˜ ‰1½…°±¥¹¬Ñ¼…Ñ•Ý…äˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€øô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡±½…±¥¹‘¥¹œ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð±½…°…Ñ•Ý…äµ½ÉÉ•±…Ñ•½ÕÑ…”ð€ˆ€¬€¡±½…±¥¹‘¥¹œ€ü€‰±…ÍÍ¥™¥•ÌÑ¡”™¥ÉÍÐ™…¥±¥¹œÍ•µ•¹Ð…Ì±½…°ˆ€è€‰±½…°Í•µ•¹Ð¹½Ð¥‘•¹Ñ¥™¥•ˆ¤¤ì4(€€€€€€€€€€€%1¥ÍÐñM…µÁ±”øÉ½ÕÑ•MÝ¥Ñ €ô]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤ìÌ¹Ñ¥Ù•%¹Ñ•É™…•¡…¹•€ôÑÉÕ”ìô¤ì4(€€€€€€€€€€€‰½½°É½ÕÑ•MÝ¥Ñ¡¥¹‘¥¹œ€ô¥…¹½ÍÑ¥¹¥¹”¹ÍÍ•ÍÍ1¥­•±åM•µ•¹Ð¡É½ÕÑ•MÝ¥Ñ °ÁÁ1…¹Õ…”¹¹±¥Í ¤¹%¹‘•á=˜ ‰ÍÝ¥Ñ¡•Ñ¡”…Ñ¥Ù”É½ÕÑ”¥¹Ñ•É™…”ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€øô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡É½ÕÑ•MÝ¥Ñ¡¥¹‘¥¹œ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð…Ñ¥Ù”É½ÕÑ”ÍÝ¥Ñ ‘¥…¹½Í¥Ìð€ˆ€¬€¡É½ÕÑ•MÝ¥Ñ¡¥¹‘¥¹œ€ü€‰¹½Ñ•ÌÉ½ÕÑ”ÑÉ…¹Í¥Ñ¥½¹ÌÝ¥Ñ¡½ÕÐ¥¹™•ÉÉ¥¹œ…ÕÍ”ˆ€è€‰É½ÕÑ”ÍÝ¥Ñ ¹½ÐÍÕÉ™…•ˆ¤¤ì4(€€€€€€€€€€€%1¥ÍÐñM…µÁ±”ø‘¹Í=¹±ä€ô]¥¹‘½Ý]¥Ñ ¡‘•±•…Ñ”¡M…µÁ±”Ì¤ìÌ¹¹ÍMÑ…ÑÕÌ€ô€‰±±…¥±•ˆìÌ¹%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆìô¤ì4(€€€€€€€€€€€‰½½°‘¹Í¥¹‘¥¹œ€ô¥…¹½ÍÑ¥¹¥¹”¹ÍÍ•ÍÍ1¥­•±åM•µ•¹Ð¡‘¹Í=¹±ä°ÁÁ1…¹Õ…”¹¹±¥Í ¤¹%¹‘•á=˜ ‰9Lˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€øô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡‘¹Í¥¹‘¥¹œ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð9L™…¥±ÕÉ”Ý¡¥±”•áÑ•É¹…°%@É•µ…¥¹ÌÉ•…¡…‰±”ð€ˆ€¬€¡‘¹Í¥¹‘¥¹œ€ü€‰Í•Á…É…Ñ•Ì¹…µ”É•Í½±ÕÑ¥½¸™É½´%@É•…¡…‰¥±¥Ñäˆ€è€‰9LÍ•µ•¹Ð¹½Ð¥‘•¹Ñ¥™¥•ˆ¤¤ì4(€€€€€€€€€€€‰½½°ÑÉ…•ÉÕµ•¹ÑÍM…™”€ôI½ÕÑ•QÉ…”¹	Õ¥±‘ÉÕµ•¹ÑÌ ¤€ôô€ˆ½€¼Ð€½ €à€½Ü€ÌÔÀ€Ä¸Ä¸Ä¸Äˆ€˜˜4(€€€€€€€€€€€€€€€I½ÕÑ•QÉ…”¹	Õ¥±‘ÉÕµ•¹ÑÌ¡ÑÉÕ”¤€ôô€ˆ½€¼Ø€½ €à€½Ü€ÌÔÀ€ÈØÀØèÐÜÀÀèÐÜÀÀèèÄÄÄÄˆ€˜˜4(€€€€€€€€€€€€€€€I½ÕÑ•QÉ…”¹M•±•Ñ%ÁØÙI½ÕÑ”¡™…±Í”°ÑÉÕ”¤€˜˜€…I½ÕÑ•QÉ…”¹M•±•Ñ%ÁØÙI½ÕÑ”¡ÑÉÕ”°ÑÉÕ”¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÑÉ…•ÉÕµ•¹ÑÍM…™”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð‰½Õ¹‘•É½ÕÑ”ÑÉ…”…ÉÕµ•¹ÑÌð€ˆ€¬€¡ÑÉ…•ÉÕµ•¹ÑÍM…™”€ü€‰™¥á•Ñ…É•Ðì•¥¡Ð¡½ÁÌì€ÌÔÀµÌÁ•ÈÁÉ½‰”ˆ€è€‰É½ÕÑ”ÑÉ…”½ÁÑ¥½¹Ì¡…¹•ˆ¤¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œÑÉ…•¥áÑÕÉ”€ô€‰QÉ…¥¹œÉ½ÕÑ”Ñ¼€Ä¸Ä¸Ä¸Ä½Ù•È„µ…á¥µÕ´½˜€à¡½ÁÍqÉq¸€€Ä€€€€ÄµÌ€€€€ÈµÌ€€€€ÌµÌ€€ÄäÈ¸ÄØà¸Ä¸ÅqÉq¸€€È€€€€€¨€€€€€€€¨€€€€€€€¨€€€€I•ÅÕ•ÍÐÑ¥µ•½ÕÐ¹qÉq¸€€Ì€€€€àµÌ€€€€äµÌ€€€ÄÀµÌ€€Ä¸Ä¸Ä¸ÅqÉq¹QÉ…”½µÁ±•Ñ”¸ˆì4(€€€€€€€€€€€1¥ÍÐñI½ÕÑ•QÉ…•!½ÀøÁ…ÉÍ•‘QÉ…”€ôI½ÕÑ•QÉ…”¹A…ÉÍ•!½ÁÌ¡ÑÉ…•¥áÑÕÉ”¤ì4(€€€€€€€€€€€‰½½°ÑÉ…•A…ÉÍ•È€ôÁ…ÉÍ•‘QÉ…”¹½Õ¹Ð€ôô€Ì€˜˜Á…ÉÍ•‘QÉ…•lÁt¹I•ÍÁ½¹‘•€˜˜Á…ÉÍ•‘QÉ…•lÁt¹‘‘É•ÍÌ€ôô€ˆÄäÈ¸ÄØà¸Ä¸Äˆ€˜˜4(€€€€€€€€€€€€€€€€…Á…ÉÍ•‘QÉ…•lÅt¹I•ÍÁ½¹‘•€˜˜MÑÉ¥¹œ¹%Í9Õ±±=ÉµÁÑä¡Á…ÉÍ•‘QÉ…•lÅt¹‘‘É•ÍÌ¤€˜˜Á…ÉÍ•‘QÉ…•lÉt¹I•ÍÁ½¹‘•€˜˜4(€€€€€€€€€€€€€€€I½ÕÑ•QÉ…”¹MÕµµ…É¥é”¡Á…ÉÍ•‘QÉ…”°€ˆÄ¸Ä¸Ä¸Äˆ°ÁÁ1…¹Õ…”¹¹±¥Í ¤€ôô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰I½ÕÑ•QÉ…•MÕµµ…ÉåI•…¡•ˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÑÉ…•A…ÉÍ•È€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÉ½ÕÑ”ÑÉ…”¡½ÀÁ…ÉÍ¥¹œð€ˆ€¬€¡ÑÉ…•A…ÉÍ•È€ü€‰±…Ñ•¹¥•Ì°…‘‘É•ÍÍ•Ì°…¹Õ¹…¹ÍÝ•É•¡½ÁÌ…É”Í•Á…É…Ñ•ˆ€è€‰É½ÕÑ”ÑÉ…”É½ÝÌÝ•É”¹½ÐÁ…ÉÍ•½ÉÉ•Ñ±äˆ¤¤ì4(€€€€€€€€€€€1¥ÍÐñI½ÕÑ•QÉ…•!½ÀøÁ…ÉÑ¥…±QÉ…”€ôI½ÕÑ•QÉ…”¹A…ÉÍ•!½ÁÌ ˆ€€Ä€€€€ÈµÌ€€€€ÌµÌ€€€€ÐµÌ€€ÄäÈ¸ÄØà¸Ä¸ÅqÉq¸€€È€€€€€¨€€€€€€€¨€€€€€€€¨€€€€I•ÅÕ•ÍÐÑ¥µ•½ÕÐ¸ˆ¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œÁ…ÉÑ¥…±QÉ…•MÕµµ…Éä€ôI½ÕÑ•QÉ…”¹MÕµµ…É¥é”¡Á…ÉÑ¥…±QÉ…”°€ˆÄ¸Ä¸Ä¸Äˆ°ÁÁ1…¹Õ…”¹¹±¥Í ¤ì4(€€€€€€€€€€€‰½½°Á…ÉÑ¥…±QÉ…•%Í…ÕÑ¥½ÕÌ€ôÁ…ÉÑ¥…±QÉ…”¹½Õ¹Ð€ôô€È€˜˜Á…ÉÑ¥…±QÉ…•MÕµµ…Éä¹%¹‘•á=˜ ‰¹½ÐÉ•…¡•ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€À€˜˜4(€€€€€€€€€€€€€€€Á…ÉÑ¥…±QÉ…•MÕµµ…Éä¹%¹‘•á=˜ ‰½ÕÑ…”ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€ð€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Á…ÉÑ¥…±QÉ…•%Í…ÕÑ¥½ÕÌ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÉ½ÕÑ”ÑÉ…”Á…ÉÑ¥…°É•ÍÕ±Ð¥¹Ñ•ÉÁÉ•Ñ…Ñ¥½¸ð€ˆ€¬€¡Á…ÉÑ¥…±QÉ…•%Í…ÕÑ¥½ÕÌ€ü€‰Ñ¥µ•½ÕÑÌ…É”‘•ÍÉ¥‰•Ý¥Ñ¡½ÕÐ±…¥µ¥¹œ…¸½ÕÑ…”ˆ€è€‰Á…ÉÑ¥…°ÑÉ…”Ý…Ì½Ù•É¥¹Ñ•ÉÁÉ•Ñ•ˆ¤¤ì4(€€€€€€€€€€€1¥ÍÐñI½ÕÑ•QÉ…•!½Àø¹½I•Á±åQÉ…”€ôI½ÕÑ•QÉ…”¹A…ÉÍ•!½ÁÌ ˆ€€Ä€€€€€¨€€€€€€€¨€€€€€€€¨€€€€I•ÅÕ•ÍÐÑ¥µ•½ÕÐ¸ˆ¤ì4(€€€€€€€€€€€‰½½°¹½I•Á±åQÉ…•%Í…ÕÑ¥½ÕÌ€ô¹½I•Á±åQÉ…”¹½Õ¹Ð€ôô€Ä€˜˜4(€€€€€€€€€€€€€€€I½ÕÑ•QÉ…”¹MÕµµ…É¥é”¡¹½I•Á±åQÉ…”°€ˆÄ¸Ä¸Ä¸Äˆ°ÁÁ1…¹Õ…”¹I½µ…¹¥…¸¤€ôô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰I½ÕÑ•QÉ…•MÕµµ…Éå9½I•Á±¥•Ìˆ¤€˜˜4(€€€€€€€€€€€€€€€I½ÕÑ•QÉ…”¹MÕµµ…É¥é”¡¹•Ü1¥ÍÐñI½ÕÑ•QÉ…•!½Àø ¤°€ˆÄ¸Ä¸Ä¸Äˆ°ÁÁ1…¹Õ…”¹¹±¥Í ¤€ôô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰I½ÕÑ•QÉ…•MÕµµ…ÉåU¹…Ù…¥±…‰±”ˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡¹½I•Á±åQÉ…•%Í…ÕÑ¥½ÕÌ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÉ½ÕÑ”ÑÉ…”¹¼µÉ•ÍÁ½¹Í”…¹•µÁÑäÍÑ…Ñ•Ìð€ˆ€¬€¡¹½I•Á±åQÉ…•%Í…ÕÑ¥½ÕÌ€ü€‰‰½Ñ ÍÑ…Ñ•Ì…É”•áÁ±…¥¹•Ý¥Ñ¡½ÕÐ„™…±Í”½ÕÑ…”‘¥…¹½Í¥Ìˆ€è€‰É½ÕÑ”ÑÉ…”•µÁÑäµÍÑ…Ñ”¡…¹‘±¥¹œµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°¥¹Ñ•É™…•QåÁ•Ì€ô9•ÑÝ½É­AÉ½‰”¹•ÍÉ¥‰•%¹Ñ•É™…•QåÁ”¡9•ÑÝ½É­%¹Ñ•É™…•QåÁ”¹]¥É•±•ÍÌàÀÈÄÄ¤€ôô€‰]¤µ¤ˆ€˜˜4(€€€€€€€€€€€€€€€9•ÑÝ½É­AÉ½‰”¹•ÍÉ¥‰•%¹Ñ•É™…•QåÁ”¡9•ÑÝ½É­%¹Ñ•É™…•QåÁ”¹Ñ¡•É¹•Ð¤€ôô€‰Ñ¡•É¹•Ðˆ€˜˜4(€€€€€€€€€€€€€€€9•ÑÝ½É­AÉ½‰”¹•ÍÉ¥‰•%¹Ñ•É™…•QåÁ”¡9•ÑÝ½É­%¹Ñ•É™…•QåÁ”¹QÕ¹¹•°¤€ôô€‰QÕ¹¹•°ˆ€˜˜4(€€€€€€€€€€€€€€€9•ÑÝ½É­AÉ½‰”¹•ÍÉ¥‰•%¹Ñ•É™…•QåÁ”¡9•ÑÝ½É­%¹Ñ•É™…•QåÁ”¹1½½Á‰…¬¤€ôô€‰=Ñ¡•Èˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡¥¹Ñ•É™…•QåÁ•Ì€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð…Ñ¥Ù”¥¹Ñ•É™…”…Ñ•½É¥•Ìð€ˆ€¬€¡¥¹Ñ•É™…•QåÁ•Ì€ü€‰]¤µ¤°Ñ¡•É¹•Ð°…¹½Ñ¡•ÈÑåÁ•Ì‘¥ÍÑ¥¹Õ¥Í¡•Ý¥Ñ¡½ÕÐ¹…µ•Ìˆ€è€‰¥¹Ñ•É™…”ÑåÁ”µ…ÁÁ¥¹œµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€M…µÁ±”•Ñ¡•É¹•Ñ]¥™¥=™˜€ô	…Í•M…µÁ±” ¤ì•Ñ¡•É¹•Ñ]¥™¥=™˜¹Ñ¥Ù•%¹Ñ•É™…•QåÁ”€ô€‰Ñ¡•É¹•Ðˆì•Ñ¡•É¹•Ñ]¥™¥=™˜¹]¥™¥I•±•Ù…¹Ð€ô™…±Í”ì•Ñ¡•É¹•Ñ]¥™¥=™˜¹]¥™¥MÑ…Ñ”€ô€‰¥Í½¹¹•Ñ•ˆì4(€€€€€€€€€€€•Ñ¡•É¹•Ñ]¥™¥=™˜¹Ù•¹ÑÌ€ôMÑÉ¥¹œ¹)½¥¸ ˆìˆ°9•ÑÝ½É­AÉ½‰”¹¥¹‘M…µÁ±•Ù•¹ÑÌ¡•Ñ¡•É¹•Ñ]¥™¥=™˜°¹•Ü1¥ÍÐñM…µÁ±”ø ¤¤¤ì4(€€€€€€€€€€€‰½½°•Ñ¡•É¹•Ñ%¹½É•Í]¥™¤€ô€…9•ÑÝ½É­AÉ½‰”¹!…Í]¥™¥%ÍÍÕ”¡•Ñ¡•É¹•Ñ]¥™¥=™˜¤€˜˜4(€€€€€€€€€€€€€€€¥…¹½ÍÑ¥¹¥¹”¹¹…±åé”¡¹•Ü1¥ÍÐñM…µÁ±”øì•Ñ¡•É¹•Ñ]¥™¥=™˜ô¤¹%¹‘•á=˜ ‰…‘…ÁÑ½ÉÕ°‘•½¹•Ñ…Ðˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€ð€À€˜˜4(€€€€€€€€€€€€€€€9•ÑÝ½É­AÉ½‰”¹•Ñ•Éµ¥¹•½¹¹•Ñ¥Ù¥Ñä¡•Ñ¡•É¹•Ñ]¥™¥=™˜¤€ôô€‰=,ˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡•Ñ¡•É¹•Ñ%¹½É•Í]¥™¤€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÑ¡•É¹•ÐÝ¥Ñ ]¤µ¤‘¥Í½¹¹•Ñ•ð€ˆ€¬€¡•Ñ¡•É¹•Ñ%¹½É•Í]¥™¤€ü€‰¥¹…Ñ¥Ù”]¤µ¤¥Ì¹½Ð‘¥…¹½Í•…ÌÑ¡”…Ñ¥Ù”™…Õ±Ðˆ€è€‰¥¹…Ñ¥Ù”]¤µ¤É•…Ñ•„™…±Í”™¥¹‘¥¹œˆ¤¤ì4(€€€€€€€€€€€M…µÁ±”Ý¥™¥¥Í½¹¹•Ñ•€ô	…Í•M…µÁ±” ¤ìÝ¥™¥¥Í½¹¹•Ñ•¹]¥™¥MÑ…Ñ”€ô€‰¥Í½¹¹•Ñ•ˆìÝ¥™¥¥Í½¹¹•Ñ•¹Ñ¥Ù•%¹Ñ•É™…•QåÁ”€ô€‰]¤µ¤ˆìÝ¥™¥¥Í½¹¹•Ñ•¹]¥™¥I•±•Ù…¹Ð€ôÑÉÕ”ì4(€€€€€€€€€€€Ý¥™¥¥Í½¹¹•Ñ•¹Ù•¹ÑÌ€ôMÑÉ¥¹œ¹)½¥¸ ˆìˆ°9•ÑÝ½É­AÉ½‰”¹¥¹‘M…µÁ±•Ù•¹ÑÌ¡Ý¥™¥¥Í½¹¹•Ñ•°¹•Ü1¥ÍÐñM…µÁ±”ø ¤¤¤ì4(€€€€€€€€€€€‰½½°…Ñ¥Ù•]¥™¥I•½¹¥é•€ô9•ÑÝ½É­AÉ½‰”¹!…Í]¥™¥%ÍÍÕ”¡Ý¥™¥¥Í½¹¹•Ñ•¤€˜˜Ý¥™¥¥Í½¹¹•Ñ•¹Ù•¹ÑÌ¹½¹Ñ…¥¹Ì ‰]¥¥¥Í½¹¹•Ñ•ˆ¤€˜˜4(€€€€€€€€€€€€€€€9•ÑÝ½É­AÉ½‰”¹•Ñ•Éµ¥¹•½¹¹•Ñ¥Ù¥Ñä¡Ý¥™¥¥Í½¹¹•Ñ•¤€ôô€‰•É…‘•ˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…Ñ¥Ù•]¥™¥I•½¹¥é•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð…Ñ¥Ù”]¤µ¤‘¥Í½¹¹•Ðð€ˆ€¬€¡…Ñ¥Ù•]¥™¥I•½¹¥é•€ü€‰‘¥Í½¹¹•Ð…™™•ÑÌÍÑ…ÑÕÌ½¹±äÝ¡•¸]¤µ¤¥ÌÑ¡”…Ñ¥Ù”É½ÕÑ”ˆ€è€‰…Ñ¥Ù”]¤µ¤‘¥Í½¹¹•Ð¹½Ð‘¥…¹½Í•ˆ¤¤ì4(€€€€€€€€€€€M…µÁ±”Á…ÉÑ¥…±!ÑÑÁÌ€ô	…Í•M…µÁ±” ¤ìÁ…ÉÑ¥…±!ÑÑÁÌ¹!ÑÑÁÍMÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆìÁ…ÉÑ¥…±!ÑÑÁÌ¹!ÑÑÁÍMÕ••‘•€ô€ÈìÁ…ÉÑ¥…±!ÑÑÁÌ¹!ÑÑÁÍÑÑ•µÁÑ•€ô€ÌìÁ…ÉÑ¥…±!ÑÑÁÌ¹Ù•¹ÑÌ€ô€‰!QQAMAÉ½‰•¥Í…É••µ•¹Ðˆì4(€€€€€€€€€€€‰½½°Á…ÉÑ¥…±!ÑÑÁÍ%ÍA…ÉÑ¥…°€ô9•ÑÝ½É­AÉ½‰”¹•Ñ•Éµ¥¹•½¹¹•Ñ¥Ù¥Ñä¡Á…ÉÑ¥…±!ÑÑÁÌ¤€ôô€‰A…ÉÑ¥…°ˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Á…ÉÑ¥…±!ÑÑÁÍ%ÍA…ÉÑ¥…°€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð½¹”!QQAL•¹‘Á½¥¹Ð™…¥±Ì°½Ñ¡•ÉÌÍÕ••ð€ˆ€¬€¡Á…ÉÑ¥…±!ÑÑÁÍ%ÍA…ÉÑ¥…°€ü€‰É•Á½ÉÑÌÁ…ÉÑ¥…°•¹‘Á½¥¹Ð•Ù¥‘•¹”°¹½Ð‘•É…‘•%¹Ñ•É¹•Ðˆ€è€‰Á…ÉÑ¥…°!QQALÝ…Ì½Ù•É±…ÍÍ¥™¥•ˆ¤¤ì4(€€€€€€€€€€€M…µÁ±”…Ñ•Ý…åA¥¹¥±Ñ•É•€ô	…Í•M…µÁ±” ¤ì…Ñ•Ý…åA¥¹¥±Ñ•É•¹…Ñ•Ý…åA¥¹MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆì…Ñ•Ý…åA¥¹¥±Ñ•É•¹Ù•¹ÑÌ€ô€‰…Ñ•Ý…åU¹É•…¡…‰±”ˆì4(€€€€€€€€€€€‰½½°…Ñ•Ý…å¥±Ñ•É%Í9½Ñ=ÕÑ…”€ô9•ÑÝ½É­AÉ½‰”¹•Ñ•Éµ¥¹•½¹¹•Ñ¥Ù¥Ñä¡…Ñ•Ý…åA¥¹¥±Ñ•É•¤€ôô€‰=,ˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…Ñ•Ý…å¥±Ñ•É%Í9½Ñ=ÕÑ…”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð…Ñ•Ý…ä%5@™¥±Ñ•É•‰ÕÐ%¹Ñ•É¹•ÐÝ½É­Ìð€ˆ€¬€¡…Ñ•Ý…å¥±Ñ•É%Í9½Ñ=ÕÑ…”€ü€‰…Ñ•Ý…äÁ¥¹œ…±½¹”‘½•Ì¹½Ð±½Ý•È%¹Ñ•É¹•ÐÍÑ…ÑÕÌˆ€è€‰…Ñ•Ý…ä%5@Ý…Ì½Ù•É¥¹Ñ•ÉÁÉ•Ñ•ˆ¤¤ì4(€€€€€€€€€€€M…µÁ±”¥ÁØÙ=¹±ä€ô	…Í•M…µÁ±” ¤ì4(€€€€€€€€€€€¥ÁØÙ=¹±ä¹%¹Ñ•É¹•ÑQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ø4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…äˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô4(€€€€€€€€€€€ôì4(€€€€€€€€€€€¥ÁØÙ=¹±ä¹%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ€ô€‰±±…¥±•ˆì¥ÁØÙ=¹±ä¹%¹Ñ•É¹•Ñ1…Ñ•¹å5Ì€ô¹Õ±°ì4(€€€€€€€€€€€¥ÁØÙ=¹±ä¹%ÁØÙQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ø4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”%AØØˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°1…Ñ•¹å5Ì€ô€ÌÄô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”%AØØˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°1…Ñ•¹å5Ì€ô€ÌÔô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…ä%AØØˆ°MÑ…ÑÕÌ€ô€‰U¹…Ù…¥±…‰±”ˆô4(€€€€€€€€€€€ôì4(€€€€€€€€€€€¥ÁØÙ=¹±ä¹%ÁØÙ1…Ñ•¹å5Ì€ô€ÌÌì4(€€€€€€€€€€€¥ÁØÙ=¹±ä¹Ù•¹ÑÌ€ôMÑÉ¥¹œ¹)½¥¸ ˆìˆ°9•ÑÝ½É­AÉ½‰”¹¥¹‘M…µÁ±•Ù•¹ÑÌ¡¥ÁØÙ=¹±ä°¹•Ü1¥ÍÐñM…µÁ±”ø ¤¤¤ì4(€€€€€€€€€€€‰½½°¥ÁØÙI•…¡…‰±”€ô9•ÑÝ½É­AÉ½‰”¹½Õ¹ÑáÑ•É¹…±MÕ•ÍÍ•Ì¡¥ÁØÙ=¹±ä¤€ôô€È€˜˜4(€€€€€€€€€€€€€€€9•ÑÝ½É­AÉ½‰”¹•Ñ•Éµ¥¹•½¹¹•Ñ¥Ù¥Ñä¡¥ÁØÙ=¹±ä¤€ôô€‰=,ˆ€˜˜4(€€€€€€€€€€€€€€€¥…¹½ÍÑ¥¹¥¹”¹¹…±åé”¡¹•Ü1¥ÍÐñM…µÁ±”øì¥ÁØÙ=¹±äô¤¹½¹Ñ…¥¹Ì ‰±½Õ‘™±…É”%AØØˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡¥ÁØÙI•…¡…‰±”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð%AØØµ½¹±ä%¹Ñ•É¹•ÐÉ•…¡…‰¥±¥Ñäð€ˆ€¬€¡¥ÁØÙI•…¡…‰±”€ü€‰%AØØÍÕ•ÍÌÁÉ•Ù•¹ÑÌ„™…±Í”Ñ½Ñ…°½ÕÑ…”ˆ€è€‰%AØØÉ•…¡…‰¥±¥ÑäÝ…Ì±½ÍÐ½Èµ¥Í±…‰•±•ˆ¤¤ì4(€€€€€€€€€€€‰½½°Í¡•‘Õ±•‘!ÑÑÁÌ€ô9•ÑÝ½É­AÉ½‰”¹M¡½Õ±‘¡•­!ÑÑÁÌ¡ÑÉÕ”°€Ì¤€˜˜9•ÑÝ½É­AÉ½‰”¹M¡½Õ±‘¡•­!ÑÑÁÌ¡™…±Í”°€À¤€˜˜4(€€€€€€€€€€€€€€€€…9•ÑÝ½É­AÉ½‰”¹M¡½Õ±‘¡•­!ÑÑÁÌ¡™…±Í”°€È¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Í¡•‘Õ±•‘!ÑÑÁÌ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÁ•É¥½‘¥Œ!QQALÙ•É¥™¥…Ñ¥½¸ð€ˆ€¬€¡Í¡•‘Õ±•‘!ÑÑÁÌ€ü€‰!QQALÉÕ¹Ì•Ù•Éä9L¥¹Ñ•ÉÙ…°…¹Í½½¹•È½¸Ý•…¬%@•Ù¥‘•¹”ˆ€è€‰!QQALÍ¡•‘Õ±”µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°Á½ÉÑ…±I•ÍÁ½¹Í”€ô9•ÑÝ½É­AÉ½‰”¹±…ÍÍ¥™åU¹•áÁ•Ñ•‘!ÑÑÁÍI•ÍÁ½¹Í” ÌÀÈ°€‰Ñ•áÐ½¡Ñµ°ˆ°™…±Í”¤€ôô€‰A½ÉÑ…±=É%¹Ñ•É•ÁÐˆ€˜˜4(€€€€€€€€€€€€€€€9•ÑÝ½É­AÉ½‰”¹±…ÍÍ¥™åU¹•áÁ•Ñ•‘!ÑÑÁÍI•ÍÁ½¹Í” ÈÀÀ°€‰Ñ•áÐ½¡Ñµ°ì¡…ÉÍ•ÐõÕÑ˜´àˆ°™…±Í”¤€ôô€‰A½ÉÑ…±=É%¹Ñ•É•ÁÐˆ€˜˜4(€€€€€€€€€€€€€€€9•ÑÝ½É­AÉ½‰”¹±…ÍÍ¥™åU¹•áÁ•Ñ•‘!ÑÑÁÍI•ÍÁ½¹Í” ÈÀÀ°€‰Ñ•áÐ½Á±…¥¸ˆ°™…±Í”¤€ôô€‰!QQA|ÈÀÀˆ€˜˜4(€€€€€€€€€€€€€€€9•ÑÝ½É­AÉ½‰”¹±…ÍÍ¥™åU¹•áÁ•Ñ•‘!ÑÑÁÍI•ÍÁ½¹Í” ÈÀÐ°€ˆˆ°ÑÉÕ”¤€ôô€‰MÕ•ÍÌˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Á½ÉÑ…±I•ÍÁ½¹Í”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð…ÁÑ¥Ù”Á½ÉÑ…°½¥¹Ñ•É•ÁÑ¥½¸É•ÍÁ½¹Í”±…ÍÍ¥™¥…Ñ¥½¸ð€ˆ€¬€¡Á½ÉÑ…±I•ÍÁ½¹Í”€ü€‰É•‘¥É•Ð½!Q50™±…•…Ì„±Õ”Ý¥Ñ¡½ÕÐÑÉ•…Ñ¥¹œ¥Ð…ÌÍÕ•ÍÌˆ€è€‰!QQ@É•ÍÁ½¹Í”±…ÍÍ¥™¥…Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°Á½ÉÑ…±½¹Í•¹ÍÕÌ€ô9•ÑÝ½É­AÉ½‰”¹%Í…ÁÑ¥Ù•A½ÉÑ…±MÕÍÁ•Ñ•¡¹•ÜAÉ½‰•I•ÍÕ±Ñmt4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•ÜAÉ½‰•I•ÍÕ±ÐìMÑ…ÑÕÌ€ô€‰A½ÉÑ…±=É%¹Ñ•É•ÁÐˆô°4(€€€€€€€€€€€€€€€¹•ÜAÉ½‰•I•ÍÕ±ÐìMÑ…ÑÕÌ€ô€‰A½ÉÑ…±=É%¹Ñ•É•ÁÐˆô°4(€€€€€€€€€€€€€€€¹•ÜAÉ½‰•I•ÍÕ±ÐìMÑ…ÑÕÌ€ô€‰!QQA|ÐÀÌˆô4(€€€€€€€€€€€ô¤€˜˜€…9•ÑÝ½É­AÉ½‰”¹%Í…ÁÑ¥Ù•A½ÉÑ…±MÕÍÁ•Ñ•¡¹•ÜAÉ½‰•I•ÍÕ±Ñmtì¹•ÜAÉ½‰•I•ÍÕ±ÐìMÑ…ÑÕÌ€ô€‰A½ÉÑ…±=É%¹Ñ•É•ÁÐˆô°¹•ÜAÉ½‰•I•ÍÕ±ÐìMÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆôô¤ì4(€€€€€€€€€€€M…µÁ±”Á½ÉÑ…±M…µÁ±”€ô	…Í•M…µÁ±” ¤ìÁ½ÉÑ…±M…µÁ±”¹%¹Ñ•É¹•ÑQ…É•ÑI•ÍÕ±ÑÌ€ô¹Õ±°ìÁ½ÉÑ…±M…µÁ±”¹%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ€ô€‰±±…¥±•ˆì4(€€€€€€€€€€€Á½ÉÑ…±M…µÁ±”¹!ÑÑÁÍMÑ…ÑÕÌ€ô€‰±±…¥±•ˆìÁ½ÉÑ…±M…µÁ±”¹…ÁÑ¥Ù•A½ÉÑ…±MÕÍÁ•Ñ•€ôÑÉÕ”ìÁ½ÉÑ…±M…µÁ±”¹Ù•¹ÑÌ€ô€‰…ÁÑ¥Ù•A½ÉÑ…±MÕÍÁ•Ñ•ˆì4(€€€€€€€€€€€Á½ÉÑ…±½¹Í•¹ÍÕÌ€ôÁ½ÉÑ…±½¹Í•¹ÍÕÌ€˜˜9•ÑÝ½É­AÉ½‰”¹•Ñ•Éµ¥¹•½¹¹•Ñ¥Ù¥Ñä¡Á½ÉÑ…±M…µÁ±”¤€ôô€‰•É…‘•ˆ€˜˜4(€€€€€€€€€€€€€€€¥…¹½ÍÑ¥¹¥¹”¹ÍÍ•ÍÍ1¥­•±åM•µ•¹Ð¡¹•Ü1¥ÍÐñM…µÁ±”øìÁ½ÉÑ…±M…µÁ±”ô°ÁÁ1…¹Õ…”¹I½µ…¹¥…¸¤¹%¹‘•á=˜ ‰A½ÉÑ…°…ÁÑ¥Øˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Á½ÉÑ…±½¹Í•¹ÍÕÌ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÁ½ÉÑ…°¹••‘ÌµÕ±Ñ¥Á±”¥¹‘•Á•¹‘•¹Ð¥¹‘¥…Ñ¥½¹Ìð€ˆ€¬€¡Á½ÉÑ…±½¹Í•¹ÍÕÌ€ü€‰Í¥¹±”•¹‘Á½¥¹Ð¥Ì¹½Ð•¹½Õ ìÁ½ÉÑ…°¥ÌÍ•Á…É…Ñ•™É½´Ñ½Ñ…°½ÕÑ…”ˆ€è€‰Á½ÉÑ…°•Ù¥‘•¹”Ý…Ì½Ù•È½Õ¹‘•Èµ±…ÍÍ¥™¥•ˆ¤¤ì4(€€€€€€€€€€€‰½½°ÁÉ½áå•Ñ•Ñ¥½¸€ô9•ÑÝ½É­AÉ½‰”¹%ÍUÍ¥¹AÉ½áä¡¹•Ü]•‰AÉ½áä ‰¡ÑÑÀè¼¼ÄÈÜ¸À¸À¸Äèààààˆ¤°¹•ÜUÉ¤ ‰¡ÑÑÁÌè¼½•á…µÁ±”¹½´¼ˆ¤¤€˜˜4(€€€€€€€€€€€€€€€€…9•ÑÝ½É­AÉ½‰”¹%ÍUÍ¥¹AÉ½áä¡¹•Ü]•‰AÉ½áä ¤°¹•ÜUÉ¤ ‰¡ÑÑÁÌè¼½•á…µÁ±”¹½´¼ˆ¤¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÁÉ½áå•Ñ•Ñ¥½¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÍåÍÑ•´ÁÉ½áäÕÍ”‘•Ñ•Ñ¥½¸ð€ˆ€¬€¡ÁÉ½áå•Ñ•Ñ¥½¸€ü€‰É•½É‘Ì½¹±äÁÉ½áäÕÍ”°¹½Ð¥ÑÌ…‘‘É•ÍÌˆ€è€‰ÁÉ½áäµ½‘”‘•Ñ•Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°É•±…Ñ¥Ù•MÁ¥­”€ô9•ÑÝ½É­AÉ½‰”¹%Í1…Ñ•¹åMÁ¥­” ÈÈÀ°¹•Ü‘½Õ‰±”ýmtì€Üà°€àÈ°€àÀ°€Üäô¤€˜˜4(€€€€€€€€€€€€€€€€…9•ÑÝ½É­AÉ½‰”¹%Í1…Ñ•¹åMÁ¥­” ÄàÀ°¹•Ü‘½Õ‰±”ýmtì€ÄÜà°€ÄàÄ°€ÄÜä°€ÄàÀô¤€˜˜4(€€€€€€€€€€€€€€€€…9•ÑÝ½É­AÉ½‰”¹%Í1…Ñ•¹åMÁ¥­” ÄàÀ°¹•Ü‘½Õ‰±”ýmtì€ÈÔ°€ÈÜô¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡É•±…Ñ¥Ù•MÁ¥­”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÉ•±…Ñ¥Ù”±…Ñ•¹äÍÁ¥­”‰…Í•±¥¹”ð€ˆ€¬€¡É•±…Ñ¥Ù•MÁ¥­”€ü€‰‘•Ñ•ÑÌ„©ÕµÀ°¹½Ð„ÍÑ…‰±”¡¥ IQP½È„Í¡½ÉÐ‰…Í•±¥¹”ˆ€è€‰É•±…Ñ¥Ù”±…Ñ•¹ä±…ÍÍ¥™¥…Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€M…µÁ±”¥ÁØÙU¹…Ù…¥±…‰±”€ô	…Í•M…µÁ±” ¤ì4(€€€€€€€€€€€¥ÁØÙU¹…Ù…¥±…‰±”¹%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ€ô€‰±±…¥±•ˆì4(€€€€€€€€€€€¥ÁØÙU¹…Ù…¥±…‰±”¹%¹Ñ•É¹•ÑQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ø4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”ˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…äˆ°MÑ…ÑÕÌ€ô€‰Q¥µ•‘=ÕÐˆô4(€€€€€€€€€€€ôì4(€€€€€€€€€€€¥ÁØÙU¹…Ù…¥±…‰±”¹%ÁØÙQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ø4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”%AØØˆ°MÑ…ÑÕÌ€ô€‰U¹…Ù…¥±…‰±”ˆô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰½½±”%AØØˆ°MÑ…ÑÕÌ€ô€‰U¹…Ù…¥±…‰±”ˆô°4(€€€€€€€€€€€€€€€¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰EÕ…ä%AØØˆ°MÑ…ÑÕÌ€ô€‰U¹…Ù…¥±…‰±”ˆô4(€€€€€€€€€€€ôì4(€€€€€€€€€€€‰½½°Õ¹ÍÕÁÁ½ÉÑ•‘%ÁØÙ%Í9½Ñ1½ÍÌ€ô9•ÑÝ½É­AÉ½‰”¹½Õ¹ÑáÑ•É¹…±MÕ•ÍÍ•Ì¡¥ÁØÙU¹…Ù…¥±…‰±”¤€ôô€À€˜˜4(€€€€€€€€€€€€€€€€…¥ÁØÙU¹…Ù…¥±…‰±”¹%ÁØÙQ…É•ÑI•ÍÕ±ÑÌ¹¹ä¡‘•±•…Ñ”¡%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸É•ÍÕ±Ð¤ìÉ•ÑÕÉ¸É•ÍÕ±Ð¹MÑ…ÑÕÌ€„ô€‰U¹…Ù…¥±…‰±”ˆìô¤€˜˜4(€€€€€€€€€€€€€€€9•ÑÝ½É­AÉ½‰”¹%ÁØÙM½­‘‘ÉM¥é” ¤€ôô€Èàì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Õ¹ÍÕÁÁ½ÉÑ•‘%ÁØÙ%Í9½Ñ1½ÍÌ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð%AØØÕ¹…Ù…¥±…‰±”…¹Í½­…‘‘È±…å½ÕÐð€ˆ€¬€¡Õ¹ÍÕÁÁ½ÉÑ•‘%ÁØÙ%Í9½Ñ1½ÍÌ€ü€‰Õ¹ÍÕÁÁ½ÉÑ•%AØØÑ…É•ÑÌ…É”•á±Õ‘•ì]¥¹‘½ÝÌÍ½­…‘‘È±…å½ÕÐ¥Ì½ÉÉ•Ðˆ€è€‰%AØØÕ¹…Ù…¥±…‰±”ÍÑ…ÑÕÌ½È¹…Ñ¥Ù”±…å½ÕÐµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€1¥ÍÐñM…µÁ±”ø±½…‘]¥¹‘½Ü€ô¹•Ü1¥ÍÐñM…µÁ±”ø ¤ì4(€€€€€€€€€€€™½È€¡¥¹Ð¤€ô€Àì¤€ð€Øì¤¬¬¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€M…µÁ±”ÅÕ¥•Ð€ô	…Í•M…µÁ±” ¤ìÅÕ¥•Ð¹½Ý¹±½…‘5‰ÁÌ€ô€À¸ÄìÅÕ¥•Ð¹UÁ±½…‘5‰ÁÌ€ô€À¸ÄìÅÕ¥•Ð¹%¹Ñ•É¹•Ñ1…Ñ•¹å5Ì€ô€ÈÀì±½…‘]¥¹‘½Ü¹‘¡ÅÕ¥•Ð¤ì4(€€€€€€€€€€€€€€€M…µÁ±”…Ñ¥Ù”€ô	…Í•M…µÁ±” ¤ì…Ñ¥Ù”¹½Ý¹±½…‘5‰ÁÌ€ô€Ô¸Àì…Ñ¥Ù”¹UÁ±½…‘5‰ÁÌ€ô€À¸Äì…Ñ¥Ù”¹%¹Ñ•É¹•Ñ1…Ñ•¹å5Ì€ô€ÄÀÀì±½…‘]¥¹‘½Ü¹‘¡…Ñ¥Ù”¤ì4(€€€€€€€€€€€ô4(€€€€€€€€€€€1½…‘1…Ñ•¹å½µÁ…É¥Í½¸±½…‘½µÁ…É¥Í½¸€ô1½…‘1…Ñ•¹å¹…±åÍ¥Ì¹½µÁ…É”¡±½…‘]¥¹‘½Ü¤ì4(€€€€€€€€€€€‰½½°±½…‘½ÉÉ•±…Ñ¥½¸€ô±½…‘½µÁ…É¥Í½¸¹EÕ¥•ÑM…µÁ±•Ì€ôô€Ø€˜˜±½…‘½µÁ…É¥Í½¸¹Ñ¥Ù•M…µÁ±•Ì€ôô€Ø€˜˜±½…‘½µÁ…É¥Í½¸¹EÕ¥•Ñ5•‘¥…¹5Ì€ôô€ÈÀ€˜˜±½…‘½µÁ…É¥Í½¸¹Ñ¥Ù•5•‘¥…¹5Ì€ôô€ÄÀÀì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡±½…‘½ÉÉ•±…Ñ¥½¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÁ…ÍÍ¥Ù”ÅÕ¥•ÐµÙÌµ…Ñ¥Ù”±…Ñ•¹ä½µÁ…É¥Í½¸ð€ˆ€¬€¡±½…‘½ÉÉ•±…Ñ¥½¸€ü€‰µ•‘¥…¹ÌÍÁ±¥Ð‰äÑ¡¥ÌAÌ½‰Í•ÉÙ•ÑÉ…™™¥Œì¹¼•¹•É…Ñ•Ñ•ÍÐÑÉ…™™¥Œˆ€è€‰±½…½ÉÉ•±…Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°±½…‘I•Á½ÉÑ…Ù•…Ð€ô¥…¹½ÍÑ¥¹¥¹”¹¹…±åé”¡±½…‘]¥¹‘½Ü°ÁÁ1…¹Õ…”¹¹±¥Í ¤¹%¹‘•á=˜ ‰¹½Ð„½¹ÑÉ½±±•Ñ•ÍÐˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡±½…‘I•Á½ÉÑ…Ù•…Ð€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð±½…½µÁ…É¥Í½¸±¥µ¥ÑÌð€ˆ€¬€¡±½…‘I•Á½ÉÑ…Ù•…Ð€ü€‰±•…É±ä±…‰•±Ì½ÉÉ•±…Ñ¥½¸…Ì½‰Í•ÉÙ…Ñ¥½¹…°ˆ€è€‰µ¥ÍÍ¥¹œ½‰Í•ÉÙ…Ñ¥½¹…°±¥µ¥Ñ…Ñ¥½¸ˆ¤¤ì4(€€€€€€€€€€€‰½½°•¹±¥Í¡I•Á½ÉÐ€ô¥…¹½ÍÑ¥¹¥¹”¹¹…±åé”¡!•…±Ñ¡å]¥¹‘½Ü ¤°ÁÁ1…¹Õ…”¹¹±¥Í ¤¹%¹‘•á=˜ ‰9Q]=I,MMM%=8%9=M%Lˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€øô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡•¹±¥Í¡I•Á½ÉÐ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð¹±¥Í É•Á½ÉÐð€ˆ€¬€¡•¹±¥Í¡I•Á½ÉÐ€ü€‰‘•™…Õ±ÐÉ•Á½ÉÐ±…¹Õ…”…Ù…¥±…‰±”ˆ€è€‰¹±¥Í É•Á½ÉÐµ¥ÍÍ¥¹œˆ¤¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œÉ½µ…¹¥…¹I•Á½ÉÐ€ô¥…¹½ÍÑ¥¹¥¹”¹¹…±åé”¡!•…±Ñ¡å]¥¹‘½Ü ¤°ÁÁ1…¹Õ…”¹I½µ…¹¥…¸¤ì4(€€€€€€€€€€€‰½½°É½µ…¹¥…¹U¤€ô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰½¹Ñ¥¹Õ•¡…ÑAPˆ¤€ôô€‰½¹Ñ¥¹×Ô¡…ÑAPˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰I½µ…¹¥…¸ˆ¤€ôô€‰I½·‰»ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰5•ÑÉ¥…Ñ•Ý…äˆ¤€ôô€‰I½ÕÑ•Èˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰9½Y…±Õ”ˆ¤€ôô€‹ŠPˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰5•ÑÉ¥!•…‘¥¹œˆ¤€„ô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰5•ÑÉ¥!•…‘¥¹œˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡É½µ…¹¥…¹U¤€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðI½µ…¹¥…¸U$±…‰•±Ìð€ˆ€¬€¡É½µ…¹¥…¹U¤€ü€‰ÁÉ•Ù¥½ÕÍ±ä¡…É‘½‘•½¹ÑÉ½±Ì¹½Ü¡…Ù”I½µ…¹¥…¸±…‰•±Ìˆ€è€‰½¹”½Èµ½É”I½µ…¹¥…¸±…‰•±Ì…É”µ¥ÍÍ¥¹œˆ¤¤ì4(€€€€€€€€€€€‰½½°Ñ½½±‰…É1…‰•±ÍI½µ…¹¥…¸€ô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰I½ÕÑ•QÉ…•	ÕÑÑ½¸ˆ¤€ôô€‰Q•ÍÑ•…ëÉÕÑ„ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰1½…‘	ÕÑÑ½¸ˆ¤€ôô€‰1…Ñ•»"oÍÕˆÍ…É¥»ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰=Á•¹1½Ìˆ¤€ôô€‰•Í¡¥‘”©ÕÉ¹…±•±”ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰½ÁåI•Á½ÉÐˆ¤€ôô€‰½Á¥…ë‘¥…¹½ÍÑ¥Õ°ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰%M•ÑÑ¥¹Ìˆ¤€ôô€‰M•ÓÉ¤$ˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰½¹Ñ¥¹Õ•¡…ÑAPˆ¤€ôô€‰½¹Ñ¥¹×Ô¡…ÑAPˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰¥Í½¹¹•Ñ¡…ÑAPˆ¤€ôô€‰•½¹•Ñ•…ë¡…ÑAPˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Ñ½½±‰…É1…‰•±ÍI½µ…¹¥…¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðI½µ…¹¥…¸Ñ½½±‰…È…Ñ¥½¸±…‰•±Ìð€ˆ€¬€¡Ñ½½±‰…É1…‰•±ÍI½µ…¹¥…¸€ü€‰…±°Ù¥Í¥‰±”…Ñ¥½¹Ì¡…Ù”I½µ…¹¥…¸±…‰•±Ìˆ€è€‰½¹”½Èµ½É”Ñ½½±‰…È±…‰•±Ì…É”Õ¹ÑÉ…¹Í±…Ñ•ˆ¤¤ì4(€€€€€€€€€€€M…µÁ±”±½…±¥é•‘I½ÝM…µÁ±”€ô	…Í•M…µÁ±” ¤ì4(€€€€€€€€€€€±½…±¥é•‘I½ÝM…µÁ±”¹]¥™¥MÑ…Ñ”€ô€‰¥Í½¹¹•Ñ•ˆì4(€€€€€€€€€€€±½…±¥é•‘I½ÝM…µÁ±”¹¹ÍMÑ…ÑÕÌ€ô€‰…¥±•ˆì4(€€€€€€€€€€€±½…±¥é•‘I½ÝM…µÁ±”¹½¹¹•Ñ¥Ù¥Ñä€ô€‰•É…‘•ˆì4(€€€€€€€€€€€±½…±¥é•‘I½ÝM…µÁ±”¹Ù•¹ÑÌ€ô€‰]¥¥¥Í½¹¹•Ñ•í9M…¥±ÕÉ”ˆì4(€€€€€€€€€€€1¥ÍÐñ½‰©•Ñmtø•¹±¥Í¡É¥‘I½ÝÌ€ô5…¥¹½É´¹½Éµ…ÑM…µÁ±•É¥‘I½ÝÌ¡¹•Ü1¥ÍÐñM…µÁ±”øì±½…±¥é•‘I½ÝM…µÁ±”ô°ÁÁ1…¹Õ…”¹¹±¥Í ¤ì4(€€€€€€€€€€€1¥ÍÐñ½‰©•ÑmtøÉ½µ…¹¥…¹É¥‘I½ÝÌ€ô5…¥¹½É´¹½Éµ…ÑM…µÁ±•É¥‘I½ÝÌ¡¹•Ü1¥ÍÐñM…µÁ±”øì±½…±¥é•‘I½ÝM…µÁ±”ô°ÁÁ1…¹Õ…”¹I½µ…¹¥…¸¤ì4(€€€€€€€€€€€‰½½°¡¥ÍÑ½É¥…±É¥‘I½ÝÍI•±½…±¥é”€ô•¹±¥Í¡É¥‘I½ÝÌ¹½Õ¹Ð€ôô€Ä€˜˜É½µ…¹¥…¹É¥‘I½ÝÌ¹½Õ¹Ð€ôô€Ä€˜˜4(€€€€€€€€€€€€€€€½¹Ù•ÉÐ¹Q½MÑÉ¥¹œ¡•¹±¥Í¡É¥‘I½ÝÍlÁulÅt¤€ôô€‰¥Í½¹¹•Ñ•ˆ€˜˜½¹Ù•ÉÐ¹Q½MÑÉ¥¹œ¡É½µ…¹¥…¹É¥‘I½ÝÍlÁulÅt¤€ôô€‰•½¹•Ñ…Ðˆ€˜˜4(€€€€€€€€€€€€€€€½¹Ù•ÉÐ¹Q½MÑÉ¥¹œ¡•¹±¥Í¡É¥‘I½ÝÍlÁulát¤¹½¹Ñ…¥¹Ì ‰9L™…¥±ÕÉ”ˆ¤€˜˜½¹Ù•ÉÐ¹Q½MÑÉ¥¹œ¡É½µ…¹¥…¹É¥‘I½ÝÍlÁulát¤¹½¹Ñ…¥¹Ì ‰Í•Œ9Lˆ¤€˜˜4(€€€€€€€€€€€€€€€½¹Ù•ÉÐ¹Q½MÑÉ¥¹œ¡•¹±¥Í¡É¥‘I½ÝÍlÁulát¤€„ô½¹Ù•ÉÐ¹Q½MÑÉ¥¹œ¡É½µ…¹¥…¹É¥‘I½ÝÍlÁulát¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡¡¥ÍÑ½É¥…±É¥‘I½ÝÍI•±½…±¥é”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð¡¥ÍÑ½É¥…°…Ñ¥Ù¥ÑäÉ½ÝÌÉ•±½…±¥é”ð€ˆ€¬€¡¡¥ÍÑ½É¥…±É¥‘I½ÝÍI•±½…±¥é”€ü€‰•á¥ÍÑ¥¹œÍ…µÁ±•Ì…¸‰”É•¹‘•É•¥¸•¥Ñ¡•ÈÍ•±•Ñ•±…¹Õ…”ˆ€è€‰Í…µÁ±”É½ÝÌÉ•Ñ…¥¸Ñ¡•¥È½É¥¥¹…°±…¹Õ…”ˆ¤¤ì4(€€€€€€€€€€€‰½½°ÕÍÑ½µ½¹ÑÉ½±Í%¹Ù…±¥‘…Ñ•=¹1½…±¥é…Ñ¥½¹¡…¹”€ô™…±Í”ì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€‰½½°‰ÕÑÑ½¹%¹Ù…±¥‘…Ñ•€ô™…±Í”ì4(€€€€€€€€€€€€€€€‰½½°¡…ÉÑ%¹Ù…±¥‘…Ñ•€ô™…±Í”ì4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡±…ÍÍ	ÕÑÑ½¸‰ÕÑÑ½¸€ô¹•Ü±…ÍÍ	ÕÑÑ½¸ ¤¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€%¹ÑAÑÈ‰ÕÑÑ½¹!…¹‘±”€ô‰ÕÑÑ½¸¹!…¹‘±”ì4(€€€€€€€€€€€€€€€€€€€‰ÕÑÑ½¸¹%¹Ù…±¥‘…Ñ•€¬ô‘•±•…Ñ”ì‰ÕÑÑ½¹%¹Ù…±¥‘…Ñ•€ôÑÉÕ”ìôì4(€€€€€€€€€€€€€€€€€€€‰ÕÑÑ½¸¹Q•áÐ€ô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰=Á•¹1½Ìˆ¤ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡1…Ñ•¹å¡…ÉÑA…¹•°¡…ÉÐ€ô¹•Ü1…Ñ•¹å¡…ÉÑA…¹•° ¤¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€%¹ÑAÑÈ¡…ÉÑ!…¹‘±”€ô¡…ÉÐ¹!…¹‘±”ì4(€€€€€€€€€€€€€€€€€€€¡…ÉÐ¹%¹Ù…±¥‘…Ñ•€¬ô‘•±•…Ñ”ì¡…ÉÑ%¹Ù…±¥‘…Ñ•€ôÑÉÕ”ìôì4(€€€€€€€€€€€€€€€€€€€¡…ÉÐ¹1…¹Õ…”€ôÁÁ1…¹Õ…”¹I½µ…¹¥…¸ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€ÕÍÑ½µ½¹ÑÉ½±Í%¹Ù…±¥‘…Ñ•=¹1½…±¥é…Ñ¥½¹¡…¹”€ô‰ÕÑÑ½¹%¹Ù…±¥‘…Ñ•€˜˜¡…ÉÑ%¹Ù…±¥‘…Ñ•ì4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ìÕÍÑ½µ½¹ÑÉ½±Í%¹Ù…±¥‘…Ñ•=¹1½…±¥é…Ñ¥½¹¡…¹”€ô™…±Í”ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÕÍÑ½µ½¹ÑÉ½±Í%¹Ù…±¥‘…Ñ•=¹1½…±¥é…Ñ¥½¹¡…¹”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð¥¹ÍÑ…¹ÐÕÍÑ½´µ½¹ÑÉ½°±½…±¥é…Ñ¥½¸É•Á…¥¹Ðð€ˆ€¬€¡ÕÍÑ½µ½¹ÑÉ½±Í%¹Ù…±¥‘…Ñ•=¹1½…±¥é…Ñ¥½¹¡…¹”€ü€‰‰ÕÑÑ½¸Ñ•áÐ…¹¡…ÉÐ¥¹Ù…±¥‘…Ñ”¥µµ•‘¥…Ñ•±äˆ€è€‰„ÕÍÑ½´½¹ÑÉ½°‘¥¹½ÐÉ•ÅÕ•ÍÐÉ•Á…¥¹Ðˆ¤¤ì4(€€€€€€€€€€€‰½½°ÕÁ‘…Ñ•5…¹¥™•ÍÑY…±¥€ô™…±Í”ì4(€€€€€€€€€€€‰½½°ÕÁ‘…Ñ•5…¹¥™•ÍÑI•©•ÑÍ	…‘!…Í €ô™…±Í”ì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€UÁ‘…Ñ•5…¹¥™•ÍÐÁ…ÉÍ•‘UÁ‘…Ñ”€ôÕÑ½UÁ‘…Ñ•È¹A…ÉÍ•5…¹¥™•ÍÐ ‰íp‰Ù•ÉÍ¥½¹pˆépˆÄ¸È¸Ípˆ±p‰Í¡„ÈÔÙpˆép‰…………………………………………………………………………………………………………………………………………………………………………p‰ôˆ¤ì4(€€€€€€€€€€€€€€€ÕÁ‘…Ñ•5…¹¥™•ÍÑY…±¥€ôÁ…ÉÍ•‘UÁ‘…Ñ”¹Y•ÉÍ¥½¸€ôô¹•ÜY•ÉÍ¥½¸ Ä°€È°€Ì¤€˜˜Á…ÉÍ•‘UÁ‘…Ñ”¹M¡„ÈÔØ¹1•¹Ñ €ôô€ØÐì4(€€€€€€€€€€€€€€€ÑÉäìÕÑ½UÁ‘…Ñ•È¹A…ÉÍ•5…¹¥™•ÍÐ ‰íp‰Ù•ÉÍ¥½¹pˆépˆÄ¸È¸Ípˆ±p‰Í¡„ÈÔÙpˆép‰¹½Ðµ„µ¡…Í¡p‰ôˆ¤ìô4(€€€€€€€€€€€€€€€…Ñ €¡%¹Ù…±¥‘…Ñ…á•ÁÑ¥½¸¤ìÕÁ‘…Ñ•5…¹¥™•ÍÑI•©•ÑÍ	…‘!…Í €ôÑÉÕ”ìô4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ìô4(€€€€€€€€€€€‰½½°ÕÁ‘…Ñ•5•Ñ…‘…Ñ…Y…±¥‘…Ñ¥½¸€ôÕÁ‘…Ñ•5…¹¥™•ÍÑY…±¥€˜˜ÕÁ‘…Ñ•5…¹¥™•ÍÑI•©•ÑÍ	…‘!…Í ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÕÁ‘…Ñ•5•Ñ…‘…Ñ…Y…±¥‘…Ñ¥½¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÕÁ‘…Ñ•Èµ…¹¥™•ÍÐÙ…±¥‘…Ñ¥½¸ð€ˆ€¬€¡ÕÁ‘…Ñ•5•Ñ…‘…Ñ…Y…±¥‘…Ñ¥½¸€ü€‰Í•µ…¹Ñ¥ŒÙ•ÉÍ¥½¸…¹M!´ÈÔØ¡•­•ìµ…±™½Éµ•¡…Í É•©•Ñ•ˆ€è€‰µ…¹¥™•ÍÐÙ…±¥‘…Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€UÉ¤ÑÉÕÍÑ•‘I•±•…Í•UÉ¤°ÑÉÕÍÑ•‘I…ÝUÉ¤°Õ¹ÑÉÕÍÑ•‘UÁ‘…Ñ•UÉ¤ì4(€€€€€€€€€€€‰½½°ÕÁ‘…Ñ•ÉI•±•…Í•I½ÕÑ¥¹œ€ôÕÑ½UÁ‘…Ñ•È¹%ÍQÉÕÍÑ•‘UÁ‘…Ñ•UÉ°¡ÕÑ½UÁ‘…Ñ•È¹•ÑA…­…•UÉ°¡¹•ÜY•ÉÍ¥½¸ È°€Ä°€À¤¤°½ÕÐÑÉÕÍÑ•‘I•±•…Í•UÉ¤¤€˜˜4(€€€€€€€€€€€€€€€ÑÉÕÍÑ•‘I•±•…Í•UÉ¤¹‰Í½±ÕÑ•A…Ñ €ôô€ˆ½1•á½ÈÐ½¹•ÑÝ½É¬µµ½¹¥Ñ½Èµ‘¥…¹½ÍÑ¥Œ½É•±•…Í•Ì½‘½Ý¹±½…½ØÈ¸Ä¸À½9•ÑÝ½É­5½¹¥Ñ½ÈµA½ÉÑ…‰±”¹é¥Àˆ€˜˜4(€€€€€€€€€€€€€€€ÕÑ½UÁ‘…Ñ•È¹%ÍQÉÕÍÑ•‘UÁ‘…Ñ•UÉ° ‰¡ÑÑÁÌè¼½É…Ü¹¥Ñ¡Õ‰ÕÍ•É½¹Ñ•¹Ð¹½´½1•á½ÈÐ½¹•ÑÝ½É¬µµ½¹¥Ñ½Èµ‘¥…¹½ÍÑ¥Œ½µ…¥¸½ÕÁ‘…Ñ”¹©Í½¸ˆ°½ÕÐÑÉÕÍÑ•‘I…ÝUÉ¤¤€˜˜4(€€€€€€€€€€€€€€€€…ÕÑ½UÁ‘…Ñ•È¹%ÍQÉÕÍÑ•‘UÁ‘…Ñ•UÉ° ‰¡ÑÑÁÌè¼½¥Ñ¡Õˆ¹½´½…ÑÑ…­•È½•á…µÁ±”½É•±•…Í•Ì½‘½Ý¹±½…½ØÈ¸Ä¸À½9•ÑÝ½É­5½¹¥Ñ½ÈµA½ÉÑ…‰±”¹é¥Àˆ°½ÕÐÕ¹ÑÉÕÍÑ•‘UÁ‘…Ñ•UÉ¤¤€˜˜4(€€€€€€€€€€€€€€€€…ÕÑ½UÁ‘…Ñ•È¹%ÍQÉÕÍÑ•‘UÁ‘…Ñ•UÉ° ‰¡ÑÑÀè¼½¥Ñ¡Õˆ¹½´½1•á½ÈÐ½¹•ÑÝ½É¬µµ½¹¥Ñ½Èµ‘¥…¹½ÍÑ¥Œ½É•±•…Í•Ì½‘½Ý¹±½…½ØÈ¸Ä¸À½9•ÑÝ½É­5½¹¥Ñ½ÈµA½ÉÑ…‰±”¹é¥Àˆ°½ÕÐÕ¹ÑÉÕÍÑ•‘UÁ‘…Ñ•UÉ¤¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÕÁ‘…Ñ•ÉI•±•…Í•I½ÕÑ¥¹œ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÕÁ‘…Ñ•ÈÉ•±•…Í”…ÍÍ•ÐÉ½ÕÑ¥¹œð€ˆ€¬€¡ÕÁ‘…Ñ•ÉI•±•…Í•I½ÕÑ¥¹œ€ü€‰Á½ÉÑ…‰±”ÕÁ‘…Ñ•ÌÕÍ”Ñ¡¥ÌÉ•Á½Í¥Ñ½ÉäÌ!QQALÉ•±•…Í”…ÍÍ•Ðì½¹±äÑ¡”ÕÁ‘…Ñ”µ…¹¥™•ÍÐÕÍ•Ì¥ÑÌÑÉÕÍÑ•É…ÜÍ½ÕÉ”ˆ€è€‰É•±•…Í”…ÍÍ•ÐUI0½È!QQAL¡½ÍÐÙ…±¥‘…Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰åÑ•mt¡…Í¡%¹ÁÕÐ€ô¹½‘¥¹œ¹M%$¹•Ñ	åÑ•Ì ‰…‰Œˆ¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œ­¹½Ý¹!…Í ì4(€€€€€€€€€€€ÕÍ¥¹œ€¡5•µ½ÉåMÑÉ•…´¡…Í¡MÑÉ•…´€ô¹•Ü5•µ½ÉåMÑÉ•…´¡¡…Í¡%¹ÁÕÐ¤¤­¹½Ý¹!…Í €ôÕÑ½UÁ‘…Ñ•È¹½µÁÕÑ•M¡„ÈÔØ¡¡…Í¡MÑÉ•…´¤ì4(€€€€€€€€€€€‰½½°ÕÁ‘…Ñ•!…Í¡½ÉÉ•Ð€ô­¹½Ý¹!…Í €ôô€‰‰„ÜàÄÙ‰˜á˜ÀÅ™•„ÐÄÐÄÐÁ‘”Õ‘…”ÈÈÈÍˆÀÀÌØÅ„ÌäØÄÜÝ„åˆÐÄÁ™˜ØÅ˜ÈÀÀÄÕ…ˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÕÁ‘…Ñ•!…Í¡½ÉÉ•Ð€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÕÁ‘…Ñ•ÈM!´ÈÔØÙ•É¥™¥…Ñ¥½¸ð€ˆ€¬€¡ÕÁ‘…Ñ•!…Í¡½ÉÉ•Ð€ü€‰µ…Ñ¡•ÌÑ¡”ÁÕ‰±¥Í¡•ÍÑ…¹‘…ÉÑ•ÍÐÙ•Ñ½Èˆ€è€‰M!´ÈÔØµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€ÍÑÉ¥¹mtÕ¹ÑÉ…¹Í±…Ñ•‘I•Á½ÉÑ1…‰•±Ì€ô¹•ÜÍÑÉ¥¹mtì€‰…Ñ•Ý…äˆ°€ˆµ•‘¥…¸€ˆ°€‰©¥ÑÑ•Èˆ°€‰¸½„ˆ°€‰ÍÕ•ÍÌ½…ÑÑ•µÁÑÌˆ°€‰¹¼ÍÕ•ÍÍ™Õ°Í…µÁ±•Ìˆô4(€€€€€€€€€€€€€€€€¹]¡•É”¡‘•±•…Ñ”¡ÍÑÉ¥¹œ•¹±¥Í¡Q•áÐ¤ìÉ•ÑÕÉ¸É½µ…¹¥…¹I•Á½ÉÐ¹%¹‘•á=˜¡•¹±¥Í¡Q•áÐ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€Àìô¤¹Q½ÉÉ…ä ¤ì4(€€€€€€€€€€€‰½½°É½µ…¹¥…¹I•Á½ÉÑ1½…±¥é•€ôÕ¹ÑÉ…¹Í±…Ñ•‘I•Á½ÉÑ1…‰•±Ì¹1•¹Ñ €ôô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡É½µ…¹¥…¹I•Á½ÉÑ1½…±¥é•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðI½µ…¹¥…¸É•Á½ÉÐ±½…±¥é…Ñ¥½¸ð€ˆ€¬€¡É½µ…¹¥…¹I•Á½ÉÑ1½…±¥é•€ü€‰ÍÑ…Ñ¥ÍÑ¥Ì…¹•¹‘Á½¥¹ÐÍÕµµ…É¥•Ì‘¼¹½Ð±•…¬¹±¥Í ±…‰•±Ìˆ€è€‰Õ¹ÑÉ…¹Í±…Ñ•±…‰•±Ìè€ˆ€¬MÑÉ¥¹œ¹)½¥¸ ˆ°€ˆ°Õ¹ÑÉ…¹Í±…Ñ•‘I•Á½ÉÑ1…‰•±Ì¤¤¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œÉ½µ…¹¥…¹1½…‘I•Á½ÉÐ€ô¥…¹½ÍÑ¥¹¥¹”¹¹…±åé”¡±½…‘]¥¹‘½Ü°ÁÁ1…¹Õ…”¹I½µ…¹¥…¸¤ì4(€€€€€€€€€€€ÍÑÉ¥¹mtÕ¹ÑÉ…¹Í±…Ñ•‘1½…‘1…‰•±Ì€ô¹•ÜÍÑÉ¥¹mtì€‰…Ñ•Ý…äˆ°€ˆµ•‘¥…¸€ˆ°€‰©¥ÑÑ•Èˆ°€‰¸½„ˆ°€‰ÍÕ•ÍÌ½…ÑÑ•µÁÑÌˆ°€‰¹¼ÍÕ•ÍÍ™Õ°Í…µÁ±•Ìˆô4(€€€€€€€€€€€€€€€€¹]¡•É”¡‘•±•…Ñ”¡ÍÑÉ¥¹œ•¹±¥Í¡Q•áÐ¤ìÉ•ÑÕÉ¸É½µ…¹¥…¹1½…‘I•Á½ÉÐ¹%¹‘•á=˜¡•¹±¥Í¡Q•áÐ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€Àìô¤¹Q½ÉÉ…ä ¤ì4(€€€€€€€€€€€‰½½°É½µ…¹¥…¹1½…‘1½…±¥é•€ôÕ¹ÑÉ…¹Í±…Ñ•‘1½…‘1…‰•±Ì¹1•¹Ñ €ôô€À€˜˜É½µ…¹¥…¹1½…‘I•Á½ÉÐ¹½¹Ñ…¥¹Ì ‰5•‘¥…¹„É½ÕÑ•ÉÕ±Õ¤ˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡É½µ…¹¥…¹1½…‘1½…±¥é•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðI½µ…¹¥…¸±½…½µÁ…É¥Í½¸±½…±¥é…Ñ¥½¸ð€ˆ€¬€¡É½µ…¹¥…¹1½…‘1½…±¥é•€ü€‰…Ñ¥Ù”…¹ÅÕ¥•ÐÁ•É¥½±…‰•±Ì…É”I½µ…¹¥…¸ˆ€è€‰Õ¹ÑÉ…¹Í±…Ñ•±½…É•Á½ÉÐÑ•áÐè€ˆ€¬MÑÉ¥¹œ¹)½¥¸ ˆ°€ˆ°Õ¹ÑÉ…¹Í±…Ñ•‘1½…‘1…‰•±Ì¤¤¤ì4(€€€€€€€€€€€‰½½°Á­”€ô¡…ÑÁÑA±…¹±¥•¹Ð¹É•…Ñ•½‘•¡…±±•¹” ‰‘	©™Ñ)•hÑY@µµäÉ,ÈÝÕ¡‰U)TÅÀÅÉ}Ý\Å]=©a¬ˆ¤€ôô€‰å5•±¡½„É=ÝÙÉ5Q)Õ!…½•,ÅÐáUI]‰Õ)MÍÑÜµ4ˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Á­”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðA-LÈÔØð€ˆ€¬€¡Á­”€ü€‰I¡…±±•¹”Ù•Ñ½Èµ…Ñ¡•Ìˆ€è€‰¡…±±•¹”µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°±½½Á‰…­…±±‰…¬€ô™…±Í”ì4(€€€€€€€€€€€ÍÑÉ¥¹œ±½½Á‰…­ÉÉ½È€ô€ˆˆì4(€€€€€€€€€€€ÑÉäì±½½Á‰…­…±±‰…¬€ô¡…ÑÁÑA±…¹±¥•¹Ð¹M•±™Q•ÍÑ1½½Á‰…­…±±‰…¬ ¤ìô4(€€€€€€€€€€€…Ñ €¡á•ÁÑ¥½¸•á•ÁÑ¥½¸¤ì±½½Á‰…­ÉÉ½È€ô•á•ÁÑ¥½¸¹5•ÍÍ…”ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡±½½Á‰…­…±±‰…¬€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð=ÕÑ ±½½Á‰…¬…±±‰…¬ð€ˆ€¬€¡±½½Á‰…­…±±‰…¬€ü€‰±½…°…±±‰…¬É••¥Ù•…¹Á…ÉÍ•ˆ€è€‰±½…°…±±‰…¬™…¥±•è€ˆ€¬±½½Á‰…­ÉÉ½È¤¤ì4(€€€€€€€€€€€‰½½°Á•¹‘¥¹±¥•¹Ñ%‘I•Ñ…¥¹•€ô¡…ÑÁÑA±…¹±¥•¹Ð¹I•Í½±Ù•%ÍÍÕ•‘±¥•¹Ñ%¡¹Õ±°°€‰¥ÍÍÕ•µ±¥•¹Ðˆ°€‰¹•Üµ…±±‰…¬µ±¥•¹Ðˆ¤€ôô€‰¥ÍÍÕ•µ±¥•¹Ðˆ€˜˜4(€€€€€€€€€€€€€€€¡…ÑÁÑA±…¹±¥•¹Ð¹I•Í½±Ù•%ÍÍÕ•‘±¥•¹Ñ% ‰Í…Ù•µ±¥•¹Ðˆ°€‰Á•¹‘¥¹œµ±¥•¹Ðˆ°€‰…±±‰…¬µ±¥•¹Ðˆ¤€ôô€‰Í…Ù•µ±¥•¹Ðˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Á•¹‘¥¹±¥•¹Ñ%‘I•Ñ…¥¹•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð=ÕÑ ±¥•¹ÐÉ•¥ÍÑÉ…Ñ¥½¸É•ÑÉäð€ˆ€¬€¡Á•¹‘¥¹±¥•¹Ñ%‘I•Ñ…¥¹•€ü€‰Í…Ù•É•¥ÍÑÉ…Ñ¥½¸%Ý¥¹Ì½¸É•ÑÉäˆ€è€‰É•ÑÉäÉ•¥ÍÑÉ…Ñ¥½¸%Í•±•Ñ¥½¸™…¥±•ˆ¤¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œ¥¹Ù…±¥‘É…¹Ñ5•ÍÍ…”€ô¡…ÑÁÑA±…¹±¥•¹Ð¹	Õ¥±‘M¥¹%¹…¥±ÕÉ•5•ÍÍ…” ‰¥¹Ù…±¥‘}É…¹Ðˆ°€‰•á¡…¹¥¹œÑ¡”…ÕÑ¡½É¥é…Ñ¥½¸½‘”ˆ°€ˆ¡!QQ@€ÐÀÀì=ÕÑ •ÉÉ½Èè¥¹Ù…±¥‘}É…¹Ð¤ˆ¤ì4(€€€€€€€€€€€‰½½°…Ñ¥½¹…‰±•%¹Ù…±¥‘É…¹Ð€ô¥¹Ù…±¥‘É…¹Ñ5•ÍÍ…”¹%¹‘•á=˜ ‰™É•Í Í¥¸µ¥¸ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€À€˜˜4(€€€€€€€€€€€€€€€¥¹Ù…±¥‘É…¹Ñ5•ÍÍ…”¹%¹‘•á=˜ ‰­•ÁÐˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€À€˜˜4(€€€€€€€€€€€€€€€¥¹Ù…±¥‘É…¹Ñ5•ÍÍ…”¹%¹‘•á=˜ ‰•áÁ¥É•½ÈÝ…Ì…±É•…‘äÕÍ•ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€ð€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…Ñ¥½¹…‰±•%¹Ù…±¥‘É…¹Ð€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð=ÕÑ ¥¹Ù…±¥‘}É…¹ÐÉ•½Ù•Éäð€ˆ€¬€¡…Ñ¥½¹…‰±•%¹Ù…±¥‘É…¹Ð€ü€‰É•ÑÉäÕ¥‘…¹”ÁÉ•Í•ÉÙ•ÌÉ•¥ÍÑÉ…Ñ¥½¸ˆ€è€‰¥¹Ù…±¥‘}É…¹ÐÉ•ÑÉäÕ¥‘…¹”µ¥ÍÍ¥¹œˆ¤¤ì4(€€€€€€€€€€€‰½½°É•ÅÕ•ÍÑ%‘M…¹¥Ñ¥é•€ô¡…ÑÁÑA±…¹±¥•¹Ð¹M…¹¥Ñ¥é•I•ÅÕ•ÍÑ% ‰É•Å}	´ÄÈÌˆ¤€ôô€‰É•Å}	´ÄÈÌˆ€˜˜4(€€€€€€€€€€€€€€€¡…ÑÁÑA±…¹±¥•¹Ð¹M…¹¥Ñ¥é•I•ÅÕ•ÍÑ% ‰É•Å}	íÍ•É•Ðˆ¤€ôô¹Õ±°ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡É•ÅÕ•ÍÑ%‘M…¹¥Ñ¥é•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð=ÕÑ É•ÅÕ•ÍÐ%‘¥ÍÁ±…äð€ˆ€¬€¡É•ÅÕ•ÍÑ%‘M…¹¥Ñ¥é•€ü€‰Í…™”É•ÅÕ•ÍÐ%ÌÉ•Ñ…¥¹•ì½Ñ¡•ÈÑ•áÐÉ•©•Ñ•ˆ€è€‰É•ÅÕ•ÍÐ%Í…¹¥Ñ¥é…Ñ¥½¸™…¥±•ˆ¤¤ì4(€€€€€€€€€€€Q•ÍÑ=¥‘Œ¡É•ÍÕ±ÑÌ¤ì4(€€€€€€€€€€€%1¥ÍÐñM…µÁ±”øÁÉ¥Ù…åM…µÁ±•Ì€ô!•…±Ñ¡å]¥¹‘½Ü ¤ì4(€€€€€€€€€€€ÁÉ¥Ù…åM…µÁ±•ÍlÁt¹%ÁØÙQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸øì¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”%AØØˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆôôì4(€€€€€€€€€€€ÁÉ¥Ù…åM…µÁ±•ÍlÁt¹]¥™¥¡…¹¹•°€ô€ÐÐìÁÉ¥Ù…åM…µÁ±•ÍlÁt¹]¥™¥	…¹€ô€ˆÔ!èˆìÁÉ¥Ù…åM…µÁ±•ÍlÁt¹]¥™¥I…‘¥½QåÁ”€ô€ˆàÀÈ¸ÄÅ…àˆì4(€€€€€€€€€€€ÁÉ¥Ù…åM…µÁ±•ÍlÁt¹]¥™¥I••¥Ù•I…Ñ•5‰ÁÌ€ô€ÄÈÀÄìÁÉ¥Ù…åM…µÁ±•ÍlÁt¹]¥™¥QÉ…¹Íµ¥ÑI…Ñ•5‰ÁÌ€ô€äØÀì4(€€€€€€€€€€€ÁÉ¥Ù…åM…µÁ±•ÍlÁt¹Ù•¹ÑÌ€ô€‰]¥¹‘½ÝÍ]¥™¥¥Í½¹¹•Ñ•èÈí]¥¹‘½ÝÍ¡Á%ÍÍÕ”èÄí]¥™¥•ÍÍA½¥¹Ñ¡…¹•í5åAÉ¥Ù…Ñ•]¥™¤í]¥¹‘½ÝÍI…Ý5•ÍÍ…”éÍ•É•Ðˆì4(€€€€€€€€€€€ÍÑÉ¥¹œÍÕµµ…Éä€ô¡…ÑÁÑA±…¹±¥•¹Ð¹	Õ¥±‘É•…Ñ•‘MÕµµ…Éä¡ÁÉ¥Ù…åM…µÁ±•Ì°ÁÁ1…¹Õ…”¹¹±¥Í ¤ì4(€€€€€€€€€€€‰½½°Í…¹¥Ñ¥é•€ôÍÕµµ…Éä¹%¹‘•á=˜ ˆÄäÈ¸À¸È¸ÐÔˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€ð€À€˜˜ÍÕµµ…Éä¹%¹‘•á=˜ ‰5åAÉ¥Ù…Ñ•]¥™¤ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€ð€À€˜˜4(€€€€€€€€€€€€€€€ÍÕµµ…Éä¹%¹‘•á=˜ ˆÄ¸Ä¸Ä¸Äˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€ð€À€˜˜ÍÕµµ…Éä¹%¹‘•á=˜ ˆà¸à¸à¸àˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€ð€À€˜˜4(€€€€€€€€€€€€€€€ÍÕµµ…Éä¹%¹‘•á=˜ ˆÈØÀØèÐÜÀÀèÐÜÀÀèèÄÄÄÄˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€ð€À€˜˜ÍÕµµ…Éä¹%¹‘•á=˜ ‰µ	µµµµˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€ð€À€˜˜4(€€€€€€€€€€€€€€€ÍÕµµ…Éä¹%¹‘•á=˜ ‰]¥¹‘½ÝÍI…Ý5•ÍÍ…”ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€ð€À€˜˜ÍÕµµ…Éä¹½¹Ñ…¥¹Ì ‰]¥¹‘½ÝÍ]¥™¥¥Í½¹¹•Ñ•èÈˆ¤€˜˜ÍÕµµ…Éä¹½¹Ñ…¥¹Ì ‰Ý¥™¥}¡…¹¹•°ôÐÐˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Í…¹¥Ñ¥é•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð$ÍÕµµ…ÉäÁÉ¥Ù…äð€ˆ€¬€¡Í…¹¥Ñ¥é•€ü€‰¹¼É…Ü¹•ÑÝ½É¬¥‘•¹Ñ¥™¥•ÉÌˆ€è€‰É…Ü¥‘•¹Ñ¥™¥•ÈÁÉ•Í•¹Ðˆ¤¤ì4(€€€€€€€€€€€ÁÉ¥Ù…åM…µÁ±•ÍmÁÉ¥Ù…åM…µÁ±•Ì¹½Õ¹Ð€´€Åt¹]¥™¥MÍ¥€ô€‰AÉ¥Ù…Ñ”Q•ÍÐ9•ÑÝ½É¬ˆì4(€€€€€€€€€€€ÁÉ¥Ù…åM…µÁ±•ÍmÁÉ¥Ù…åM…µÁ±•Ì¹½Õ¹Ð€´€Åt¹]¥™¥	ÍÍ¥€ô€‰µ	µµµµˆì4(€€€€€€€€€€€ÍÑÉ¥¹œÉ•Á½ÉÑAÉ•Ù¥•Ý•™…Õ±Ð€ôI•Á½ÉÑáÁ½ÉÑ½Éµ…ÑÑ•È¹	Õ¥±‘AÉ•Ù¥•Ü ‰‰…Í”É•Á½ÉÐˆ°ÁÉ¥Ù…åM…µÁ±•Ì°™…±Í”°ÁÁ1…¹Õ…”¹¹±¥Í ¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œÉ•Á½ÉÑAÉ•Ù¥•Ý¥Í±½Í•€ôI•Á½ÉÑáÁ½ÉÑ½Éµ…ÑÑ•È¹	Õ¥±‘AÉ•Ù¥•Ü ‰‰…Í”É•Á½ÉÐˆ°ÁÉ¥Ù…åM…µÁ±•Ì°ÑÉÕ”°ÁÁ1…¹Õ…”¹¹±¥Í ¤ì4(€€€€€€€€€€€‰½½°É•Á½ÉÑAÉ¥Ù…å…Ñ”€ôÉ•Á½ÉÑAÉ•Ù¥•Ý•™…Õ±Ð€ôô€‰‰…Í”É•Á½ÉÐˆ€˜˜É•Á½ÉÑAÉ•Ù¥•Ý¥Í±½Í•¹½¹Ñ…¥¹Ì ‰AÉ¥Ù…Ñ”Q•ÍÐ9•ÑÝ½É¬ˆ¤€˜˜É•Á½ÉÑAÉ•Ù¥•Ý¥Í±½Í•¹½¹Ñ…¥¹Ì ‰µ	µµµµˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡É•Á½ÉÑAÉ¥Ù…å…Ñ”€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÉ•Á½ÉÐ•áÁ½ÉÐ¥‘•¹Ñ¥™¥•È‘¥Í±½ÍÕÉ”ð€ˆ€¬€¡É•Á½ÉÑAÉ¥Ù…å…Ñ”€ü€‰¥‘•¹Ñ¥™¥•ÉÌ¡¥‘‘•¸‰ä‘•™…Õ±Ð…¹É•Ù•…±•½¹±ä‰ä•áÁ±¥¥ÐÁÉ•Ù¥•Ü¡½¥”ˆ€è€‰É•Á½ÉÐ¥‘•¹Ñ¥™¥•È‘¥Í±½ÍÕÉ”Á½±¥ä™…¥±•ˆ¤¤ì4(€€€€€€€€€€€¥Ñ¥½¹…ÉäñÍÑÉ¥¹œ°½‰©•Ðø…¥A…å±½…€ô¡…ÑÁÑA±…¹±¥•¹Ð¹É•…Ñ•I•ÍÁ½¹Í•ÍA…å±½… ‰Ñ•ÍÐµµ½‘•°ˆ°4(€€€€€€€€€€€€€€€¹•Ü¥Ñ¥½¹…ÉäñÍÑÉ¥¹œ°½‰©•Ðøìì€‰É½±”ˆ°€‰‘•Ù•±½Á•Èˆô°ì€‰½¹Ñ•¹Ðˆ°€‰¥¹ÍÑÉÕÑ¥½¹Ìˆôô°4(€€€€€€€€€€€€€€€¹•Ü¥Ñ¥½¹…ÉäñÍÑÉ¥¹œ°½‰©•Ðøìì€‰É½±”ˆ°€‰ÕÍ•Èˆô°ì€‰½¹Ñ•¹Ðˆ°ÍÕµµ…Éäôô¤ì4(€€€€€€€€€€€‰½½°¹½MÑ½É•MÑÉ•…µ¥¹œ€ô…¥A…å±½…¹½¹Ñ…¥¹Í-•ä ‰ÍÑ½É”ˆ¤€˜˜…¥A…å±½…‘l‰ÍÑ½É”‰t¹ÅÕ…±Ì¡™…±Í”¤€˜˜…¥A…å±½…¹½¹Ñ…¥¹Í-•ä ‰ÍÑÉ•…´ˆ¤€˜˜…¥A…å±½…‘l‰ÍÑÉ•…´‰t¹ÅÕ…±Ì¡ÑÉÕ”¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡¹½MÑ½É•MÑÉ•…µ¥¹œ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðI•ÍÁ½¹Í•ÌÁÉ¥Ù…ä™±…Ìð€ˆ€¬€¡¹½MÑ½É•MÑÉ•…µ¥¹œ€ü€‰ÍÑ½É”õ™…±Í”…¹ÍÑÉ•…´õÑÉÕ”ˆ€è€‰É•ÅÕ¥É•É•ÅÕ•ÍÐ™±…Ìµ¥ÍÍ¥¹œˆ¤¤ì4(€€€€€€€€€€€‰½½°…¥¹‘Á½¥¹ÑÌ€ô¥AÉ½Ù¥‘•É±¥•¹Ð¹•Ñ¹‘Á½¥¹Ð¡¥AÉ½Ù¥‘•È¹=±±…µ„¤€ôô€‰¡ÑÑÀè¼¼ÄÈÜ¸À¸À¸ÄèÄÄÐÌÐ½…Á¤½¡…Ðˆ€˜˜4(€€€€€€€€€€€€€€€¥AÉ½Ù¥‘•É±¥•¹Ð¹•Ñ¹‘Á½¥¹Ð¡¥AÉ½Ù¥‘•È¹•µ¥¹¤¤¹MÑ…ÉÑÍ]¥Ñ  ‰¡ÑÑÁÌè¼½•¹•É…Ñ¥Ù•±…¹Õ…”¹½½±•…Á¥Ì¹½´¼ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€˜˜4(€€€€€€€€€€€€€€€¥AÉ½Ù¥‘•É±¥•¹Ð¹•Ñ¹‘Á½¥¹Ð¡¥AÉ½Ù¥‘•È¹É½Ä¤€ôô€‰¡ÑÑÁÌè¼½…Á¤¹É½Ä¹½´½½Á•¹…¤½ØÄ½¡…Ð½½µÁ±•Ñ¥½¹Ìˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…¥¹‘Á½¥¹ÑÌ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð…±Ñ•É¹…Ñ”$ÁÉ½Ù¥‘•È•¹‘Á½¥¹ÑÌð€ˆ€¬€¡…¥¹‘Á½¥¹ÑÌ€ü€‰±½…°=±±…µ„…¹!QQAL±½ÕÁÉ½Ù¥‘•ÉÌ½¹™¥ÕÉ•ˆ€è€‰ÁÉ½Ù¥‘•È•¹‘Á½¥¹Ðµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°…¥AÉ½µÁÐ€ô¥AÉ½Ù¥‘•É±¥•¹Ð¹	Õ¥±‘AÉ½µÁÐ ‰…É•…Ñ”µ½¹±äµÑ•ÍÐˆ°ÁÁ1…¹Õ…”¹I½µ…¹¥…¸¤¹MÑ…ÉÑÍ]¥Ñ  ‰áÁ±…¥¸Ñ¡¥Ì¹•ÑÝ½É¬µµ½¹¥Ñ½É¥¹œÉ•Á½ÉÐ¥¸Á±…¥¸I½µ…¹¥…¸¸ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€˜˜4(€€€€€€€€€€€€€€€¥AÉ½Ù¥‘•É±¥•¹Ð¹	Õ¥±‘AÉ½µÁÐ ‰…É•…Ñ”µ½¹±äµÑ•ÍÐˆ°ÁÁ1…¹Õ…”¹¹±¥Í ¤¹½¹Ñ…¥¹Ì ‰…É•…Ñ”µ½¹±äµÑ•ÍÐˆ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…¥AÉ½µÁÐ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð…±Ñ•É¹…Ñ”$ÁÉ½µÁÐ±…¹Õ…”…¹É•Á½ÉÐð€ˆ€¬€¡…¥AÉ½µÁÐ€ü€‰±…¹Õ…”…¹…É•…Ñ•É•Á½ÉÐ¥¹±Õ‘•ˆ€è€‰ÁÉ½µÁÐ½¹Ñ•¹Ðµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°É•©•ÑÍ5¥ÍÍ¥¹±½Õ‘-•ä€ô™…±Í”ì4(€€€€€€€€€€€ÑÉäì¥AÉ½Ù¥‘•É±¥•¹Ð¹Y…±¥‘…Ñ”¡¹•Ü¥AÉ½Ù¥‘•ÉM•ÑÑ¥¹ÌìAÉ½Ù¥‘•È€ô¥AÉ½Ù¥‘•È¹É½Ä°5½‘•°€ô€‰Ñ•ÍÐµµ½‘•°ˆ°Á¥-•ä€ô€ˆˆô¤ìô4(€€€€€€€€€€€…Ñ €¡%¹Ù…±¥‘=Á•É…Ñ¥½¹á•ÁÑ¥½¸¤ìÉ•©•ÑÍ5¥ÍÍ¥¹±½Õ‘-•ä€ôÑÉÕ”ìô4(€€€€€€€€€€€‰½½°…•ÁÑÍ=±±…µ…]¥Ñ¡½ÕÑ-•ä€ôÑÉÕ”ì4(€€€€€€€€€€€ÑÉäì¥AÉ½Ù¥‘•É±¥•¹Ð¹Y…±¥‘…Ñ”¡¹•Ü¥AÉ½Ù¥‘•ÉM•ÑÑ¥¹ÌìAÉ½Ù¥‘•È€ô¥AÉ½Ù¥‘•È¹=±±…µ„°5½‘•°€ô€‰ÅÝ•¸ÌèÑˆˆ°Á¥-•ä€ô€ˆˆô¤ìô4(€€€€€€€€€€€…Ñ ì…•ÁÑÍ=±±…µ…]¥Ñ¡½ÕÑ-•ä€ô™…±Í”ìô4(€€€€€€€€€€€‰½½°ÁÉ½Ù¥‘•ÉY…±¥‘…Ñ¥½¸€ôÉ•©•ÑÍ5¥ÍÍ¥¹±½Õ‘-•ä€˜˜…•ÁÑÍ=±±…µ…]¥Ñ¡½ÕÑ-•äì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÁÉ½Ù¥‘•ÉY…±¥‘…Ñ¥½¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð…±Ñ•É¹…Ñ”$É•‘•¹Ñ¥…°Ù…±¥‘…Ñ¥½¸ð€ˆ€¬€¡ÁÉ½Ù¥‘•ÉY…±¥‘…Ñ¥½¸€ü€‰±½Õ­•äÉ•ÅÕ¥É•ì±½…°=±±…µ„­•ä¹½ÐÉ•ÅÕ¥É•ˆ€è€‰ÁÉ½Ù¥‘•ÈÉ•‘•¹Ñ¥…°Ù…±¥‘…Ñ¥½¸™…¥±•ˆ¤¤ì4(€€€€€€€€€€€‰½½°…¥I•ÍÁ½¹Í•A…ÉÍ¥¹œ€ô¥AÉ½Ù¥‘•É±¥•¹Ð¹A…ÉÍ•=±±…µ…I•ÍÁ½¹Í” ‰íp‰µ•ÍÍ…•pˆéíp‰½¹Ñ•¹Ñpˆép‰±½…°…¹ÍÝ•Ép‰õôˆ¤€ôô€‰±½…°…¹ÍÝ•Èˆ€˜˜4(€€€€€€€€€€€€€€€¥AÉ½Ù¥‘•É±¥•¹Ð¹A…ÉÍ••µ¥¹¥I•ÍÁ½¹Í” ‰íp‰…¹‘¥‘…Ñ•Ípˆémíp‰½¹Ñ•¹Ñpˆéíp‰Á…ÉÑÍpˆémíp‰Ñ•áÑpˆép‰•µ¥¹¤…¹ÍÝ•Ép‰õuõõuôˆ¤€ôô€‰•µ¥¹¤…¹ÍÝ•Èˆ€˜˜4(€€€€€€€€€€€€€€€¥AÉ½Ù¥‘•É±¥•¹Ð¹A…ÉÍ•=Á•¹¥½µÁ…Ñ¥‰±•I•ÍÁ½¹Í” ‰íp‰¡½¥•Ípˆémíp‰µ•ÍÍ…•pˆéíp‰½¹Ñ•¹Ñpˆép‰É½Ä…¹ÍÝ•Ép‰õõuôˆ¤€ôô€‰É½Ä…¹ÍÝ•Èˆì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…¥I•ÍÁ½¹Í•A…ÉÍ¥¹œ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð…±Ñ•É¹…Ñ”$É•ÍÁ½¹Í”Á…ÉÍ¥¹œð€ˆ€¬€¡…¥I•ÍÁ½¹Í•A…ÉÍ¥¹œ€ü€‰=±±…µ„°•µ¥¹¤°…¹É½ÄÉ•ÍÁ½¹Í”Í¡…Á•ÌÁ…ÉÍ•ˆ€è€‰ÁÉ½Ù¥‘•ÈÉ•ÍÁ½¹Í”Á…ÉÍ¥¹œµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°‘Á…Á¥M•ÑÑ¥¹ÍI½Õ¹‘QÉ¥À€ô™…±Í”ì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÍÑÉ¥¹œÑ•ÍÑM•ÑÑ¥¹Ì€ô€‰íp‰ÁÉ½Ù¥‘•Épˆép‰É½Åpˆ±p‰…Á¥-•åpˆép‰Ñ•ÍÐµÍ•É•Ñp‰ôˆì4(€€€€€€€€€€€€€€€‰åÑ•mtÁÉ½Ñ•Ñ•‘M•ÑÑ¥¹Ì€ô¥AÉ½Ù¥‘•É±¥•¹Ð¹AÉ½Ñ•ÑM•ÑÑ¥¹Ì¡Ñ•ÍÑM•ÑÑ¥¹Ì¤ì4(€€€€€€€€€€€€€€€‘Á…Á¥M•ÑÑ¥¹ÍI½Õ¹‘QÉ¥À€ô¹½‘¥¹œ¹UQà¹•ÑMÑÉ¥¹œ¡ÁÉ½Ñ•Ñ•‘M•ÑÑ¥¹Ì¤€„ôÑ•ÍÑM•ÑÑ¥¹Ì€˜˜¥AÉ½Ù¥‘•É±¥•¹Ð¹U¹ÁÉ½Ñ•ÑM•ÑÑ¥¹Ì¡ÁÉ½Ñ•Ñ•‘M•ÑÑ¥¹Ì¤€ôôÑ•ÍÑM•ÑÑ¥¹Ìì4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ì‘Á…Á¥M•ÑÑ¥¹ÍI½Õ¹‘QÉ¥À€ô™…±Í”ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡‘Á…Á¥M•ÑÑ¥¹ÍI½Õ¹‘QÉ¥À€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð$Í•ÑÑ¥¹ÌAA$ÁÉ½Ñ•Ñ¥½¸ð€ˆ€¬€¡‘Á…Á¥M•ÑÑ¥¹ÍI½Õ¹‘QÉ¥À€ü€‰Á•ÈµÕÍ•È•¹ÉåÁÑ•Í•ÑÑ¥¹ÌÉ½Õ¹ÑÉ¥Àˆ€è€‰Í•ÑÑ¥¹Ì•¹ÉåÁÑ¥½¸É½Õ¹ÑÉ¥À™…¥±•ˆ¤¤ì4(€€€€€€€€€€€1…Ñ•¹åMÑ…Ñ¥ÍÑ¥Ì±…Ñ•¹åMÑ…ÑÌ€ô1…Ñ•¹åMÑ…Ñ¥ÍÑ¥Ì¹…±Õ±…Ñ”¡¹•Ü‘½Õ‰±”ýmtì€ÄÀ°€ÈÀ°¹Õ±°°€ÐÀ°€ÔÀô¤ì4(€€€€€€€€€€€‰½½°É½‰ÕÍÑ1…Ñ•¹åMÑ…ÑÌ€ô±…Ñ•¹åMÑ…ÑÌ¹½Õ¹Ð€ôô€Ð€˜˜±…Ñ•¹åMÑ…ÑÌ¹5¥¹¥µÕ´€ôô€ÄÀ€˜˜±…Ñ•¹åMÑ…ÑÌ¹5•‘¥…¸€ôô€ÌÀ€˜˜±…Ñ•¹åMÑ…ÑÌ¹@äÔ€ôô€ÔÀ€˜˜±…Ñ•¹åMÑ…ÑÌ¹5…á¥µÕ´€ôô€ÔÀ€˜˜±…Ñ•¹åMÑ…ÑÌ¹)¥ÑÑ•È€ôô€ÄÀì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡É½‰ÕÍÑ1…Ñ•¹åMÑ…ÑÌ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð±…Ñ•¹äÁ•É•¹Ñ¥±”…¹©¥ÑÑ•È…±Õ±…Ñ¥½¹Ìð€ˆ€¬€¡É½‰ÕÍÑ1…Ñ•¹åMÑ…ÑÌ€ü€‰µ•‘¥…¸½ÀäÔ…¹…Àµ…Ý…É”©¥ÑÑ•Èµ…Ñ ­¹½Ý¸Ù…±Õ•Ìˆ€è€‰±…Ñ•¹äÍÑ…Ñ¥ÍÑ¥Ìµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œÍÑ…ÑÍI•Á½ÉÐ€ô¥…¹½ÍÑ¥¹¥¹”¹¹…±åé”¡¹•Ü1¥ÍÐñM…µÁ±”øì!•…±Ñ¡å]¥¹‘½Ü ¥lÁt°!•…±Ñ¡å]¥¹‘½Ü ¥lÅtô°ÁÁ1…¹Õ…”¹¹±¥Í ¤ì4(€€€€€€€€€€€‰½½°É•Á½ÉÑ%¹±Õ‘•ÍMÑ…ÑÌ€ôÍÑ…ÑÍI•Á½ÉÐ¹%¹‘•á=˜ ‰µ•‘¥…¸ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€À€˜˜ÍÑ…ÑÍI•Á½ÉÐ¹%¹‘•á=˜ ‰ÀäÔˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€À€˜˜ÍÑ…ÑÍI•Á½ÉÐ¹%¹‘•á=˜ ‰©¥ÑÑ•Èˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡É•Á½ÉÑ%¹±Õ‘•ÍMÑ…ÑÌ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð±½…°É•Á½ÉÐ±…Ñ•¹äÍÑ…Ñ¥ÍÑ¥Ìð€ˆ€¬€¡É•Á½ÉÑ%¹±Õ‘•ÍMÑ…ÑÌ€ü€‰Á•É•¹Ñ¥±•Ì…¹©¥ÑÑ•È¥¹±Õ‘•ˆ€è€‰±…Ñ•¹äÍÑ…Ñ¥ÍÑ¥Ìµ¥ÍÍ¥¹œˆ¤¤ì4(€€€€€€€€€€€‰½½°É…Ñ•…±Õ±…Ñ¥½¸€ô9•ÑÝ½É­AÉ½‰”¹…±Õ±…Ñ•5•…‰¥ÑÍA•ÉM•½¹ ÈÀÀÀÀÀÀ°€ÄÀÀÀÀÀÀ°€Ä¤€ôô€à¸À€˜˜4(€€€€€€€€€€€€€€€€…9•ÑÝ½É­AÉ½‰”¹…±Õ±…Ñ•5•…‰¥ÑÍA•ÉM•½¹ ÄÀÀ°€ÈÀÀ°€Ä¤¹!…ÍY…±Õ”€˜˜4(€€€€€€€€€€€€€€€€…9•ÑÝ½É­AÉ½‰”¹…±Õ±…Ñ•5•…‰¥ÑÍA•ÉM•½¹ ÈÀÀ°€ÄÀÀ°€À¤¹!…ÍY…±Õ”ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡É…Ñ•…±Õ±…Ñ¥½¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÁ…ÍÍ¥Ù”¹•ÑÝ½É¬ÑÉ…™™¥ŒÉ…Ñ•Ìð€ˆ€¬€¡É…Ñ•…±Õ±…Ñ¥½¸€ü€‰5‰ÁÌ½¹Ù•ÉÍ¥½¸…¹½Õ¹Ñ•ÈÉ•Í•ÑÌ¡…¹‘±•ˆ€è€‰ÑÉ…™™¥ŒÉ…Ñ”…±Õ±…Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€‰½½°ÍÙM¡•µ„€ôÍÙ1½•È¹!•…‘•É5…Ñ¡•Ì ‰qÕˆ€¬€‰Q¥µ•ÍÑ…µÁ1½…°±]¥™¥MÑ…Ñ”±]¥™¥M¥¹…±A•É•¹Ð±]¥™¥¡…¹¹•°±]¥™¥	…¹±]¥™¥I…‘¥½QåÁ”±]¥™¥I••¥Ù•I…Ñ•5‰ÁÌ±]¥™¥QÉ…¹Íµ¥ÑI…Ñ•5‰ÁÌ±]¥™¥M¥¹…±M½ÕÉ”±]¥™¥M¥¹…±AÉ•¥Í¥½¸±]¥™¥¡…¹¹•±M½ÕÉ”±]¥™¥¡…¹¹•±AÉ•¥Í¥½¸±]¥™¥	…¹‘M½ÕÉ”±]¥™¥	…¹‘AÉ•¥Í¥½¸±]¥™¥I…‘¥½M½ÕÉ”±]¥™¥I…‘¥½AÉ•¥Í¥½¸±]¥™¥I…Ñ•M½ÕÉ”±]¥™¥I…Ñ•AÉ•¥Í¥½¸±Ñ¥Ù•%¹Ñ•É™…•QåÁ”±…Ñ•Ý…åA¥¹MÑ…ÑÕÌ±…Ñ•Ý…å1…Ñ•¹å5Ì±…Ñ•Ý…å%µÁ9½¹I•ÍÁ½¹Í•AÑI½±±¥¹œØÁÌ±%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ±%¹Ñ•É¹•Ñ%ÁØÑ1…Ñ•¹å5Ì±%¹Ñ•É¹•Ñ%ÁØÑ%µÁ9½¹I•ÍÁ½¹Í•AÑI½±±¥¹œØÁÌ±%¹Ñ•É¹•Ñ%ÁØÑQ…É•ÑÌ±%¹Ñ•É¹•Ñ%ÁØÑQ…É•ÑÍMÕ••‘•±%¹Ñ•É¹•Ñ%ÁØÑQ…É•ÑÍÑÑ•µÁÑ•±%¹Ñ•É¹•Ñ%ÁØÙ1…Ñ•¹å5Ì±%¹Ñ•É¹•Ñ%ÁØÙQ…É•ÑÌ±%¹Ñ•É¹•Ñ%ÁØÙQ…É•ÑÍMÕ••‘•±%¹Ñ•É¹•Ñ%ÁØÙQ…É•ÑÍÑÑ•µÁÑ•±!ÑÑÁÍMÑ…ÑÕÌ±!ÑÑÁÍ1…Ñ•¹å5Ì±!ÑÑÁÍ¹‘Á½¥¹ÑÌ±!ÑÑÁÍMÕ••‘•±!ÑÑÁÍÑÑ•µÁÑ•±!ÑÑÁÍUÍ•‘]¥¹‘½ÝÍAÉ½áä±…ÁÑ¥Ù•A½ÉÑ…±MÕÍÁ•Ñ•±¹ÍMÑ…ÑÕÌ±¹Í1…Ñ•¹å5Ì±¹Í¹‘Á½¥¹ÑÌ±¹ÍMÕ••‘•±¹ÍÑÑ•µÁÑ•±½¹¹•Ñ¥Ù¥Ñä±Ù•¹ÑÌ±]¥¹‘½ÝÍÙ•¹Ñ•ÍÌ±]¥¹‘½ÝÍÙ•¹Ñ5…É­•ÉÌ±9•ÑÝ½É­½Ý¹±½…‘5‰ÁÌ±9•ÑÝ½É­UÁ±½…‘5‰ÁÌˆ¤€˜˜4(€€€€€€€€€€€€€€€€…ÍÙ1½•È¹!•…‘•É5…Ñ¡•Ì ‰Q¥µ•ÍÑ…µÁ1½…°±]¥™¥MÑ…Ñ”±Ù•¹ÑÌˆ¤ì4(€€€€€€€€€€€M…µÁ±”ÍÙAÉ¥Ù…ä€ô	…Í•M…µÁ±” ¤ì4(€€€€€€€€€€€ÍÙAÉ¥Ù…ä¹%¹Ñ•É¹•ÑQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸øì¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”ˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆôôì4(€€€€€€€€€€€ÍÙAÉ¥Ù…ä¹%ÁØÙQ…É•ÑI•ÍÕ±ÑÌ€ô¹•Ü1¥ÍÐñ%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸øì¹•Ü%¹Ñ•É¹•ÑQ…É•Ñ=‰Í•ÉÙ…Ñ¥½¸ì9…µ”€ô€‰±½Õ‘™±…É”%AØØˆ°MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆôôì4(€€€€€€€€€€€ÍÑÉ¥¹œÍÙI½Ü€ôÍÙ1½•È¹½Éµ…ÑM…µÁ±•I½Ü¡ÍÙAÉ¥Ù…ä¤ì4(€€€€€€€€€€€ÍÙM¡•µ„€ôÍÙM¡•µ„€˜˜ÍÙ1½•È¹ÍÙ½±Õµ¹½Õ¹Ð€ôôÍÙI½Ü¹MÁ±¥Ð œ°œ¤¹1•¹Ñ €˜˜4(€€€€€€€€€€€€€€€ÍÙI½Ü¹%¹‘•á=˜ ˆÄ¸Ä¸Ä¸Äˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€ð€À€˜˜ÍÙI½Ü¹%¹‘•á=˜ ˆÈØÀØèÐÜÀÀèÐÜÀÀèèÄÄÄÄˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€ð€À€˜˜4(€€€€€€€€€€€€€€€ÍÙI½Ü¹%¹‘•á=˜ ‰AÉ¥Ù…Ñ•9•ÑÝ½É¬ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€ð€À€˜˜ÍÙI½Ü¹%¹‘•á=˜ ‰µ	µµµµˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤€ð€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÍÙM¡•µ„€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðMXÍ¡•µ„µ¥É…Ñ¥½¸Õ…Éð€ˆ€¬€¡ÍÙM¡•µ„€ü€‰¹•ÜÍ¡•µ„É•½¹¥é•ì½±™¥±”Ý¥±°‰”É½Ñ…Ñ•¥¹Ñ…Ðˆ€è€‰MXÍ¡•µ„Õ…É™…¥±•ˆ¤¤ì4(4(€€€€€€€€€€€…Ñ•Q¥µ•=™™Í•Ð¡¥ÍÑ½ÉåMÑ…ÉÐ€ô¹•Ü…Ñ•Q¥µ•=™™Í•Ð ÈÀÈØ°€Ä°€Ä°€À°€À°€À°Q¥µ•MÁ…¸¹i•É¼¤ì4(€€€€€€€€€€€1¥ÍÐñ½¹¹•Ñ¥½¹%¹¥‘•¹ÐøÉ½ÕÁ•‘!¥ÍÑ½Éä€ô½¹¹•Ñ¥½¹!¥ÍÑ½ÉåI•…‘•È¹	Õ¥±‘%¹¥‘•¹ÑÌ¡¹•Ü½¹¹•Ñ¥½¹!¥ÍÑ½ÉåM…µÁ±•mt4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü½¹¹•Ñ¥½¹!¥ÍÑ½ÉåM…µÁ±”ìQ¥µ•ÍÑ…µÀ€ô¡¥ÍÑ½ÉåMÑ…ÉÐ¹‘‘M•½¹‘Ì ÄÀ¤°MÑ…Ñ”€ô€‰=,ˆô°4(€€€€€€€€€€€€€€€¹•Ü½¹¹•Ñ¥½¹!¥ÍÑ½ÉåM…µÁ±”ìQ¥µ•ÍÑ…µÀ€ô¡¥ÍÑ½ÉåMÑ…ÉÐ¹‘‘M•½¹‘Ì Ô¤°MÑ…Ñ”€ô€‰•É…‘•ˆ°Ù•¹ÑÌ€ô€‰9M…¥±ÕÉ”ˆô°4(€€€€€€€€€€€€€€€¹•Ü½¹¹•Ñ¥½¹!¥ÍÑ½ÉåM…µÁ±”ìQ¥µ•ÍÑ…µÀ€ô¡¥ÍÑ½ÉåMÑ…ÉÐ°MÑ…Ñ”€ô€‰=ÕÑ…•MÕÍÁ•Ñ•ˆ°…Ñ•Ý…å5Ì€ô€ÄÈô4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€‰½½°¡¥ÍÑ½ÉåÉ½ÕÁÍI•½Ù•Éä€ôÉ½ÕÁ•‘!¥ÍÑ½Éä¹½Õ¹Ð€ôô€Ä€˜˜É½ÕÁ•‘!¥ÍÑ½ÉålÁt¹MÑ…Ñ”€ôô€‰=ÕÑ…•MÕÍÁ•Ñ•ˆ€˜˜É½ÕÁ•‘!¥ÍÑ½ÉålÁt¹M…µÁ±•Ì€ôô€È€˜˜É½ÕÁ•‘!¥ÍÑ½ÉålÁt¹I•½Ù•É•‘Ð€ôô¡¥ÍÑ½ÉåMÑ…ÉÐ¹‘‘M•½¹‘Ì ÄÀ¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡¡¥ÍÑ½ÉåÉ½ÕÁÍI•½Ù•Éä€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð½¹¹•Ñ¥½¸¡¥ÍÑ½Éä•Á¥Í½‘”É½ÕÁ¥¹œð€ˆ€¬€¡¡¥ÍÑ½ÉåÉ½ÕÁÍI•½Ù•Éä€ü€‰½¹Í•ÕÑ¥Ù”‘•É…‘•½½ÕÑ…”Í…µÁ±•Ì½µ‰¥¹”…¹±½Í”½¸„¹½Éµ…°Í…µÁ±”ˆ€è€‰•Á¥Í½‘”É½ÕÁ¥¹œ½ÈÉ•½Ù•Éä‰½Õ¹‘…Éäµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€1¥ÍÐñ½¹¹•Ñ¥½¹%¹¥‘•¹Ðø¡¥ÍÑ½Éå…À€ô½¹¹•Ñ¥½¹!¥ÍÑ½ÉåI•…‘•È¹	Õ¥±‘%¹¥‘•¹ÑÌ¡¹•Ü½¹¹•Ñ¥½¹!¥ÍÑ½ÉåM…µÁ±•mt4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¹•Ü½¹¹•Ñ¥½¹!¥ÍÑ½ÉåM…µÁ±”ìQ¥µ•ÍÑ…µÀ€ô¡¥ÍÑ½ÉåMÑ…ÉÐ°MÑ…Ñ”€ô€‰=ÕÑ…•MÕÍÁ•Ñ•ˆô°4(€€€€€€€€€€€€€€€¹•Ü½¹¹•Ñ¥½¹!¥ÍÑ½ÉåM…µÁ±”ìQ¥µ•ÍÑ…µÀ€ô¡¥ÍÑ½ÉåMÑ…ÉÐ¹‘‘M•½¹‘Ì ÐÔ¤°MÑ…Ñ”€ô€‰•É…‘•ˆô4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€‰½½°…ÁMÁ±¥ÑÍ!¥ÍÑ½Éä€ô¡¥ÍÑ½Éå…À¹½Õ¹Ð€ôô€È€˜˜¡¥ÍÑ½Éå…ÁlÅt¹!…Í…Ñ……À€˜˜€…¡¥ÍÑ½Éå…ÁlÅt¹I•½Ù•É•‘Ð¹!…ÍY…±Õ”ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…ÁMÁ±¥ÑÍ!¥ÍÑ½Éä€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð½¹¹•Ñ¥½¸¡¥ÍÑ½Éäµ½¹¥Ñ½É¥¹œ…ÁÌð€ˆ€¬€¡…ÁMÁ±¥ÑÍ!¥ÍÑ½Éä€ü€‰±½¹œ…ÁÌÍÁ±¥Ð•Á¥Í½‘•ÌÝ¥Ñ¡½ÕÐ±…¥µ¥¹œÉ•½Ù•Éäˆ€è€‰„µ½¹¥Ñ½É¥¹œ…ÀÝ…ÌÑÉ•…Ñ•…Ì½¹Ñ¥¹Õ½ÕÌ½¹¹•Ñ¥Ù¥Ñäˆ¤¤ì4(€€€€€€€€€€€‰½½°¡¥ÍÑ½ÉåÍØ€ô™…±Í”ì4(€€€€€€€€€€€ÍÑÉ¥¹œ¡¥ÍÑ½ÉåQ•ÍÑ¥É•Ñ½Éä€ôA…Ñ ¹½µ‰¥¹”¡A…Ñ ¹•ÑQ•µÁA…Ñ  ¤°€‰9•ÑÝ½É­5½¹¥Ñ½Èµ!¥ÍÑ½ÉäµQ•ÍÐ´ˆ€¬Õ¥¹9•ÝÕ¥ ¤¹Q½MÑÉ¥¹œ ‰8ˆ¤¤ì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¥É•Ñ½Éä¹É•…Ñ•¥É•Ñ½Éä¡¡¥ÍÑ½ÉåQ•ÍÑ¥É•Ñ½Éä¤ì4(€€€€€€€€€€€€€€€ÍÑÉ¥¹œ¡¥ÍÑ½ÉåÍÙA…Ñ €ôA…Ñ ¹½µ‰¥¹”¡¡¥ÍÑ½ÉåQ•ÍÑ¥É•Ñ½Éä°€‰½¹¹•Ñ¥½¸µµ½¹¥Ñ½Èµ…ÁÀ¹ÍØˆ¤ì4(€€€€€€€€€€€€€€€ÍÑÉ¥¹œ¡¥ÍÑ½ÉåÍÙQ•áÐ€ô€‰Ù•¹ÑÌ±½¹¹•Ñ¥Ù¥Ñä±Q¥µ•ÍÑ…µÁ1½…°±…Ñ•Ý…å1…Ñ•¹å5Ì±%¹Ñ•É¹•Ñ%ÁØÑ1…Ñ•¹å5Ì±¹ÍMÑ…ÑÕÌ±]¥™¥MÑ…Ñ•qÉq¹p‰9M…¥±ÕÉ”°¹½Ñ”p‰p‰ÅÕ½Ñ•‘p‰p‰pˆ±•É…‘•°ÈÀÈØ´ÀÄ´ÀÄ€ÀÀèÀÀèÀÀ¸ÀÀÀ€¬ÀÀèÀÀ°Ü¸Ô°±±±…¥±•±½¹¹•Ñ•‘qÉq¸±=,°ÈÀÈØ´ÀÄ´ÀÄ€ÀÀèÀÀèÀÔ¸ÀÀÀ€¬ÀÀèÀÀ°Ð¸À°ÄÈ¸À±MÕ•ÍÌ±½¹¹•Ñ•‘qÉq¸ˆì4(€€€€€€€€€€€€€€€¥±”¹]É¥Ñ•±±Q•áÐ¡¡¥ÍÑ½ÉåÍÙA…Ñ °¡¥ÍÑ½ÉåÍÙQ•áÐ°¹•ÜUQá¹½‘¥¹œ¡ÑÉÕ”¤¤ì4(€€€€€€€€€€€€€€€½¹¹•Ñ¥½¹!¥ÍÑ½Éå…Ñ„¡¥ÍÑ½Éå…Ñ„€ô½¹¹•Ñ¥½¹!¥ÍÑ½ÉåI•…‘•È¹1½…¡¡¥ÍÑ½ÉåQ•ÍÑ¥É•Ñ½Éä¤ì4(€€€€€€€€€€€€€€€¡¥ÍÑ½ÉåÍØ€ô¡¥ÍÑ½Éå…Ñ„¹¥±•ÍI•…€ôô€Ä€˜˜¡¥ÍÑ½Éå…Ñ„¹M…µÁ±•ÍI•…€ôô€È€˜˜¡¥ÍÑ½Éå…Ñ„¹%¹¥‘•¹ÑÌ¹½Õ¹Ð€ôô€Ä€˜˜¡¥ÍÑ½Éå…Ñ„¹%¹¥‘•¹ÑÍlÁt¹Ù•¹ÑÌ¹½¹Ñ…¥¹Ì ‰9M…¥±ÕÉ”°¹½Ñ”p‰ÅÕ½Ñ•‘pˆˆ¤€˜˜¡¥ÍÑ½Éå…Ñ„¹%¹¥‘•¹ÑÍlÁt¹I•½Ù•É•‘Ð¹!…ÍY…±Õ”ì4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ì¡¥ÍÑ½ÉåÍØ€ô™…±Í”ìô4(€€€€€€€€€€€™¥¹…±±äìÑÉäì¥˜€¡¥É•Ñ½Éä¹á¥ÍÑÌ¡¡¥ÍÑ½ÉåQ•ÍÑ¥É•Ñ½Éä¤¤¥É•Ñ½Éä¹•±•Ñ”¡¡¥ÍÑ½ÉåQ•ÍÑ¥É•Ñ½Éä°ÑÉÕ”¤ìô…Ñ ìôô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡¡¥ÍÑ½ÉåÍØ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð½¹¹•Ñ¥½¸¡¥ÍÑ½ÉäMX½µÁ…Ñ¥‰¥±¥Ñäð€ˆ€¬€¡¡¥ÍÑ½ÉåÍØ€ü€‰É•½É‘•É•½±Õµ¹Ì…¹ÅÕ½Ñ•½µµ…Ì½ÅÕ½Ñ•Ì…É”Á…ÉÍ•ì½¹±ä±½…°•Á¥Í½‘”É•½É‘Ì…É”É•…Ñ•ˆ€è€‰MXÁ…ÉÍ•È™…¥±•½¸„Ù…±¥ÅÕ½Ñ•É•½Éˆ¤¤ì4(4(€€€€€€€€€€€…Ñ•Q¥µ•=™™Í•Ð…±•ÉÑMÑ…ÉÐ€ô¹•Ü…Ñ•Q¥µ•=™™Í•Ð ÈÀÈØ°€Ä°€Ä°€À°€À°€À°Q¥µ•MÁ…¸¹i•É¼¤ì4(€€€€€€€€€€€½¹¹•Ñ¥½¹±•ÉÑQÉ…­•È…±•ÉÑQÉ…­•È€ô¹•Ü½¹¹•Ñ¥½¹±•ÉÑQÉ…­•È ¤ì4(€€€€€€€€€€€‰½½°…±•ÉÑ•‰½Õ¹•€ô…±•ÉÑQÉ…­•È¹=‰Í•ÉÙ” ‰=ÕÑ…•MÕÍÁ•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ°ÑÉÕ”¤€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”€˜˜4(€€€€€€€€€€€€€€€…±•ÉÑQÉ…­•È¹=‰Í•ÉÙ” ‰=ÕÑ…•MÕÍÁ•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ¹‘‘M•½¹‘Ì Ô¤°ÑÉÕ”¤€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹=ÕÑ…•MÑ…ÉÑ•€˜˜4(€€€€€€€€€€€€€€€…±•ÉÑQÉ…­•È¹=‰Í•ÉÙ” ‰=ÕÑ…•MÕÍÁ•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ¹‘‘M•½¹‘Ì ÄÀ¤°ÑÉÕ”¤€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…±•ÉÑ•‰½Õ¹•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð½¹¹•Ñ¥½¸…±•ÉÐ½ÕÑ…”‘•‰½Õ¹”ð€ˆ€¬€¡…±•ÉÑ•‰½Õ¹•€ü€‰É•ÅÕ¥É•ÌÑÝ¼½¹Í•ÕÑ¥Ù”ÍÕÍÁ•Ñ•µ½ÕÑ…”Í…µÁ±•Ì…¹•µ¥ÑÌ½¹”Á•È•Á¥Í½‘”ˆ€è€‰Í¥¹±”½ÈÉ•Á•…Ñ•Í…µÁ±•ÌÝ•É”…¹¹½Õ¹•¥¹½ÉÉ•Ñ±äˆ¤¤ì4(€€€€€€€€€€€‰½½°…±•ÉÑI•½Ù•Éä€ô…±•ÉÑQÉ…­•È¹=‰Í•ÉÙ” ‰½¹¹•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ¹‘‘M•½¹‘Ì ÄÔ¤°ÑÉÕ”¤€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”€˜˜4(€€€€€€€€€€€€€€€…±•ÉÑQÉ…­•È¹=‰Í•ÉÙ” ‰½¹¹•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ¹‘‘M•½¹‘Ì ÈÀ¤°ÑÉÕ”¤€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹I•½Ù•É•€˜˜4(€€€€€€€€€€€€€€€…±•ÉÑQÉ…­•È¹=‰Í•ÉÙ” ‰½¹¹•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ¹‘‘M•½¹‘Ì ÈÔ¤°ÑÉÕ”¤€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…±•ÉÑI•½Ù•Éä€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð½¹¹•Ñ¥½¸…±•ÉÐÉ•½Ù•Éä‘•‰½Õ¹”ð€ˆ€¬€¡…±•ÉÑI•½Ù•Éä€ü€‰É•½Ù•ÉäÉ•ÅÕ¥É•ÌÑÝ¼¹½Éµ…°Í…µÁ±•Ì…¹•µ¥ÑÌ½¹”ˆ€è€‰É•½Ù•Éä…±•ÉÐÑ¡É•Í¡½±µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€½¹¹•Ñ¥½¹±•ÉÑQÉ…­•È…ÁQÉ…­•È€ô¹•Ü½¹¹•Ñ¥½¹±•ÉÑQÉ…­•È ¤ì4(€€€€€€€€€€€½¹¹•Ñ¥½¹±•ÉÑ-¥¹…Á¥ÉÍÐ€ô…ÁQÉ…­•È¹=‰Í•ÉÙ” ‰=ÕÑ…•MÕÍÁ•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ°ÑÉÕ”¤ì4(€€€€€€€€€€€½¹¹•Ñ¥½¹±•ÉÑ-¥¹…ÁM•½¹€ô…ÁQÉ…­•È¹=‰Í•ÉÙ” ‰=ÕÑ…•MÕÍÁ•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ¹‘‘M•½¹‘Ì ÌÄ¤°ÑÉÕ”¤ì4(€€€€€€€€€€€½¹¹•Ñ¥½¹±•ÉÑ-¥¹…ÁQ¡¥É€ô…ÁQÉ…­•È¹=‰Í•ÉÙ” ‰=ÕÑ…•MÕÍÁ•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ¹‘‘M•½¹‘Ì ÌØ¤°ÑÉÕ”¤ì4(€€€€€€€€€€€½¹¹•Ñ¥½¹±•ÉÑ-¥¹…ÁI•½Ù•Éå¥ÉÍÐ€ô…ÁQÉ…­•È¹=‰Í•ÉÙ” ‰½¹¹•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ¹‘‘M•½¹‘Ì ÐÄ¤°ÑÉÕ”¤ì4(€€€€€€€€€€€½¹¹•Ñ¥½¹±•ÉÑ-¥¹…ÁI•½Ù•ÉåM•½¹€ô…ÁQÉ…­•È¹=‰Í•ÉÙ” ‰½¹¹•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ¹‘‘M•½¹‘Ì ÐØ¤°ÑÉÕ”¤ì4(€€€€€€€€€€€‰½½°…±•ÉÑ…Á¹‘½½±‘½Ý¸€ô…Á¥ÉÍÐ€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”€˜˜…ÁM•½¹€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”€˜˜…ÁQ¡¥É€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹=ÕÑ…•MÑ…ÉÑ•€˜˜4(€€€€€€€€€€€€€€€…ÁI•½Ù•Éå¥ÉÍÐ€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”€˜˜…ÁI•½Ù•ÉåM•½¹€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹I•½Ù•É•ì4(€€€€€€€€€€€½¹¹•Ñ¥½¹±•ÉÑ-¥¹½½±‘½Ý¹¥ÉÍÐ€ô…ÁQÉ…­•È¹=‰Í•ÉÙ” ‰=ÕÑ…•MÕÍÁ•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ¹‘‘M•½¹‘Ì ÔÀ¤°ÑÉÕ”¤ì4(€€€€€€€€€€€½¹¹•Ñ¥½¹±•ÉÑ-¥¹½½±‘½Ý¹M•½¹€ô…ÁQÉ…­•È¹=‰Í•ÉÙ” ‰=ÕÑ…•MÕÍÁ•Ñ•ˆ°…±•ÉÑMÑ…ÉÐ¹‘‘M•½¹‘Ì ÔÔ¤°ÑÉÕ”¤ì4(€€€€€€€€€€€…±•ÉÑ…Á¹‘½½±‘½Ý¸€ô…±•ÉÑ…Á¹‘½½±‘½Ý¸€˜˜½½±‘½Ý¹¥ÉÍÐ€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”€˜˜½½±‘½Ý¹M•½¹€ôô½¹¹•Ñ¥½¹±•ÉÑ-¥¹¹9½¹”ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…±•ÉÑ…Á¹‘½½±‘½Ý¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð½¹¹•Ñ¥½¸…±•ÉÐ…À…¹½½±‘½Ý¸ð€ˆ€¬€¡…±•ÉÑ…Á¹‘½½±‘½Ý¸€ü€‰±½¹œÍ…µÁ±”…ÁÌÉ•Í•ÐÑ¡”ÍÑÉ•…¬…¹É•Á•…Ñ•½ÕÑ…•Ì¥¹Í¥‘”½½±‘½Ý¸‘¼¹½ÐÍÁ…´ˆ€è€‰…Àôˆ€¬…Á¥ÉÍÐ€¬€ˆ¼ˆ€¬…ÁM•½¹€¬€ˆ¼ˆ€¬…ÁQ¡¥É€¬€ˆ°É•½Ù•Éäôˆ€¬…ÁI•½Ù•Éå¥ÉÍÐ€¬€ˆ¼ˆ€¬…ÁI•½Ù•ÉåM•½¹€¬€ˆ°½½±‘½Ý¸ôˆ€¬½½±‘½Ý¹¥ÉÍÐ€¬€ˆ¼ˆ€¬½½±‘½Ý¹M•½¹¤¤ì4(€€€€€€€€€€€ÁÁ1…¹Õ…•mt…±•ÉÑ1…¹Õ…•Ì€ô¹•ÝmtìÁÁ1…¹Õ…”¹¹±¥Í °ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°ÁÁ1…¹Õ…”¹É•¹ °ÁÁ1…¹Õ…”¹MÁ…¹¥Í °ÁÁ1…¹Õ…”¹%Ñ…±¥…¸°ÁÁ1…¹Õ…”¹•Éµ…¸°ÁÁ1…¹Õ…”¹A½ÉÑÕÕ•Í”ôì4(€€€€€€€€€€€‰½½°…±•ÉÑ1½…±¥é…Ñ¥½¸€ô…±•ÉÑ1…¹Õ…•Ì¹±°¡‘•±•…Ñ”¡ÁÁ1…¹Õ…”¥Ñ•´¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€É•ÑÕÉ¸1½…±¥é…Ñ¥½¸¹•Ð¡¥Ñ•´°€‰½¹¹•Ñ¥½¹±•ÉÑÍ¹…‰±•ˆ¤€„ô€‰½¹¹•Ñ¥½¹±•ÉÑÍ¹…‰±•ˆ€˜˜4(€€€€€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡¥Ñ•´°€‰½¹¹•Ñ¥½¹±•ÉÑÍ•Ñ…¥±Ìˆ¤€„ô€‰½¹¹•Ñ¥½¹±•ÉÑÍ•Ñ…¥±Ìˆ€˜˜4(€€€€€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡¥Ñ•´°€‰½¹¹•Ñ¥½¹±•ÉÑ=ÕÑ…•Q¥Ñ±”ˆ¤€„ô€‰½¹¹•Ñ¥½¹±•ÉÑ=ÕÑ…•Q¥Ñ±”ˆ€˜˜4(€€€€€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡¥Ñ•´°€‰½¹¹•Ñ¥½¹±•ÉÑI•½Ù•É•‘Q¥Ñ±”ˆ¤€„ô€‰½¹¹•Ñ¥½¹±•ÉÑI•½Ù•É•‘Q¥Ñ±”ˆ€˜˜4(€€€€€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡¥Ñ•´°€‰ÁÁ±¥…Ñ¥½¹M•ÑÑ¥¹Ìˆ¤€„ô€‰ÁÁ±¥…Ñ¥½¹M•ÑÑ¥¹Ìˆì4(€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡…±•ÉÑ1½…±¥é…Ñ¥½¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð½¹¹•Ñ¥½¸…±•ÉÑÌ±½…±¥é…Ñ¥½¸ð€ˆ€¬€¡…±•ÉÑ1½…±¥é…Ñ¥½¸€ü€‰Í•ÑÑ¥¹Ì…¹¥¹Ñ•ÉÉÕÁÑ¥½¸½É•½Ù•Éä¹½Ñ¥™¥…Ñ¥½¹Ì…É”ÑÉ…¹Í±…Ñ•¥¸…±°Í•Ù•¸…ÁÀ±…¹Õ…•Ìˆ€è€‰„½¹¹•Ñ¥½¸µ…±•ÉÐÑÉ…¹Í±…Ñ¥½¸¥Ìµ¥ÍÍ¥¹œˆ¤¤ì4(4(€€€€€€€€€€€‰½½°ÍÁ••‘AÉ½Ù¥‘•ÉA½±¥ä€ôMÁ••‘Q•ÍÑAÉ½Ù¥‘•É…Ñ…±½œ¹±°¹½Õ¹Ð€ôô€Ð€˜˜4(€€€€€€€€€€€€€€€MÁ••‘Q•ÍÑAÉ½Ù¥‘•É…Ñ…±½œ¹¥¹ ‰=½­±„ˆ¤€„ô¹Õ±°€˜˜MÁ••‘Q•ÍÑAÉ½Ù¥‘•É…Ñ…±½œ¹¥¹ ‰9•Ñ½É…˜ˆ¤€„ô¹Õ±°€˜˜4(€€€€€€€€€€€€€€€MÁ••‘Q•ÍÑAÉ½Ù¥‘•É…Ñ…±½œ¹¥¹ ‰%$ˆ¤€„ô¹Õ±°€˜˜MÁ••‘Q•ÍÑAÉ½Ù¥‘•É…Ñ…±½œ¹¥¹ ‰Y½‘…™½¹”ˆ¤€„ô¹Õ±°€˜˜4(€€€€€€€€€€€€€€€MÁ••‘Q•ÍÑAÉ½Ù¥‘•É…Ñ…±½œ¹±°¹±°¡‘•±•…Ñ”¡MÁ••‘Q•ÍÑAÉ½Ù¥‘•ÈÁÉ½Ù¥‘•È¤ìUÉ¤ÕÉ¤ìÉ•ÑÕÉ¸UÉ¤¹QÉåÉ•…Ñ”¡ÁÉ½Ù¥‘•È¹UÉ°°UÉ¥-¥¹¹‰Í½±ÕÑ”°½ÕÐÕÉ¤¤€˜˜ÕÉ¤¹M¡•µ”€ôôUÉ¤¹UÉ¥M¡•µ•!ÑÑÁÌìô¤€˜˜4(€€€€€€€€€€€€€€€MÁ••‘Q•ÍÑ9…Ù¥…Ñ¥½¹A½±¥ä¹%Í±±½Ý•‘Q½Á1•Ù•±UÉ¤¡MÁ••‘Q•ÍÑAÉ½Ù¥‘•É…Ñ…±½œ¹¥¹ ‰%$ˆ¤°€‰¡ÑÑÁÌè¼½ÍÁ••‘¡•¬µˆ¹ÉÌµÉ‘Ì¹É¼¼ˆ¤€˜˜4(€€€€€€€€€€€€€€€€…MÁ••‘Q•ÍÑ9…Ù¥…Ñ¥½¹A½±¥ä¹%Í±±½Ý•‘Q½Á1•Ù•±UÉ¤¡MÁ••‘Q•ÍÑAÉ½Ù¥‘•É…Ñ…±½œ¹¥¹ ‰%$ˆ¤°€‰¡ÑÑÀè¼½ÝÝÜ¹‘¥¤¹É¼¼ˆ¤€˜˜4(€€€€€€€€€€€€€€€€…MÁ••‘Q•ÍÑ9…Ù¥…Ñ¥½¹A½±¥ä¹%Í±±½Ý•‘Q½Á1•Ù•±UÉ¤¡MÁ••‘Q•ÍÑAÉ½Ù¥‘•É…Ñ…±½œ¹¥¹ ‰=½­±„ˆ¤°€‰¡ÑÑÁÌè¼½•á…µÁ±”¹½´¼ˆ¤ì4(€€€€€€€€€€€‰½½°ÍÁ••‘…±±‰…­A½±¥ä€ôMÁ••‘Q•ÍÑ9…Ù¥…Ñ¥½¹A½±¥ä¹M¡½Õ±‘…±±‰…¬¡™…±Í”°€À¤€˜˜4(€€€€€€€€€€€€€€€MÁ••‘Q•ÍÑ9…Ù¥…Ñ¥½¹A½±¥ä¹M¡½Õ±‘…±±‰…¬¡ÑÉÕ”°€ÐÀÐ¤€˜˜4(€€€€€€€€€€€€€€€MÁ••‘Q•ÍÑ9…Ù¥…Ñ¥½¹A½±¥ä¹M¡½Õ±‘…±±‰…¬¡ÑÉÕ”°€ÔÀÀ¤€˜˜4(€€€€€€€€€€€€€€€€…MÁ••‘Q•ÍÑ9…Ù¥…Ñ¥½¹A½±¥ä¹M¡½Õ±‘…±±‰…¬¡ÑÉÕ”°€ÈÀÀ¤€˜˜4(€€€€€€€€€€€€€€€€…MÁ••‘Q•ÍÑ9…Ù¥…Ñ¥½¹A½±¥ä¹M¡½Õ±‘…±±‰…¬¡ÑÉÕ”°€ÌÀÈ¤ì4(€€€€€€€€€€€‰½½°ÍÁ••‘A…•1½…±¥é…Ñ¥½¸€ô1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰MÁ••‘Q…ˆˆ¤€ôô€‰MÁ••Ñ•ÍÐˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰MÁ••‘Q…ˆˆ¤€ôô€‰Q•ÍÐ‘”Ù¥Ñ•ëˆ€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰MÁ••‘¥Í±½ÍÕÉ”ˆ¤¹%¹‘•á=˜ ‰¹Ô¥Ñ—"eÑ”ƒ"e¤¹ÔÍ…±Ù•…ëÉ•éÕ±Ñ…Ñ•±”ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€À€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰MÁ••‘¥Í±½ÍÕÉ”ˆ¤¹%¹‘•á=˜ ‰‘½•Ì¹½ÐÉ•…½ÈÍ…Ù”É•ÍÕ±ÑÌˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€À€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹I½µ…¹¥…¸°€‰MÁ••‘¥Í±½ÍÕÉ”ˆ¤¹%¹‘•á=˜ ‰Í”ƒ"eÑ•É”±„ƒ¹¹¡¥‘•É•„…Á±¥‡"m¥•¤ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€À€˜˜4(€€€€€€€€€€€€€€€1½…±¥é…Ñ¥½¸¹•Ð¡ÁÁ1…¹Õ…”¹¹±¥Í °€‰MÁ••‘¥Í±½ÍÕÉ”ˆ¤¹%¹‘•á=˜ ‰É•µ½Ù•Ý¡•¸Ñ¡”…ÁÀ±½Í•Ìˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÍÁ••‘AÉ½Ù¥‘•ÉA½±¥ä€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÍÁ••ÁÉ½Ù¥‘•È…¹!QQAL¹…Ù¥…Ñ¥½¸Á½±¥äð€ˆ€¬€¡ÍÁ••‘AÉ½Ù¥‘•ÉA½±¥ä€ü€‰™½ÕÈ™¥á•ÁÉ½Ù¥‘•ÉÌ°!QQALµ½¹±ä°ÁÉ½Ù¥‘•È¡½ÍÑÌ…±±½Ý±¥ÍÑ•ˆ€è€‰ÁÉ½Ù¥‘•È…Ñ…±½œ½È¹…Ù¥…Ñ¥½¸…±±½Ý±¥ÍÐµ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÍÁ••‘…±±‰…­A½±¥ä€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÍÁ••µÁ…”•ÉÉ½È…¹‰É½ÝÍ•Èµ™…±±‰…¬Á½±¥äð€ˆ€¬€¡ÍÁ••‘…±±‰…­A½±¥ä€ü€‰¹…Ù¥…Ñ¥½¸•ÉÉ½ÉÌ…¹!QQ@€Ñáà¼Õáà½™™•È™…±±‰…¬ìÍÕ•ÍÍ™Õ°É•ÍÁ½¹Í•Ì‘¼¹½Ðˆ€è€‰™…±±‰…¬±…ÍÍ¥™¥…Ñ¥½¸µ¥Íµ…Ñ ˆ¤¤ì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÍÁ••‘A…•1½…±¥é…Ñ¥½¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÍÁ••µÑ•ÍÐ¹½Ñ¥•Ì…¹±½…±¥é…Ñ¥½¸ð€ˆ€¬€¡ÍÁ••‘A…•1½…±¥é…Ñ¥½¸€ü€‰¹±¥Í …¹I½µ…¹¥…¸‘¥Í±½Í”ÑÉ…™™¥Œ°ÁÉ½Ù¥‘•ÈÁÉ½•ÍÍ¥¹œ°¹¼É•ÍÕ±ÐÍÑ½É…”°…¹¹¼$ÑÉ…¹Í™•Èˆ€è€‰ÍÁ••µÑ•ÍÐÑÉ…¹Í±…Ñ¥½¹Ì½ÈÁÉ¥Ù…ä¹½Ñ¥”µ¥ÍÍ¥¹œˆ¤¤ì4(4(€€€€€€€€€€€‰½½°ÍÁ••‘A…•MÑ…ÉÑÕÀ€ô™…±Í”ì4(€€€€€€€€€€€ÍÑÉ¥¹œÍÁ••‘A…•MÑ…ÉÑÕÁ•Ñ…¥±Ì€ô€‰¹½ÐÉÕ¸ˆì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡5…¥¹½É´™½É´€ô¹•Ü5…¥¹½É´ ¤¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€MÁ••‘Q•ÍÑA…”Á…”€ô€¡MÁ••‘Q•ÍÑA…”¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰ÍÁ••‘Q•ÍÑA…”ˆ°	¥¹‘¥¹±…Ì¹%¹ÍÑ…¹”ð	¥¹‘¥¹±…Ì¹9½¹AÕ‰±¥Œ¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€¥•±‘%¹™¼Ý•‰Y¥•Ý¥•±€ôÑåÁ•½˜¡MÁ••‘Q•ÍÑA…”¤¹•Ñ¥•± ‰Ý•‰Y¥•Üˆ°	¥¹‘¥¹±…Ì¹%¹ÍÑ…¹”ð	¥¹‘¥¹±…Ì¹9½¹AÕ‰±¥Œ¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ½µ‰½	½àÁÉ½Ù¥‘•ÉM•±•Ñ½È€ô€¡±…ÍÍ½µ‰½	½à¥ÑåÁ•½˜¡MÁ••‘Q•ÍÑA…”¤¹•Ñ¥•± ‰ÁÉ½Ù¥‘•ÉM•±•Ñ½Èˆ°	¥¹‘¥¹±…Ì¹%¹ÍÑ…¹”ð	¥¹‘¥¹±…Ì¹9½¹AÕ‰±¥Œ¤¹•ÑY…±Õ”¡Á…”¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸™…±±‰…­	ÕÑÑ½¸€ô€¡±…ÍÍ	ÕÑÑ½¸¥ÑåÁ•½˜¡MÁ••‘Q•ÍÑA…”¤¹•Ñ¥•± ‰‰É½ÝÍ•É	ÕÑÑ½¸ˆ°	¥¹‘¥¹±…Ì¹%¹ÍÑ…¹”ð	¥¹‘¥¹±…Ì¹9½¹AÕ‰±¥Œ¤¹•ÑY…±Õ”¡Á…”¤ì4(€€€€€€€€€€€€€€€€€€€5•µ½Éå5…¹…•µ•¹ÑA…”µ•µ½ÉåA…”€ô€¡5•µ½Éå5…¹…•µ•¹ÑA…”¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰µ•µ½ÉåA…”ˆ°	¥¹‘¥¹±…Ì¹%¹ÍÑ…¹”ð	¥¹‘¥¹±…Ì¹9½¹AÕ‰±¥Œ¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸…‘µ¥¹!•±Á•É	ÕÑÑ½¸€ô€¡±…ÍÍ	ÕÑÑ½¸¥ÑåÁ•½˜¡5•µ½Éå5…¹…•µ•¹ÑA…”¤¹•Ñ¥•± ‰…‘µ¥¹!•±Á•É	ÕÑÑ½¸ˆ°	¥¹‘¥¹±…Ì¹%¹ÍÑ…¹”ð	¥¹‘¥¹±…Ì¹9½¹AÕ‰±¥Œ¤¹•ÑY…±Õ”¡µ•µ½ÉåA…”¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ½µ‰½	½à±…¹Õ…•M•±•Ñ½È€ô€¡±…ÍÍ½µ‰½	½à¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰±…¹Õ…•M•±•Ñ½Èˆ°	¥¹‘¥¹±…Ì¹%¹ÍÑ…¹”ð	¥¹‘¥¹±…Ì¹9½¹AÕ‰±¥Œ¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°¹½MÑ…ÉÑÕÁ]•‰Y¥•Ü€ôÝ•‰Y¥•Ý¥•±¹•ÑY…±Õ”¡Á…”¤€ôô¹Õ±°ì4(€€€€€€€€€€€€€€€€€€€±…¹Õ…•M•±•Ñ½È¹M•±•Ñ•‘%¹‘•à€ô€Äì4(€€€€€€€€€€€€€€€€€€€‰½½°É½µ…¹¥…¸€ôÁ…”¹½¹ÑÉ½±Ì¹=™QåÁ”ñ1…‰•°ø ¤¹¹ä¡‘•±•…Ñ”¡1…‰•°±…‰•°¤ìÉ•ÑÕÉ¸±…‰•°¹Q•áÐ€ôô€‰Q•ÍÐ‘”Ù¥Ñ•ëˆìô¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°µ•µ½Éå!•±Á•ÉI½µ…¹¥…¸€ô…‘µ¥¹!•±Á•É	ÕÑÑ½¸¹Q•áÐ€ôô€‰A½É¹—"eÑ”¡•±Á•ÉÕ°‘µ¥¸ˆì4(€€€€€€€€€€€€€€€€€€€±…¹Õ…•M•±•Ñ½È¹M•±•Ñ•‘%¹‘•à€ô€Àì4(€€€€€€€€€€€€€€€€€€€‰½½°•¹±¥Í €ôÁ…”¹½¹ÑÉ½±Ì¹=™QåÁ”ñ1…‰•°ø ¤¹¹ä¡‘•±•…Ñ”¡1…‰•°±…‰•°¤ìÉ•ÑÕÉ¸±…‰•°¹Q•áÐ€ôô€‰MÁ••Ñ•ÍÐˆìô¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°µ•µ½Éå!•±Á•É¹±¥Í €ô…‘µ¥¹!•±Á•É	ÕÑÑ½¸¹Q•áÐ€ôô€‰MÑ…ÉÐ‘µ¥¸¡•±Á•Èˆì4(€€€€€€€€€€€€€€€€€€€ÁÉ½Ù¥‘•ÉM•±•Ñ½È¹M•±•Ñ•‘%¹‘•à€ô€Èì4(€€€€€€€€€€€€€€€€€€€Á…”¹ÁÁ±å9…Ù¥…Ñ¥½¹I•ÍÕ±Ð¡™…±Í”°€À¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°•ÉÉ½ÉM¡½ÝÍ…±±‰…¬€ô™…±±‰…­	ÕÑÑ½¸¹¹…‰±•ì4(€€€€€€€€€€€€€€€€€€€Á…”¹ÁÁ±å9…Ù¥…Ñ¥½¹I•ÍÕ±Ð¡ÑÉÕ”°€ÈÀÀ¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°™…±±‰…­Ù…¥±…‰±•™Ñ•É1½…€ô™…±±‰…­	ÕÑÑ½¸¹¹…‰±•ì4(€€€€€€€€€€€€€€€€€€€‰½½°¡¥ÍÑ½ÉåI•µ½Ù•€ôÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰¡¥ÍÑ½ÉåA…”ˆ°	¥¹‘¥¹±…Ì¹%¹ÍÑ…¹”ð	¥¹‘¥¹±…Ì¹9½¹AÕ‰±¥Œ¤€ôô¹Õ±°€˜˜ÑåÁ•½˜¡MÁ••‘Q•ÍÑA…”¤¹•Ñ¥•± ‰¡¥ÍÑ½Éå	ÕÑÑ½¸ˆ°	¥¹‘¥¹±…Ì¹%¹ÍÑ…¹”ð	¥¹‘¥¹±…Ì¹9½¹AÕ‰±¥Œ¤€ôô¹Õ±°ì4(€€€€€€€€€€€€€€€€€€€‰½½°ÁÉ½Ù¥‘•ÉUÍ•Í±…ÍÍMÑå±”€ôÁÉ½Ù¥‘•ÉM•±•Ñ½È¹•ÑQåÁ” ¤€ôôÑåÁ•½˜¡±…ÍÍ½µ‰½	½à¤€˜˜ÁÉ½Ù¥‘•ÉM•±•Ñ½È¹%Ñ•µÌ¹½Õ¹Ð€ôôMÁ••‘Q•ÍÑAÉ½Ù¥‘•É…Ñ…±½œ¹±°¹½Õ¹Ðì4(€€€€€€€€€€€€€€€€€€€ÍÁ••‘A…•MÑ…ÉÑÕÀ€ô¹½MÑ…ÉÑÕÁ]•‰Y¥•Ü€˜˜É½µ…¹¥…¸€˜˜•¹±¥Í €˜˜µ•µ½Éå!•±Á•ÉI½µ…¹¥…¸€˜˜µ•µ½Éå!•±Á•É¹±¥Í €˜˜•ÉÉ½ÉM¡½ÝÍ…±±‰…¬€˜˜™…±±‰…­Ù…¥±…‰±•™Ñ•É1½…€˜˜¡¥ÍÑ½ÉåI•µ½Ù•€˜˜ÁÉ½Ù¥‘•ÉUÍ•Í±…ÍÍMÑå±”ì4(€€€€€€€€€€€€€€€€€€€ÍÁ••‘A…•MÑ…ÉÑÕÁ•Ñ…¥±Ì€ô€‰Ý•‰Ù¥•Üôˆ€¬¹½MÑ…ÉÑÕÁ]•‰Y¥•Ü€¬€ˆ°É¼ôˆ€¬É½µ…¹¥…¸€¬€ˆ°•¸ôˆ€¬•¹±¥Í €¬€ˆ°µ•µ½Éå!•±Á•ÉI¼ôˆ€¬µ•µ½Éå!•±Á•ÉI½µ…¹¥…¸€¬€ˆ°µ•µ½Éå!•±Á•É¸ôˆ€¬µ•µ½Éå!•±Á•É¹±¥Í €¬€ˆ°•ÉÉ½É…±±‰…¬ôˆ€¬•ÉÉ½ÉM¡½ÝÍ…±±‰…¬€¬€ˆ°™…±±‰…­™Ñ•É1½…ôˆ€¬™…±±‰…­Ù…¥±…‰±•™Ñ•É1½…€¬€ˆ°¡¥ÍÑ½ÉåI•µ½Ù•ôˆ€¬¡¥ÍÑ½ÉåI•µ½Ù•€¬€ˆ°ÁÉ½Ù¥‘•ÉMÑå±”ôˆ€¬ÁÉ½Ù¥‘•ÉUÍ•Í±…ÍÍMÑå±”ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ €¡á•ÁÑ¥½¸•à¤ìÍÁ••‘A…•MÑ…ÉÑÕÀ€ô™…±Í”ìÍÁ••‘A…•MÑ…ÉÑÕÁ•Ñ…¥±Ì€ô•à¹•ÑQåÁ” ¤¹9…µ”€¬€ˆè€ˆ€¬•à¹5•ÍÍ…”ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡ÍÁ••‘A…•MÑ…ÉÑÕÀ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðÍÁ••Á…”ÍÑ…ÉÑÕÀ°±…¹Õ…”ÍÝ¥Ñ °…¹¡¥ÍÑ½ÉäÉ•µ½Ù…°ð€ˆ€¬€¡ÍÁ••‘A…•MÑ…ÉÑÕÀ€ü€‰½¹±äÑ¡”ÁÉ½Ù¥‘•ÈÑ•ÍÐÉ•µ…¥¹Ìì±…¹Õ…”ÍÝ¥Ñ¡•Ì…¹‰É½ÝÍ•È™…±±‰…¬Ý½É¬ˆ€èÍÁ••‘A…•MÑ…ÉÑÕÁ•Ñ…¥±Ì¤¤ì4(4(€€€€€€€€€€€‰½½°‘…Í¡‰½…É‘I•‘•Í¥¸€ô™…±Í”ì4(€€€€€€€€€€€ÍÑÉ¥¹œ‘…Í¡‰½…É‘I•‘•Í¥¹•Ñ…¥±Ì€ô€‰¹½ÐÉÕ¸ˆì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡5…¥¹½É´™½É´€ô¹•Ü5…¥¹½É´ ¤¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€	¥¹‘¥¹±…Ì™±…Ì€ô	¥¹‘¥¹±…Ì¹%¹ÍÑ…¹”ð	¥¹‘¥¹±…Ì¹9½¹AÕ‰±¥Œì4(€€€€€€€€€€€€€€€€€€€A…¹•°½Ù•ÉÙ¥•Ü€ô€¡A…¹•°¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰½Ù•ÉÙ¥•Ý!•…‘•Èˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€A…¹•°Í•ÑÑ¥¹Ì€ô€¡A…¹•°¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰Í•ÑÑ¥¹ÍA…”ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€A…¹•°É•Á½ÉÐ€ô€¡A…¹•°¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰É•Á½ÉÑA…”ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€½¹¹•Ñ¥½¹!¥ÍÑ½ÉåA…”½¹¹•Ñ¥½¹!¥ÍÑ½Éä€ô€¡½¹¹•Ñ¥½¹!¥ÍÑ½ÉåA…”¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰½¹¹•Ñ¥½¹!¥ÍÑ½ÉåA…”ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€A…¹•°ÍåÍÑ•´€ô€¡A…¹•°¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰ÍåÍÑ•µA…”ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€Q…‰±•1…å½ÕÑA…¹•°µ•ÑÉ¥É¥€ô€¡Q…‰±•1…å½ÕÑA…¹•°¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰µ•ÑÉ¥Í1…å½ÕÐˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸É½ÕÑ•Ñ¥½¸€ô€¡±…ÍÍ	ÕÑÑ½¸¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰É½ÕÑ•QÉ…•	ÕÑÑ½¸ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸±½…‘1…Ñ•¹åÑ¥½¸€ô€¡±…ÍÍ	ÕÑÑ½¸¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰±½…‘1…Ñ•¹å	ÕÑÑ½¸ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸ÍåÍÑ•µÑ¥½¸€ô€¡±…ÍÍ	ÕÑÑ½¸¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰ÍåÍÑ•µY¥•Ý	ÕÑÑ½¸ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸…¥M•ÑÑ¥¹Ì€ô€¡±…ÍÍ	ÕÑÑ½¸¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰…¥M•ÑÑ¥¹Í	ÕÑÑ½¸ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸…ÁÁM•ÑÑ¥¹Ì€ô€¡±…ÍÍ	ÕÑÑ½¸¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰…ÁÁM•ÑÑ¥¹Í	ÕÑÑ½¸ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ½µ‰½	½à±…¹Õ…•A¥­•È€ô€¡±…ÍÍ½µ‰½	½à¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰±…¹Õ…•M•±•Ñ½Èˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€1…‰•°±…¹Õ…•1…‰•°€ô€¡1…‰•°¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰Í•ÑÑ¥¹Í1…¹Õ…•1…‰•°ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€1…‰•°¥¹Ñ•É¹•Ñ…É‘Y…±Õ”€ô€¡1…‰•°¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰¥¹Ñ•É¹•Ñ1…‰•°ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€1…‰•°¥¹Ñ•É¹•Ñ…É‘•Ñ…¥°€ô€¡1…‰•°¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰¥¹Ñ•É¹•Ñ•Ñ…¥±1…‰•°ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€±½Ý1…å½ÕÑA…¹•°¹•ÑÝ½É­Ñ¥½¹Ì€ôÉ•Á½ÉÐ¹½¹ÑÉ½±Íl‰9•ÑÝ½É­Q½½±Ì‰t…Ì±½Ý1…å½ÕÑA…¹•°ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸½Á•¹1½Ì€ô€¡±…ÍÍ	ÕÑÑ½¸¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰½Á•¹1½Í	ÕÑÑ½¸ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸½Á•¹!¥ÍÑ½Éä€ô€¡±…ÍÍ	ÕÑÑ½¸¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰½¹¹•Ñ¥½¹!¥ÍÑ½Éå	ÕÑÑ½¸ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸½Áå¥…¹½Í¥Ì€ô€¡±…ÍÍ	ÕÑÑ½¸¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰½ÁåI•Á½ÉÑ	ÕÑÑ½¸ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸½¹Ñ¥¹Õ•¤€ô€¡±…ÍÍ	ÕÑÑ½¸¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰…¥	ÕÑÑ½¸ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ	ÕÑÑ½¸‘¥Í½¹¹•Ñ¤€ô€¡±…ÍÍ	ÕÑÑ½¸¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰‘¥Í½¹¹•Ñ¥	ÕÑÑ½¸ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€1…‰•°…¥MÑ…ÑÕÌ€ô€¡1…‰•°¥ÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ¥•± ‰…¥MÑ…ÑÕÍ1…‰•°ˆ°™±…Ì¤¹•ÑY…±Õ”¡™½É´¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°¹•ÑÝ½É­Ñ¥½¹ÍA±…•€ô¹•ÑÝ½É­Ñ¥½¹Ì€„ô¹Õ±°€˜˜É½ÕÑ•Ñ¥½¸¹A…É•¹Ð€ôô¹•ÑÝ½É­Ñ¥½¹Ì€˜˜±½…‘1…Ñ•¹åÑ¥½¸¹A…É•¹Ð€ôô¹•ÑÝ½É­Ñ¥½¹Ì€˜˜½Á•¹1½Ì¹A…É•¹Ð€ôô¹•ÑÝ½É­Ñ¥½¹Ì€˜˜½Á•¹!¥ÍÑ½Éä¹A…É•¹Ð€ôô¹•ÑÝ½É­Ñ¥½¹Ì€˜˜½Áå¥…¹½Í¥Ì¹A…É•¹Ð€ôô¹•ÑÝ½É­Ñ¥½¹Ì€˜˜½¹Ñ¥¹Õ•¤¹A…É•¹Ð€ôô¹•ÑÝ½É­Ñ¥½¹Ì€˜˜‘¥Í½¹¹•Ñ¤¹A…É•¹Ð€ôô¹•ÑÝ½É­Ñ¥½¹Ì€˜˜…¥MÑ…ÑÕÌ¹A…É•¹Ð€ôô¹•ÑÝ½É­Ñ¥½¹Ìì4(€€€€€€€€€€€€€€€€€€€‰½½°ÁÉ•™•É•¹•ÍA±…•€ô…¥M•ÑÑ¥¹Ì¹A…É•¹Ð¥Ì±½Ý1…å½ÕÑA…¹•°€˜˜…¥M•ÑÑ¥¹Ì¹A…É•¹Ð€ôô…ÁÁM•ÑÑ¥¹Ì¹A…É•¹Ð€˜˜…¥M•ÑÑ¥¹Ì¹A…É•¹Ð¹A…É•¹Ð¹A…É•¹Ð€ôôÍ•ÑÑ¥¹Ìì4(€€€€€€€€€€€€€€€€€€€‰½½°±…¹Õ…•A±…•‘%¹M•ÑÑ¥¹Ì€ô±…¹Õ…•A¥­•È¹A…É•¹Ð€„ô½Ù•ÉÙ¥•Ü€˜˜±…¹Õ…•A¥­•È¹A…É•¹Ð¹9…µ”€ôô€‰M•ÑÑ¥¹ÍAÉ•™•É•¹•Ìˆ€˜˜±…¹Õ…•1…‰•°¹A…É•¹Ð€ôô±…¹Õ…•A¥­•È¹A…É•¹Ðì4(€€€€€€€€€€€€€€€€€€€‰½½°ÍåÍÑ•µ!…ÍM¥‘•‰…ÉQ…ˆ€ôÍåÍÑ•µÑ¥½¸¹A…É•¹Ð€„ô¹Õ±°€˜˜ÍåÍÑ•µÑ¥½¸¹A…É•¹Ð¹9…µ”€ôô€‰ÁÁ9…Ù¥…Ñ¥½¹M¥‘•‰…Èˆì4(€€€€€€€€€€€€€€€€€€€‰½½°µ•ÑÉ¥Q•áÑ¥ÑÌ€ô¥¹Ñ•É¹•Ñ…É‘Y…±Õ”¹	½ÑÑ½´€ðô€ØÀ€˜˜¥¹Ñ•É¹•Ñ…É‘•Ñ…¥°¹	½ÑÑ½´€ðô€äÔì4(€€€€€€€€€€€€€€€€€€€M…µÁ±”µ•ÑÉ¥M…µÁ±”€ô¹•ÜM…µÁ±”ì%¹Ñ•É¹•ÑQ…É•ÑMÕ••‘•€ô€Ì°%¹Ñ•É¹•ÑQ…É•ÑÑÑ•µÁÑ•€ô€Ì°%¹Ñ•É¹•Ñ1…Ñ•¹å5Ì€ô€ÄÌ°%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆôì4(€€€€€€€€€€€€€€€€€€€‰½½°¥¹Ñ•É¹•Ñ5•ÑÉ¥%Í½¹¥Í”€ô5…¥¹½É´¹½Éµ…Ñ%¹Ñ•É¹•Ñ…É‘Y…±Õ”¡µ•ÑÉ¥M…µÁ±”°ÁÁ1…¹Õ…”¹¹±¥Í ¤€ôô€ˆÌ¼ÌÑ…É•ÑÌˆ€˜˜5…¥¹½É´¹½Éµ…Ñ%¹Ñ•É¹•Ñ…É‘•Ñ…¥°¡µ•ÑÉ¥M…µÁ±”°ÁÁ1…¹Õ…”¹¹±¥Í ¤¹½¹Ñ…¥¹Ì ˆÄÌ¸ÀµÌˆ¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°™½ÕÉÉ½ÍÌ€ôµ•ÑÉ¥É¥¹½±Õµ¹½Õ¹Ð€ôô€Ð€˜˜µ•ÑÉ¥É¥¹I½Ý½Õ¹Ð€ôô€Ä€˜˜µ•ÑÉ¥É¥¹½¹ÑÉ½±Ì¹½Õ¹Ð€ôô€Ðì4(€€€€€€€€€€€€€€€€€€€5•Ñ¡½‘%¹™¼Í¡½ÝI•Á½ÉÐ€ôÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ5•Ñ¡½ ‰M¡½ÝI•Á½ÉÑY¥•Üˆ°™±…Ì¤ì4(€€€€€€€€€€€€€€€€€€€5•Ñ¡½‘%¹™¼Í¡½Ý=Ù•ÉÙ¥•Ü€ôÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ5•Ñ¡½ ‰M¡½Ý5½¹¥Ñ½ÉY¥•Üˆ°™±…Ì¤ì4(€€€€€€€€€€€€€€€€€€€5•Ñ¡½‘%¹™¼Í¡½ÝM•ÑÑ¥¹Ì€ôÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ5•Ñ¡½ ‰M¡½ÝM•ÑÑ¥¹ÍY¥•Üˆ°™±…Ì¤ì4(€€€€€€€€€€€€€€€€€€€5•Ñ¡½‘%¹™¼Í¡½ÝMåÍÑ•´€ôÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ5•Ñ¡½ ‰M¡½ÝMåÍÑ•µY¥•Üˆ°™±…Ì¤ì4(€€€€€€€€€€€€€€€€€€€5•Ñ¡½‘%¹™¼Í¡½Ý!¥ÍÑ½Éä€ôÑåÁ•½˜¡5…¥¹½É´¤¹•Ñ5•Ñ¡½ ‰M¡½Ý½¹¹•Ñ¥½¹!¥ÍÑ½ÉåY¥•Üˆ°™±…Ì¤ì4(€€€€€€€€€€€€€€€€€€€5•Ñ¡½‘%¹™¼•Ñ½¹ÑÉ½±MÑ…Ñ”€ôÑåÁ•½˜¡½¹ÑÉ½°¤¹•Ñ5•Ñ¡½ ‰•ÑMÑ…Ñ”ˆ°	¥¹‘¥¹±…Ì¹%¹ÍÑ…¹”ð	¥¹‘¥¹±…Ì¹9½¹AÕ‰±¥Œ¤ì4(€€€€€€€€€€€€€€€€€€€Í¡½ÝI•Á½ÉÐ¹%¹Ù½­”¡™½É´°¹Õ±°¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°¡•…‘•É!¥‘‘•¹=¹9•ÑÝ½É¬€ô€„¡‰½½°¥•Ñ½¹ÑÉ½±MÑ…Ñ”¹%¹Ù½­”¡½Ù•ÉÙ¥•Ü°¹•Ü½‰©•Ñmtì€Èô¤€˜˜€¡‰½½°¥•Ñ½¹ÑÉ½±MÑ…Ñ”¹%¹Ù½­”¡É•Á½ÉÐ°¹•Ü½‰©•Ñmtì€Èô¤ì4(€€€€€€€€€€€€€€€€€€€Í¡½Ý=Ù•ÉÙ¥•Ü¹%¹Ù½­”¡™½É´°¹Õ±°¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°½Ù•ÉÙ¥•Ý!•…‘•ÉI•ÍÑ½É•€ô€¡‰½½°¥•Ñ½¹ÑÉ½±MÑ…Ñ”¹%¹Ù½­”¡½Ù•ÉÙ¥•Ü°¹•Ü½‰©•Ñmtì€Èô¤ì4(€€€€€€€€€€€€€€€€€€€Í¡½ÝM•ÑÑ¥¹Ì¹%¹Ù½­”¡™½É´°¹Õ±°¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°Í•ÑÑ¥¹ÍY¥Í¥‰±”€ô€¡‰½½°¥•Ñ½¹ÑÉ½±MÑ…Ñ”¹%¹Ù½­”¡Í•ÑÑ¥¹Ì°¹•Ü½‰©•Ñmtì€Èô¤€˜˜ÁÉ•™•É•¹•ÍA±…•ì4(€€€€€€€€€€€€€€€€€€€Í¡½ÝMåÍÑ•´¹%¹Ù½­”¡™½É´°¹Õ±°¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°ÍåÍÑ•µ•ÍÍ¥‰±”€ô€¡‰½½°¥•Ñ½¹ÑÉ½±MÑ…Ñ”¹%¹Ù½­”¡ÍåÍÑ•´°¹•Ü½‰©•Ñmtì€Èô¤€˜˜€„¡‰½½°¥•Ñ½¹ÑÉ½±MÑ…Ñ”¹%¹Ù½­”¡Í•ÑÑ¥¹Ì°¹•Ü½‰©•Ñmtì€Èô¤€˜˜€„¡‰½½°¥•Ñ½¹ÑÉ½±MÑ…Ñ”¹%¹Ù½­”¡½Ù•ÉÙ¥•Ü°¹•Ü½‰©•Ñmtì€Èô¤ì4(€€€€€€€€€€€€€€€€€€€Í¡½Ý!¥ÍÑ½Éä¹%¹Ù½­”¡™½É´°¹Õ±°¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°¡¥ÍÑ½Éå%¹9•ÑÝ½É¬€ô€¡‰½½°¥•Ñ½¹ÑÉ½±MÑ…Ñ”¹%¹Ù½­”¡½¹¹•Ñ¥½¹!¥ÍÑ½Éä°¹•Ü½‰©•Ñmtì€Èô¤€˜˜€„¡‰½½°¥•Ñ½¹ÑÉ½±MÑ…Ñ”¹%¹Ù½­”¡É•Á½ÉÐ°¹•Ü½‰©•Ñmtì€Èô¤€˜˜€„¡‰½½°¥•Ñ½¹ÑÉ½±MÑ…Ñ”¹%¹Ù½­”¡½Ù•ÉÙ¥•Ü°¹•Ü½‰©•Ñmtì€Èô¤€˜˜½Á•¹!¥ÍÑ½Éä¹A…É•¹Ð€ôô¹•ÑÝ½É­Ñ¥½¹Ìì4(€€€€€€€€€€€€€€€€€€€Í¡½ÝI•Á½ÉÐ¹%¹Ù½­”¡™½É´°¹Õ±°¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°¡¥ÍÑ½ÉåI•ÑÕÉ¹ÍQ½9•ÑÝ½É¬€ô€¡‰½½°¥•Ñ½¹ÑÉ½±MÑ…Ñ”¹%¹Ù½­”¡É•Á½ÉÐ°¹•Ü½‰©•Ñmtì€Èô¤€˜˜€„¡‰½½°¥•Ñ½¹ÑÉ½±MÑ…Ñ”¹%¹Ù½­”¡½¹¹•Ñ¥½¹!¥ÍÑ½Éä°¹•Ü½‰©•Ñmtì€Èô¤ì4(€€€€€€€€€€€€€€€€€€€‰½½°…Ñ¥½¹ÍI•µ½Ù•‘É½µ=Ù•ÉÙ¥•Ü€ô€…½Ù•ÉÙ¥•Ü¹½¹ÑÉ½±Ì¹…ÍÐñ½¹ÑÉ½°ø ¤¹¹ä¡‘•±•…Ñ”¡½¹ÑÉ½°Œ¤ìÉ•ÑÕÉ¸Œ¥Ì±½Ý1…å½ÕÑA…¹•°€˜˜Œ¹9…µ”€ôô€‰=Ù•ÉÙ¥•ÝÑ¥½¹Ìˆìô¤€˜˜€……¥MÑ…ÑÕÌ¹A…É•¹Ð¹ÅÕ…±Ì¡½Ù•ÉÙ¥•Ü¤ì4(€€€€€€€€€€€€€€€€€€€‘…Í¡‰½…É‘I•‘•Í¥¸€ô¹•ÑÝ½É­Ñ¥½¹ÍA±…•€˜˜¡¥ÍÑ½Éå%¹9•ÑÝ½É¬€˜˜¡¥ÍÑ½ÉåI•ÑÕÉ¹ÍQ½9•ÑÝ½É¬€˜˜…Ñ¥½¹ÍI•µ½Ù•‘É½µ=Ù•ÉÙ¥•Ü€˜˜ÁÉ•™•É•¹•ÍA±…•€˜˜±…¹Õ…•A±…•‘%¹M•ÑÑ¥¹Ì€˜˜ÍåÍÑ•µ!…ÍM¥‘•‰…ÉQ…ˆ€˜˜™½ÕÉÉ½ÍÌ€˜˜µ•ÑÉ¥Q•áÑ¥ÑÌ€˜˜¥¹Ñ•É¹•Ñ5•ÑÉ¥%Í½¹¥Í”€˜˜¡•…‘•É!¥‘‘•¹=¹9•ÑÝ½É¬€˜˜½Ù•ÉÙ¥•Ý!•…‘•ÉI•ÍÑ½É•€˜˜Í•ÑÑ¥¹ÍY¥Í¥‰±”€˜˜ÍåÍÑ•µ•ÍÍ¥‰±”ì4(€€€€€€€€€€€€€€€€€€€‘…Í¡‰½…É‘I•‘•Í¥¹•Ñ…¥±Ì€ô€‰¹•ÑÝ½É­Q½½±Ìôˆ€¬¹•ÑÝ½É­Ñ¥½¹ÍA±…•€¬€ˆ°¡¥ÍÑ½Éå%¹9•ÑÝ½É¬ôˆ€¬¡¥ÍÑ½Éå%¹9•ÑÝ½É¬€¬€ˆ°¡¥ÍÑ½ÉåI•ÑÕÉ¹Ìôˆ€¬¡¥ÍÑ½ÉåI•ÑÕÉ¹ÍQ½9•ÑÝ½É¬€¬€ˆ°½Ù•ÉÙ¥•ÝÑ¥½¹ÍI•µ½Ù•ôˆ€¬…Ñ¥½¹ÍI•µ½Ù•‘É½µ=Ù•ÉÙ¥•Ü€¬€ˆ°ÁÉ•™•É•¹•Ìôˆ€¬ÁÉ•™•É•¹•ÍA±…•€¬€ˆ°±…¹Õ…•%¹M•ÑÑ¥¹Ìôˆ€¬±…¹Õ…•A±…•‘%¹M•ÑÑ¥¹Ì€¬€ˆ°ÍåÍÑ•µQ…ˆôˆ€¬ÍåÍÑ•µ!…ÍM¥‘•‰…ÉQ…ˆ€¬€ˆ°…É‘Ìôˆ€¬™½ÕÉÉ½ÍÌ€¬€ˆ°µ•ÑÉ¥Q•áÑ¥ÑÌôˆ€¬µ•ÑÉ¥Q•áÑ¥ÑÌ€¬€ˆ°½¹¥Í•%¹Ñ•É¹•Ðôˆ€¬¥¹Ñ•É¹•Ñ5•ÑÉ¥%Í½¹¥Í”€¬€ˆ°¹•ÑÝ½É­A…”ôˆ€¬¡•…‘•É!¥‘‘•¹=¹9•ÑÝ½É¬€¬€ˆ°Í•ÑÑ¥¹Ìôˆ€¬Í•ÑÑ¥¹ÍY¥Í¥‰±”€¬€ˆ°ÍåÍÑ•´ôˆ€¬ÍåÍÑ•µ•ÍÍ¥‰±”ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ €¡á•ÁÑ¥½¸•à¤ì‘…Í¡‰½…É‘I•‘•Í¥¹•Ñ…¥±Ì€ô•à¹•ÑQåÁ” ¤¹9…µ”€¬€ˆè€ˆ€¬•à¹5•ÍÍ…”ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡‘…Í¡‰½…É‘I•‘•Í¥¸€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆðµ½‘Õ±”Á±…•µ•¹Ð…¹µ•ÑÉ¥Œ…É½¹Ñ•¹Ðð€ˆ€¬€¡‘…Í¡‰½…É‘I•‘•Í¥¸€ü€‰9•ÑÝ½É¬Ñ½½±Ì…¹MåÍÑ•´¡…Ù”Ñ¡•¥È½Ý¸Ñ…‰Ìì±…¹Õ…”Í•±•Ñ½È…¹…ÁÀÁÉ•™•É•¹•Ì…É”¥¸M•ÑÑ¥¹Ììµ•ÑÉ¥Œ±…‰•±Ì™¥Ð…¹%¹Ñ•É¹•ÐÍÕµµ…Éä¥Ì½¹¥Í”ˆ€è‘…Í¡‰½…É‘I•‘•Í¥¹•Ñ…¥±Ì¤¤ì4(4(€€€€€€€€€€€‰½½°¡…ÉÑI•¹‘•ÉÌ€ô™…±Í”ì4(€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡1…Ñ•¹å¡…ÉÑA…¹•°¡…ÉÐ€ô¹•Ü1…Ñ•¹å¡…ÉÑA…¹•° ¤¤4(€€€€€€€€€€€€€€€ÕÍ¥¹œ€¡	¥Ñµ…À‰¥Ñµ…À€ô¹•Ü	¥Ñµ…À ÔÀÀ°€ÄÔÀ¤¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€¡…ÉÐ¹M¥é”€ô¹•ÜM¥é” ÔÀÀ°€ÄÔÀ¤ì4(€€€€€€€€€€€€€€€€€€€¡…ÉÐ¹M•ÑM…µÁ±•Ì¡¹•ÜM…µÁ±•mt4(€€€€€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€€€€€¹•ÜM…µÁ±”ì…Ñ•Ý…å1…Ñ•¹å5Ì€ô€Ð°%¹Ñ•É¹•Ñ1…Ñ•¹å5Ì€ô€ÈÐô°4(€€€€€€€€€€€€€€€€€€€€€€€¹•ÜM…µÁ±”ì…Ñ•Ý…å1…Ñ•¹å5Ì€ô€à°%¹Ñ•É¹•Ñ1…Ñ•¹å5Ì€ô€ÔÄô4(€€€€€€€€€€€€€€€€€€€ô¤ì4(€€€€€€€€€€€€€€€€€€€¡…ÉÐ¹É…ÝQ½	¥Ñµ…À¡‰¥Ñµ…À°¹•ÜI•Ñ…¹±” À°€À°€ÔÀÀ°€ÄÔÀ¤¤ì4(€€€€€€€€€€€€€€€€€€€¡…ÉÑI•¹‘•ÉÌ€ôÑÉÕ”ì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€ô4(€€€€€€€€€€€…Ñ ì¡…ÉÑI•¹‘•ÉÌ€ô™…±Í”ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡¡…ÉÑI•¹‘•ÉÌ€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð±…Ñ•¹ä¡…ÉÐÉ•¹‘•É¥¹œð€ˆ€¬€¡¡…ÉÑI•¹‘•ÉÌ€ü€‰‘É…ÝÌ…Ñ•Ý…ä…¹%¹Ñ•É¹•ÐÍ…µÁ±•Ìˆ€è€‰¡…ÉÐÉ•¹‘•É¥¹œ™…¥±•ˆ¤¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œÑ•áÐ€ôMÑÉ¥¹œ¹)½¥¸¡¹Ù¥É½¹µ•¹Ð¹9•Ý1¥¹”°É•ÍÕ±ÑÌ¹Q½ÉÉ…ä ¤¤ì4(€€€€€€€€€€€¥˜€ …MÑÉ¥¹œ¹%Í9Õ±±=É]¡¥Ñ•MÁ…”¡½ÕÑÁÕÑA…Ñ ¤¤4(€€€€€€€€€€€€€€€¥±”¹]É¥Ñ•±±Q•áÐ¡½ÕÑÁÕÑA…Ñ °Ñ•áÐ°¹•ÜUQá¹½‘¥¹œ¡ÑÉÕ”¤¤ì4(€€€€€€€€€€€•±Í”4(€€€€€€€€€€€€€€€½¹Í½±”¹]É¥Ñ•1¥¹”¡Ñ•áÐ¤ì4(4(€€€€€€€€€€€É•ÑÕÉ¸É•ÍÕ±ÑÌ¹¹ä¡‘•±•…Ñ”¡ÍÑÉ¥¹œ±¥¹”¤ìÉ•ÑÕÉ¸±¥¹”¹MÑ…ÉÑÍ]¥Ñ  ‰%0ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…°¤ìô¤€ü€Ä€è€Àì4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥ŒÙ½¥Q•ÍÐ¡1¥ÍÐñÍÑÉ¥¹œøÉ•ÍÕ±ÑÌ°ÍÑÉ¥¹œ¹…µ”°%1¥ÍÐñM…µÁ±”øÍ…µÁ±•Ì°ÍÑÉ¥¹œ•áÁ•Ñ•‘Q•áÐ¤4(€€€€€€€ì4(€€€€€€€€€€€ÍÑÉ¥¹œÉ•Á½ÉÐ€ô¥…¹½ÍÑ¥¹¥¹”¹¹…±åé”¡Í…µÁ±•Ì¤ì4(€€€€€€€€€€€‰½½°Á…ÍÍ•€ôÉ•Á½ÉÐ¹%¹‘•á=˜¡•áÁ•Ñ•‘Q•áÐ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤€øô€Àì4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Á…ÍÍ•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð€ˆ€¬¹…µ”€¬€ˆð€ˆ€¬€¡Á…ÍÍ•€ü€‰•áÁ•Ñ•™¥¹‘¥¹œÁÉ•Í•¹Ðˆ€è€‰•áÁ•Ñ•™¥¹‘¥¹œµ¥ÍÍ¥¹œˆ¤¤ì4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥ŒÙ½¥Q•ÍÑ=¥‘Œ¡1¥ÍÐñÍÑÉ¥¹œøÉ•ÍÕ±ÑÌ¤4(€€€€€€€ì4(€€€€€€€€€€€ÍÑÉ¥¹œ©ÝÐ°©Ý­Ìì4(€€€€€€€€€€€É•…Ñ•Q•ÍÑ)ÝÐ¡½ÕÐ©ÝÐ°½ÕÐ©Ý­Ì°€‰Ñ•ÍÐµ±¥•¹Ðˆ°€‰Ñ•ÍÐµ¹½¹”ˆ°…Ñ•Q¥µ”¹UÑ9½Ü¹‘‘5¥¹ÕÑ•Ì Ô¤¤ì4(€€€€€€€€€€€‰½½°Ù…±¥€ôÑÉÕ”ì4(€€€€€€€€€€€ÍÑÉ¥¹œÙ…±¥‘…Ñ¥½¹ÉÉ½È€ô€ˆˆì4(€€€€€€€€€€€ÑÉäì=¥‘Q½­•¹Y…±¥‘…Ñ½È¹Y…±¥‘…Ñ”¡©ÝÐ°©Ý­Ì°€‰Ñ•ÍÐµ±¥•¹Ðˆ°€‰Ñ•ÍÐµ¹½¹”ˆ°…Ñ•Q¥µ”¹UÑ9½Ü¤ìô4(€€€€€€€€€€€…Ñ €¡á•ÁÑ¥½¸•á•ÁÑ¥½¸¤ìÙ…±¥€ô™…±Í”ìÙ…±¥‘…Ñ¥½¹ÉÉ½È€ô•á•ÁÑ¥½¸¹5•ÍÍ…”ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡Ù…±¥€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð=%Ñ½­•¸Í¥¹…ÑÕÉ”…¹±…¥µÌð€ˆ€¬€¡Ù…±¥€ü€‰Ù…±¥Íå¹Ñ¡•Ñ¥ŒÑ½­•¸…•ÁÑ•ˆ€è€‰Ù…±¥Ñ½­•¸É•©•Ñ•è€ˆ€¬Ù…±¥‘…Ñ¥½¹ÉÉ½È¤¤ì4(€€€€€€€€€€€‰½½°‰…‘9½¹•I•©•Ñ•€ô™…±Í”ì4(€€€€€€€€€€€ÑÉäì=¥‘Q½­•¹Y…±¥‘…Ñ½È¹Y…±¥‘…Ñ”¡©ÝÐ°©Ý­Ì°€‰Ñ•ÍÐµ±¥•¹Ðˆ°€‰ÝÉ½¹œµ¹½¹”ˆ°…Ñ•Q¥µ”¹UÑ9½Ü¤ìô4(€€€€€€€€€€€…Ñ ì‰…‘9½¹•I•©•Ñ•€ôÑÉÕ”ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡‰…‘9½¹•I•©•Ñ•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð=%¹½¹”Ù…±¥‘…Ñ¥½¸ð€ˆ€¬€¡‰…‘9½¹•I•©•Ñ•€ü€‰µ¥Íµ…Ñ¡•¹½¹”É•©•Ñ•ˆ€è€‰µ¥Íµ…Ñ¡•¹½¹”…•ÁÑ•ˆ¤¤ì4(€€€€€€€€€€€‰½½°‰…‘Õ‘¥•¹•I•©•Ñ•€ô™…±Í”ì4(€€€€€€€€€€€ÑÉäì=¥‘Q½­•¹Y…±¥‘…Ñ½È¹Y…±¥‘…Ñ”¡©ÝÐ°©Ý­Ì°€‰½Ñ¡•Èµ±¥•¹Ðˆ°€‰Ñ•ÍÐµ¹½¹”ˆ°…Ñ•Q¥µ”¹UÑ9½Ü¤ìô4(€€€€€€€€€€€…Ñ ì‰…‘Õ‘¥•¹•I•©•Ñ•€ôÑÉÕ”ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡‰…‘Õ‘¥•¹•I•©•Ñ•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð=%…Õ‘¥•¹”Ù…±¥‘…Ñ¥½¸ð€ˆ€¬€¡‰…‘Õ‘¥•¹•I•©•Ñ•€ü€‰ÝÉ½¹œ…Õ‘¥•¹”É•©•Ñ•ˆ€è€‰ÝÉ½¹œ…Õ‘¥•¹”…•ÁÑ•ˆ¤¤ì4(€€€€€€€€€€€ÍÑÉ¥¹œ•áÁ¥É•°•áÁ¥É•‘)Ý­Ìì4(€€€€€€€€€€€É•…Ñ•Q•ÍÑ)ÝÐ¡½ÕÐ•áÁ¥É•°½ÕÐ•áÁ¥É•‘)Ý­Ì°€‰Ñ•ÍÐµ±¥•¹Ðˆ°€‰Ñ•ÍÐµ¹½¹”ˆ°…Ñ•Q¥µ”¹UÑ9½Ü¹‘‘5¥¹ÕÑ•Ì ´Ô¤¤ì4(€€€€€€€€€€€‰½½°•áÁ¥É•‘I•©•Ñ•€ô™…±Í”ì4(€€€€€€€€€€€ÑÉäì=¥‘Q½­•¹Y…±¥‘…Ñ½È¹Y…±¥‘…Ñ”¡•áÁ¥É•°•áÁ¥É•‘)Ý­Ì°€‰Ñ•ÍÐµ±¥•¹Ðˆ°€‰Ñ•ÍÐµ¹½¹”ˆ°…Ñ•Q¥µ”¹UÑ9½Ü¤ìô4(€€€€€€€€€€€…Ñ ì•áÁ¥É•‘I•©•Ñ•€ôÑÉÕ”ìô4(€€€€€€€€€€€É•ÍÕ±ÑÌ¹‘ ¡•áÁ¥É•‘I•©•Ñ•€ü€‰AMLˆ€è€‰%0ˆ¤€¬€ˆð=%•áÁ¥ÉäÙ…±¥‘…Ñ¥½¸ð€ˆ€¬€¡•áÁ¥É•‘I•©•Ñ•€ü€‰•áÁ¥É•Ñ½­•¸É•©•Ñ•ˆ€è€‰•áÁ¥É•Ñ½­•¸…•ÁÑ•ˆ¤¤ì4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥ŒÙ½¥É•…Ñ•Q•ÍÑ)ÝÐ¡½ÕÐÍÑÉ¥¹œ©ÝÐ°½ÕÐÍÑÉ¥¹œ©Ý­Ì°ÍÑÉ¥¹œ…Õ‘¥•¹”°ÍÑÉ¥¹œ¹½¹”°…Ñ•Q¥µ”•áÁ¥É•Ì¤4(€€€€€€€ì4(€€€€€€€€€€€ÕÍ¥¹œ€¡IMÉåÁÑ½M•ÉÙ¥•AÉ½Ù¥‘•ÈÉÍ„€ô¹•ÜIMÉåÁÑ½M•ÉÙ¥•AÉ½Ù¥‘•È ÈÀÐà¤¤4(€€€€€€€€€€€ÕÍ¥¹œ€¡M!ÈÔØÍ¡„€ôM!ÈÔØ¹É•…Ñ” ¤¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€IMA…É…µ•Ñ•ÉÌ­•ä€ôÉÍ„¹áÁ½ÉÑA…É…µ•Ñ•ÉÌ¡™…±Í”¤ì4(€€€€€€€€€€€€€€€)…Ù…MÉ¥ÁÑM•É¥…±¥é•ÈÍ•É¥…±¥é•È€ô¹•Ü)…Ù…MÉ¥ÁÑM•É¥…±¥é•È ¤ì4(€€€€€€€€€€€€€€€¥Ñ¥½¹…ÉäñÍÑÉ¥¹œ°½‰©•Ðø¡•…‘•È€ô¹•Ü¥Ñ¥½¹…ÉäñÍÑÉ¥¹œ°½‰©•Ðøìì€‰…±œˆ°€‰ILÈÔØˆô°ì€‰­¥ˆ°€‰Ñ•ÍÐµ­•äˆôôì4(€€€€€€€€€€€€€€€¥Ñ¥½¹…ÉäñÍÑÉ¥¹œ°½‰©•Ðø±…¥µÌ€ô¹•Ü¥Ñ¥½¹…ÉäñÍÑÉ¥¹œ°½‰©•Ðø4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€ì€‰¥ÍÌˆ°€‰¡ÑÑÁÌè¼½…ÕÑ ¹½Á•¹…¤¹½´ˆô°ì€‰…Õˆ°…Õ‘¥•¹”ô°4(€€€€€€€€€€€€€€€€€€€ì€‰•áÀˆ°¹•Ü…Ñ•Q¥µ•=™™Í•Ð¡•áÁ¥É•Ì¤¹Q½U¹¥áQ¥µ•M•½¹‘Ì ¤ô°ì€‰¹½¹”ˆ°¹½¹”ô°ì€‰ÍÕˆˆ°€‰Íå¹Ñ¡•Ñ¥ŒµÕÍ•Èˆô4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€ÍÑÉ¥¹œ™¥ÉÍÐ€ô	…Í”ØÑUÉ±Q•ÍÐ¡¹½‘¥¹œ¹UQà¹•Ñ	åÑ•Ì¡Í•É¥…±¥é•È¹M•É¥…±¥é”¡¡•…‘•È¤¤¤ì4(€€€€€€€€€€€€€€€ÍÑÉ¥¹œÍ•½¹€ô	…Í”ØÑUÉ±Q•ÍÐ¡¹½‘¥¹œ¹UQà¹•Ñ	åÑ•Ì¡Í•É¥…±¥é•È¹M•É¥…±¥é”¡±…¥µÌ¤¤¤ì4(€€€€€€€€€€€€€€€ÍÑÉ¥¹œÍ¥¹•€ô™¥ÉÍÐ€¬€ˆ¸ˆ€¬Í•½¹ì4(€€€€€€€€€€€€€€€©ÝÐ€ôÍ¥¹•€¬€ˆ¸ˆ€¬	…Í”ØÑUÉ±Q•ÍÐ¡ÉÍ„¹M¥¹…Ñ„¡¹½‘¥¹œ¹M%$¹•Ñ	åÑ•Ì¡Í¥¹•¤°Í¡„¤¤ì4(€€€€€€€€€€€€€€€¥Ñ¥½¹…ÉäñÍÑÉ¥¹œ°½‰©•Ðø©Ý¬€ô¹•Ü¥Ñ¥½¹…ÉäñÍÑÉ¥¹œ°½‰©•Ðø4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€ì€‰­¥ˆ°€‰Ñ•ÍÐµ­•äˆô°ì€‰­Ñäˆ°€‰IMˆô°ì€‰¸ˆ°	…Í”ØÑUÉ±Q•ÍÐ¡­•ä¹5½‘Õ±ÕÌ¤ô°ì€‰”ˆ°	…Í”ØÑUÉ±Q•ÍÐ¡­•ä¹áÁ½¹•¹Ð¤ô4(€€€€€€€€€€€€€€€ôì4(€€€€€€€€€€€€€€€©Ý­Ì€ôÍ•É¥…±¥é•È¹M•É¥…±¥é”¡¹•Ü¥Ñ¥½¹…ÉäñÍÑÉ¥¹œ°½‰©•Ðøìì€‰­•åÌˆ°¹•Ü½‰©•Ñmtì©Ý¬ôôô¤ì4(€€€€€€€€€€€ô4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥ŒÍÑÉ¥¹œ	…Í”ØÑUÉ±Q•ÍÐ¡‰åÑ•mt‰åÑ•Ì¤4(€€€€€€€ì4(€€€€€€€€€€€É•ÑÕÉ¸½¹Ù•ÉÐ¹Q½	…Í”ØÑMÑÉ¥¹œ¡‰åÑ•Ì¤¹QÉ¥µ¹ œôœ¤¹I•Á±…” œ¬œ°€œ´œ¤¹I•Á±…” œ¼œ°€|œ¤ì4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥Œ%1¥ÍÐñM…µÁ±”ø!•…±Ñ¡å]¥¹‘½Ü ¤4(€€€€€€€ì4(€€€€€€€€€€€1¥ÍÐñM…µÁ±”øÍ…µÁ±•Ì€ô¹•Ü1¥ÍÐñM…µÁ±”ø ¤ì4(€€€€€€€€€€€™½È€¡¥¹Ð¤€ô€Àì¤€ð€Øì¤¬¬¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€M…µÁ±”Ì€ô	…Í•M…µÁ±” ¤ì4(€€€€€€€€€€€€€€€Ì¹Q¥µ•ÍÑ…µÀ€ô…Ñ•Q¥µ•=™™Í•Ð¹9½Ü¹‘‘M•½¹‘Ì ´ÌÀ€¬¤€¨€Ô¤ì4(€€€€€€€€€€€€€€€Í…µÁ±•Ì¹‘¡Ì¤ì4(€€€€€€€€€€€ô4(€€€€€€€€€€€É•ÑÕÉ¸Í…µÁ±•Ìì4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥Œ%1¥ÍÐñM…µÁ±”ø]¥¹‘½Ý]¥Ñ ¡Ñ¥½¸ñM…µÁ±”ø¡…¹”¤4(€€€€€€€ì4(€€€€€€€€€€€1¥ÍÐñM…µÁ±”øÍ…µÁ±•Ì€ô!•…±Ñ¡å]¥¹‘½Ü ¤¹…ÍÐñM…µÁ±”ø ¤¹Q½1¥ÍÐ ¤ì4(€€€€€€€€€€€™½É•… €¡M…µÁ±”Ì¥¸Í…µÁ±•Ì¤¡…¹”¡Ì¤ì4(€€€€€€€€€€€É•ÑÕÉ¸Í…µÁ±•Ìì4(€€€€€€€ô4(4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥ŒM…µÁ±”	…Í•M…µÁ±” ¤4(€€€€€€€ì4(€€€€€€€€€€€É•ÑÕÉ¸¹•ÜM…µÁ±”4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€Q¥µ•ÍÑ…µÀ€ô…Ñ•Q¥µ•=™™Í•Ð¹9½Ü°4(€€€€€€€€€€€€€€€]¥™¥MÑ…Ñ”€ô€‰½¹¹•Ñ•ˆ°4(€€€€€€€€€€€€€€€Ñ¥Ù•%¹Ñ•É™…•QåÁ”€ô€‰]¤µ¤ˆ°4(€€€€€€€€€€€€€€€]¥™¥I•±•Ù…¹Ð€ôÑÉÕ”°4(€€€€€€€€€€€€€€€]¥™¥M¥¹…±A•É•¹Ð€ô€ÜÔ°4(€€€€€€€€€€€€€€€…Ñ•Ý…åA¥¹MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°4(€€€€€€€€€€€€€€€…Ñ•Ý…å1…Ñ•¹å5Ì€ô€È°4(€€€€€€€€€€€€€€€…Ñ•Ý…å1½ÍÍAÐ€ô€À°4(€€€€€€€€€€€€€€€%¹Ñ•É¹•ÑA¥¹MÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°4(€€€€€€€€€€€€€€€%¹Ñ•É¹•Ñ1…Ñ•¹å5Ì€ô€ÈÀ°4(€€€€€€€€€€€€€€€%¹Ñ•É¹•Ñ1½ÍÍAÐ€ô€À°4(€€€€€€€€€€€€€€€!ÑÑÁÍMÑ…ÑÕÌ€ô€‰9½Ñ9••‘•ˆ°4(€€€€€€€€€€€€€€€¹ÍMÑ…ÑÕÌ€ô€‰MÕ•ÍÌˆ°4(€€€€€€€€€€€€€€€¹Í1…Ñ•¹å5Ì€ô€à°4(€€€€€€€€€€€€€€€½¹¹•Ñ¥Ù¥Ñä€ô€‰=,ˆ°4(€€€€€€€€€€€€€€€Ù•¹ÑÌ€ô€ˆˆ4(€€€€€€€€€€€ôì4(€€€€€€€ô4(€€€ô4(4(€€€¥¹Ñ•É¹…°ÍÑ…Ñ¥Œ±…ÍÌAÉ½É…´4(€€€ì4(€€€€€€€mMQQ¡É•…‘t4(€€€€€€€ÁÉ¥Ù…Ñ”ÍÑ…Ñ¥Œ¥¹Ð5…¥¸¡ÍÑÉ¥¹mt…ÉÌ¤4(€€€€€€€ì4(€€€€€€€€€€€]•‰Y¥•ÜÉµ‰•‘‘•‘IÕ¹Ñ¥µ”¹I•¥ÍÑ•ÉÍÍ•µ‰±åI•Í½±Ù•È ¤ì4(€€€€€€€€€€€M•ÉÙ¥•A½¥¹Ñ5…¹…•È¹M•ÕÉ¥ÑåAÉ½Ñ½½°€ôM•ÕÉ¥ÑåAÉ½Ñ½½±QåÁ”¹Q±ÌÄÈì4(€€€€€€€€€€€¥˜€¡…ÉÌ¹1•¹Ñ €ø€À€˜˜MÑÉ¥¹œ¹ÅÕ…±Ì¡…ÉÍlÁt°€ˆ´µ…ÁÁ±äµÕÁ‘…Ñ”ˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤¤4(€€€€€€€€€€€€€€€É•ÑÕÉ¸ÕÑ½UÁ‘…Ñ•È¹ÁÁ±åMÑ…•‘UÁ‘…Ñ”¡…ÉÌ¤ì4(€€€€€€€€€€€¥˜€¡…ÉÌ¹1•¹Ñ €ø€À€˜˜MÑÉ¥¹œ¹ÅÕ…±Ì¡…ÉÍlÁt°€ˆ´µÍ•±˜µÑ•ÍÐˆ°MÑÉ¥¹½µÁ…É¥Í½¸¹=É‘¥¹…±%¹½É•…Í”¤¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€ÍÑÉ¥¹œ½ÕÑÁÕÑA…Ñ €ô…ÉÌ¹1•¹Ñ €ø€Ä€ü…ÉÍlÅt€è¹Õ±°ì4(€€€€€€€€€€€€€€€É•ÑÕÉ¸M•±™Q•ÍÑÌ¹IÕ¸¡½ÕÑÁÕÑA…Ñ ¤ì4(€€€€€€€€€€€ô4(4(€€€€€€€€€€€ÁÁ±¥…Ñ¥½¸¹¹…‰±•Y¥ÍÕ…±MÑå±•Ì ¤ì4(€€€€€€€€€€€ÁÁ±¥…Ñ¥½¸¹M•Ñ½µÁ…Ñ¥‰±•Q•áÑI•¹‘•É¥¹•™…Õ±Ð¡™…±Í”¤ì4(€€€€€€€€€€€‰½½°É•…Ñ•‘9•Üì4(€€€€€€€€€€€ÕÍ¥¹œ€¡5ÕÑ•à¥¹ÍÑ…¹”€ô¹•Ü5ÕÑ•à¡ÑÉÕ”° ‰1½…±q9•ÑÝ½É­MåÍÑ•µ5½¹¥Ñ½È¹5…¥¸ˆ°½ÕÐÉ•…Ñ•‘9•Ü¤¤4(€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€¥˜€ …É•…Ñ•‘9•Ü¤É•ÑÕÉ¸€Àì4(€€€€€€€€€€€€€€€ÑÉä4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€ÁÁ±¥…Ñ¥½¸¹IÕ¸¡¹•Ü5…¥¹½É´ ¤¤ì4(€€€€€€€€€€€€€€€€€€€É•ÑÕÉ¸€Àì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€…Ñ €¡á•ÁÑ¥½¸•à¤4(€€€€€€€€€€€€€€€ì4(€€€€€€€€€€€€€€€€€€€±…ÍÍ5•ÍÍ…•¥…±½œ¹M¡½Ü ‰9•ÑÝ½É¬€˜MåÍÑ•´5½¹¥Ñ½È½Õ±¹½ÐÍÑ…ÉÐéqÉq¹qÉq¸ˆ€¬•à°€‰9•ÑÝ½É¬€˜MåÍÑ•´5½¹¥Ñ½È€´MÑ…ÉÑÕÀ•ÉÉ½Èˆ°5•ÍÍ…•	½á	ÕÑÑ½¹Ì¹=,°5•ÍÍ…•	½á%½¸¹ÉÉ½È¤ì4(€€€€€€€€€€€€€€€€€€€É•ÑÕÉ¸€Äì4(€€€€€€€€€€€€€€€ô4(€€€€€€€€€€€€€€€™¥¹…±±äì¥¹ÍÑ…¹”¹I•±•…Í•5ÕÑ•à ¤ìô4(€€€€€€€€€€€ô4(€€€€€€€ô4(€€€ô4)ô4(4(4(4(4

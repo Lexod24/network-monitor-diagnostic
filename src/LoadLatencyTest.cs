@@ -434,7 +434,16 @@ send('ready');
         {
             try
             {
+                Uri source;
+                Uri expected = new Uri(LoadLatencyTestPolicy.BootstrapUri);
+                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out source) ||
+                    !String.Equals(source.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(source.Host, expected.Host, StringComparison.OrdinalIgnoreCase) ||
+                    source.Port != expected.Port ||
+                    !String.Equals(source.AbsolutePath, expected.AbsolutePath, StringComparison.Ordinal) ||
+                    !String.IsNullOrEmpty(source.Query) || !String.IsNullOrEmpty(source.Fragment) || !String.IsNullOrEmpty(source.UserInfo)) return;
                 string message = e.TryGetWebMessageAsString();
+                if (String.IsNullOrEmpty(message) || message.Length > 128 * 1024) return;
                 IDictionary<string, object> data = new JavaScriptSerializer().DeserializeObject(message) as IDictionary<string, object>;
                 if (data == null) return;
                 string type = data.ContainsKey("type") ? Convert.ToString(data["type"], CultureInfo.InvariantCulture) : String.Empty;

@@ -24,6 +24,8 @@ namespace NetworkMonitorApp
 
     internal static class AiProviderClient
     {
+        internal const int MaximumResponseBytes = 1024 * 1024;
+        private const int MaximumErrorResponseBytes = 64 * 1024;
         private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("NetworkMonitor.AIProviderSettings.v1");
         private static readonly object Gate = new object();
         private static readonly JavaScriptSerializer Json = CreateSerializer();
@@ -111,8 +113,41 @@ namespace NetworkMonitorApp
 
         internal static string BuildPrompt(string summary, AppLanguage language)
         {
-            string languageName = language == AppLanguage.Romanian ? "Romanian" : "English";
+            string languageName;
+            switch (language)
+            {
+                case AppLanguage.Romanian: languageName = "Romanian"; break;
+                case AppLanguage.French: languageName = "French"; break;
+                case AppLanguage.Spanish: languageName = "Spanish"; break;
+                case AppLanguage.Italian: languageName = "Italian"; break;
+                case AppLanguage.German: languageName = "German"; break;
+                case AppLanguage.Portuguese: languageName = "Portuguese"; break;
+                default: languageName = "English"; break;
+            }
             return "Explain this network-monitoring report in plain " + languageName + ". Use only the evidence below. Separate measured facts from possible causes, state uncertainty, and give a short ordered list of safe next steps. Do not claim certainty about an ISP, router, or hardware fault. Do not ask for credentials.\n\n" + (summary ?? "");
+        }
+
+        internal static string ReadBoundedResponseText(Stream input, int maximumBytes)
+        {
+            if (input == null) throw new ArgumentNullException("input");
+            if (maximumBytes < 1) throw new ArgumentOutOfRangeException("maximumBytes");
+            using (MemoryStream buffer = new MemoryStream(Math.Min(maximumBytes, 8192)))
+            {
+                byte[] chunk = new byte[8192];
+                int total = 0;
+                int read;
+                while ((read = input.Read(chunk, 0, chunk.Length)) > 0)
+                {
+                    if (read > maximumBytes - total)
+                        throw new InvalidDataException("The AI provider response exceeded the " + maximumBytes.ToString(CultureInfo.InvariantCulture) + " byte limit.");
+                    buffer.Write(chunk, 0, read);
+                    total += read;
+                }
+
+                buffer.Position = 0;
+                using (StreamReader reader = new StreamReader(buffer, new UTF8Encoding(false, true), true, 4096, true))
+                    return reader.ReadToEnd();
+            }
         }
 
         internal static string GetEndpoint(AiProvider provider)
@@ -194,8 +229,8 @@ namespace NetworkMonitorApp
             {
                 using (Stream stream = request.GetRequestStream()) stream.Write(payload, 0, payload.Length);
                 using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                using (StreamReader reader = new StreamReader(response.GetResponseStream()))
-                    return Json.DeserializeObject(reader.ReadToEnd()) as Dictionary<string, object>;
+                using (Stream responseStream = response.GetResponseStream())
+                    return Json.DeserializeObject(ReadBoundedResponseText(responseStream, MaximumResponseBytes)) as Dictionary<string, object>;
             }
             catch (WebException exception)
             {
@@ -211,24 +246,27 @@ namespace NetworkMonitorApp
         private static string ReadProviderErrorDetail(HttpWebResponse response, string apiKey)
         {
             if (response == null) return null;
-            try
+            using (response)
             {
-                string body;
-                using (Stream stream = response.GetResponseStream())
+                try
                 {
-                    if (stream == null) return null;
-                    using (StreamReader reader = new StreamReader(stream)) body = reader.ReadToEnd();
+                    string body;
+                    using (Stream stream = response.GetResponseStream())
+                    {
+                        if (stream == null) return null;
+                        body = ReadBoundedResponseText(stream, MaximumErrorResponseBytes);
+                    }
+                    Dictionary<string, object> root = Json.DeserializeObject(body) as Dictionary<string, object>;
+                    Dictionary<string, object> error = root != null && root.ContainsKey("error") ? root["error"] as Dictionary<string, object> : null;
+                    string detail = Get(error, "message");
+                    if (String.IsNullOrWhiteSpace(detail)) detail = Get(root, "message");
+                    if (String.IsNullOrWhiteSpace(detail)) return null;
+                    if (!String.IsNullOrEmpty(apiKey)) detail = detail.Replace(apiKey, "[redacted]");
+                    detail = new string(detail.Where(delegate(char value) { return !Char.IsControl(value) || value == ' '; }).ToArray()).Trim();
+                    return detail.Length > 300 ? detail.Substring(0, 300) : detail;
                 }
-                Dictionary<string, object> root = Json.DeserializeObject(body) as Dictionary<string, object>;
-                Dictionary<string, object> error = root != null && root.ContainsKey("error") ? root["error"] as Dictionary<string, object> : null;
-                string detail = Get(error, "message");
-                if (String.IsNullOrWhiteSpace(detail)) detail = Get(root, "message");
-                if (String.IsNullOrWhiteSpace(detail)) return null;
-                if (!String.IsNullOrEmpty(apiKey)) detail = detail.Replace(apiKey, "[redacted]");
-                detail = new string(detail.Where(delegate(char value) { return !Char.IsControl(value) || value == ' '; }).ToArray()).Trim();
-                return detail.Length > 300 ? detail.Substring(0, 300) : detail;
+                catch { return null; }
             }
-            catch { return null; }
         }
 
         private static string RequiredText(string text)

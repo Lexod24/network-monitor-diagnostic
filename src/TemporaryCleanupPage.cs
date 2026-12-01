@@ -20,6 +20,12 @@ namespace NetworkMonitorApp
         internal DateTime LastWriteUtc;
     }
 
+    internal sealed class AutomaticCleanupResult
+    {
+        internal int DeletedFiles;
+        internal int SkippedBrowserCategories;
+    }
+
     internal sealed class CleanupCategory
     {
         internal string Id;
@@ -427,8 +433,9 @@ namespace NetworkMonitorApp
             });
         }
 
-        private static void ScanDirectory(string root, string directory, DateTime cutoffUtc, List<CleanupFileCandidate> results)
+        private static void ScanDirectory(string root, string directory, DateTime cutoffUtc, List<CleanupFileCandidate> results, CancellationToken cancellationToken = default(CancellationToken))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (results.Count >= MaximumFilesPerCategory) return;
             try
             {
@@ -439,8 +446,9 @@ namespace NetworkMonitorApp
 
             try
             {
-                foreach (string file in Directory.GetFiles(directory, "*", SearchOption.TopDirectoryOnly))
+                foreach (string file in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (results.Count >= MaximumFilesPerCategory) break;
                     try
                     {
@@ -453,12 +461,14 @@ namespace NetworkMonitorApp
                     }
                     catch { }
                 }
-                foreach (string child in Directory.GetDirectories(directory, "*", SearchOption.TopDirectoryOnly))
+                foreach (string child in Directory.EnumerateDirectories(directory, "*", SearchOption.TopDirectoryOnly))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (results.Count >= MaximumFilesPerCategory) break;
-                    ScanDirectory(root, child, cutoffUtc, results);
+                    ScanDirectory(root, child, cutoffUtc, results, cancellationToken);
                 }
             }
+            catch (OperationCanceledException) { throw; }
             catch { }
         }
 
@@ -564,17 +574,21 @@ namespace NetworkMonitorApp
             });
         }
 
-        internal int CleanAutomaticOnExit(out int skippedBrowserFiles)
+        internal AutomaticCleanupResult CleanAutomaticOnExit(CancellationToken cancellationToken, Action<string> reportProgress)
         {
-            skippedBrowserFiles = 0;
+            AutomaticCleanupResult result = new AutomaticCleanupResult();
             RefreshBrowserLocations();
+            cancellationToken.ThrowIfCancellationRequested();
             string[] runningBrowsers = GetRunningSupportedBrowsers();
-            int deleted = 0;
+            int categoryIndex = 0;
             foreach (CleanupCategory category in categories.Where(delegate(CleanupCategory item) { return item.Id == "user-temp" || item.Id == "browser-cache"; }))
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                categoryIndex++;
+                if (reportProgress != null) reportProgress(categoryIndex == 1 ? "user-temp" : "browser-cache");
                 if (!AutomaticCleanupPolicy.IsCategoryEligible(category.Id, runningBrowsers.Length > 0))
                 {
-                    skippedBrowserFiles++;
+                    result.SkippedBrowserCategories++;
                     continue;
                 }
                 List<CleanupFileCandidate> files = new List<CleanupFileCandidate>();
@@ -582,22 +596,24 @@ namespace NetworkMonitorApp
                 foreach (string root in category.Roots)
                 {
                     if (files.Count >= MaximumFilesPerCategory) break;
-                    ScanDirectory(root, root, cutoff, files);
+                    ScanDirectory(root, root, cutoff, files, cancellationToken);
                 }
                 foreach (CleanupFileCandidate file in files)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     try
                     {
                         if (!File.Exists(file.Path) || !IsWithinRoot(file.Path, file.Root) || !IsSafeNonReparsePath(file.Path, file.Root)) continue;
                         FileAttributes attributes = File.GetAttributes(file.Path);
                         if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || !AutomaticCleanupPolicy.IsOldEnough(File.GetLastWriteTimeUtc(file.Path), file.CutoffUtc)) continue;
                         File.Delete(file.Path);
-                        deleted++;
+                        result.DeletedFiles++;
                     }
                     catch { }
                 }
             }
-            return deleted;
+            if (reportProgress != null) reportProgress("complete");
+            return result;
         }
 
         private static bool IsWithinRoot(string path, string root)

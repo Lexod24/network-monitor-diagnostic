@@ -131,8 +131,30 @@ namespace NetworkMonitorApp
         private MemorySnapshot latestSnapshot;
         private bool optimizing;
         private bool closingApplication;
+        private bool networkAlertsEnabled;
 
         internal NotifyIcon NotificationIcon { get { return notificationIcon; } }
+        internal int? CurrentUsagePercent { get { return latestSnapshot == null ? (int?)null : (int?)latestSnapshot.LoadPercent; } }
+
+        internal void SetNetworkAlertsEnabled(bool enabled)
+        {
+            networkAlertsEnabled = enabled;
+            UpdateNotificationIconVisibility();
+        }
+
+        internal void ShowConnectionAlert(string title, string message)
+        {
+            if (!networkAlertsEnabled || notificationIcon == null) return;
+            notificationIcon.BalloonTipTitle = title ?? String.Empty;
+            string text = message ?? String.Empty;
+            notificationIcon.BalloonTipText = text.Length > 240 ? text.Substring(0, 237) + "..." : text;
+            notificationIcon.ShowBalloonTip(5000);
+        }
+
+        private void UpdateNotificationIconVisibility()
+        {
+            if (notificationIcon != null) notificationIcon.Visible = showNotifications.Checked || networkAlertsEnabled;
+        }
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx buffer);
@@ -292,7 +314,7 @@ namespace NetworkMonitorApp
 
             notificationApplicationIcon = CreateNotificationIcon();
             notificationIcon = new NotifyIcon { Icon = notificationApplicationIcon, Visible = showNotifications.Checked, Text = "Network & System Monitor" };
-            showNotifications.CheckedChanged += delegate { notificationIcon.Visible = showNotifications.Checked; };
+            showNotifications.CheckedChanged += delegate { UpdateNotificationIconVisibility(); };
             refreshTimer = new System.Windows.Forms.Timer { Interval = 2000 };
             refreshTimer.Tick += delegate { RefreshSnapshot(); };
             SizeChanged += delegate { content.Width = Math.Max(600, ClientSize.Width - 48); };
