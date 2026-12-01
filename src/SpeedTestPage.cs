@@ -180,7 +180,7 @@ namespace NetworkMonitorApp
 
     internal sealed class SpeedTestPage : Panel
     {
-        private readonly ComboBox providerSelector;
+        private readonly GlassComboBox providerSelector;
         private readonly Label heading;
         private readonly Label subtitle;
         private readonly Label disclosure;
@@ -212,7 +212,7 @@ namespace NetworkMonitorApp
             Controls.Add(controls);
             providerLabel = new Label { AutoSize = true, Location = new Point(18, 16), Font = new Font("Segoe UI", 8.5F), ForeColor = LiquidGlassTheme.SecondaryText };
             controls.Controls.Add(providerLabel);
-            providerSelector = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(18, 39), Size = new Size(174, 30), Font = new Font("Segoe UI", 9F), BackColor = Color.FromArgb(255, 20, 27, 38), ForeColor = LiquidGlassTheme.Text };
+            providerSelector = new GlassComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(18, 38), Size = new Size(174, 32), Font = new Font("Segoe UI", 9F), BackColor = Color.FromArgb(255, 20, 27, 38), ForeColor = LiquidGlassTheme.Text, AccessibleName = "Speed test provider" };
             foreach (SpeedTestProvider provider in SpeedTestProviderCatalog.All) providerSelector.Items.Add(provider.Name);
             providerSelector.SelectedIndex = 0;
             providerSelector.SelectedIndexChanged += delegate { UpdateDisclosure(); if (webView != null) SetStatus("SpeedProviderSelected"); };
