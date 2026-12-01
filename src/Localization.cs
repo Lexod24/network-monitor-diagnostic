@@ -292,6 +292,7 @@ namespace NetworkMonitorApp
                 case "MonitorDiagnosis": return ro ? "Diagnostic" : "Diagnosis";
                 case "NetworkTab": return ro ? "Rețea" : "Network";
                 case "LatencyTab": return ro ? "Latență" : "Latency";
+                case "GameBoosterTab": return ro ? "Amplificator jocuri" : "Game Booster";
                 case "SettingsTab": return ro ? "Setări" : "Settings";
                 case "SettingsHeading": return ro ? "Setări" : "Settings";
                 case "SettingsSubtitle": return ro ? "Preferințele aplicației și ale furnizorului AI." : "Application and AI provider preferences.";
@@ -448,6 +449,7 @@ namespace NetworkMonitorApp
                     { "MonitorOverview", new[] { "Vue d’ensemble", "Resumen", "Panoramica", "Übersicht", "Visão geral" } },
                     { "NetworkTab", new[] { "Réseau", "Red", "Rete", "Netzwerk", "Rede" } },
                     { "LatencyTab", new[] { "Latence", "Latencia", "Latenza", "Latenz", "Latência" } },
+                    { "GameBoosterTab", new[] { "Optimisation des jeux", "Optimizador de juegos", "Ottimizzazione giochi", "Spieleoptimierung", "Otimização de jogos" } },
                     { "SettingsTab", new[] { "Paramètres", "Ajustes", "Impostazioni", "Einstellungen", "Definições" } },
                     { "SettingsHeading", new[] { "Paramètres", "Ajustes", "Impostazioni", "Einstellungen", "Definições" } },
                     { "SettingsSubtitle", new[] { "Préférences de l’application et du fournisseur IA.", "Preferencias de la aplicación y del proveedor de IA.", "Preferenze dell’applicazione e del fornitore IA.", "Einstellungen für App und KI-Anbieter.", "Preferências da aplicação e do fornecedor de IA." } },

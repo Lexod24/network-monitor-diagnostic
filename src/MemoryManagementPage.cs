@@ -137,6 +137,11 @@ namespace NetworkMonitorApp
         private DateTime lastProcessRefresh = DateTime.MinValue;
         private MemorySnapshot latestSnapshot;
         private bool optimizing;
+        private bool gameSessionActive;
+        internal bool GameSessionActive {
+            get { return gameSessionActive; }
+            set { gameSessionActive = value; if (value) stateLabel.Text = language == AppLanguage.Romanian ? "Optimizarea automată RAM este suspendată cât timp rulează jocul." : "Automatic RAM optimization is paused while the game is running."; else UpdateStatusText(); }
+        }
         private bool closingApplication;
         private bool networkAlertsEnabled;
 
@@ -732,7 +737,7 @@ namespace NetworkMonitorApp
 
         private void OptimizeWorkingSets(bool automatic)
         {
-            if (optimizing) return;
+            if (optimizing || gameSessionActive) return;
             if (!workingSetsCheckbox.Checked)
             {
                 stateLabel.Text = language == AppLanguage.Romanian ? "Optimizarea seturilor de lucru este dezactivată." : "Working set optimization is disabled.";
@@ -899,6 +904,11 @@ namespace NetworkMonitorApp
         {
             if (optimizing) return;
             bool ro = language == AppLanguage.Romanian;
+            if (gameSessionActive)
+            {
+                stateLabel.Text = ro ? "Optimizarea RAM este suspendată cât timp rulează jocul." : "RAM optimization is paused while the game is running.";
+                return;
+            }
             if (!autoOptimize.Checked)
             {
                 stateLabel.Text = ro ? "Optimizarea automată este oprită. Optimizează manual sau activeaz-o pentru curățare la prag." : "Automatic optimization is off. Optimize manually or enable it to trim at the threshold.";

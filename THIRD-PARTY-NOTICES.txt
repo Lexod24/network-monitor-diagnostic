@@ -20,3 +20,12 @@ vendor/CloudflareSpeedtest-1.14.1.js and embedded into the application. Its MIT
 license is included at vendor/CloudflareSpeedtest-LICENSE.txt and in the
 portable ZIP. The app uses the public HTTPS measurement endpoints documented
 by Cloudflare and disables the SDK's separate results-summary upload endpoint.
+
+PresentMon 2.6.0 (MIT License)
+Copyright (C) 2017-2024 Intel Corporation
+Upstream: https://github.com/GameTechDev/PresentMon
+Embedded file SHA-256: b2a706bc6ad475749e3b7e3409263aa1e6906d45bdcf993f6dbc0f660188f1af
+
+The x64 PresentMon console application is embedded for optional per-process
+frame-time telemetry in Game Booster. Its license is included at
+vendor/PresentMon-LICENSE.txt and in the portable ZIP.

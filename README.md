@@ -1,10 +1,10 @@
 # Network & System Monitor
 
-Windows 10/11 application for network diagnostics, latency testing, RAM monitoring, hardware usage and storage health, plus reviewed temporary-file cleanup. The current source version is **2.3.7**.
+Windows 10/11 application for network diagnostics, latency testing, RAM monitoring, hardware usage and storage health, reviewed temporary-file cleanup, and a safe game-session booster. The current source version is **2.3.8**.
 
 ## Downloads
 
-- **Installable:** [NetworkSystemMonitor-Setup-2.3.7.exe](https://github.com/Lexod24/network-monitor-diagnostic/releases/latest) installs for the current Windows user and creates Start menu and desktop shortcuts. It does not require administrator rights.
+- **Installable:** [NetworkSystemMonitor-Setup-2.3.8.exe](https://github.com/Lexod24/network-monitor-diagnostic/releases/latest) installs for the current Windows user and creates Start menu and desktop shortcuts. It does not require administrator rights.
 - **Portable:** [NetworkMonitor-Portable.zip](https://github.com/Lexod24/network-monitor-diagnostic/releases/latest) contains `NetworkMonitor.exe`; extract it and run it without installing.
 
 Both editions check for updates while the application is open. The app asks before downloading and installing an update. The portable edition still uses the current Windows user's AppData for settings and logs. WebView2 Runtime is required for embedded provider speed tests and latency-under-load tests.
@@ -19,10 +19,15 @@ Both editions check for updates while the application is open. The app asks befo
 - English, Romanian, French, Spanish, Italian, German, and Portuguese interface translations.
 - Optional AI explanations via local Ollama or the user's own Gemini/Groq key, with ChatGPT integration where eligible.
 - Compact, draggable desktop usage widget for CPU, GPU, RAM, network rates, and battery on supported laptops.
+- Game Booster saves multiple game profiles, can launch the selected game, detects any saved game automatically (including elevated processes where Windows exposes the image path), pauses this app's RAM optimizer during play, and reports system peaks plus average Present rate and 95th-percentile Present interval for the most active captured swap chain when PresentMon capture is available. Optional, off-by-default boosts can temporarily raise a verified game's priority from Normal or BelowNormal to AboveNormal and switch to Windows' built-in High performance power plan, restoring the original priority and plan when the session ends. The temporary plan requires AC power. The app attempts to restore the previous plan on unplug, at session end, and on next startup after an interruption. If a different plan is active, it preserves that choice. Plan availability varies by PC; High performance can increase power use, heat, and fan noise. The module does not terminate background processes, inject code, set High/Realtime priority, or require a kernel driver. Windows or anti-cheat software can deny changes, and no FPS gain is guaranteed.
 - Responsive anchored layouts with debounced font scaling to keep window resizing smooth.
 - Premium product icon shown in the sidebar and window branding.
 
 Temperature readings and sensor drivers are not included. HDMI and USB-C connector counts are not reliably exposed by Windows, so the app does not guess. Browser cache cleanup is skipped while a supported browser is open; automatic cleanup never deletes cookies or browsing history.
+
+## Compare Game Booster settings
+
+Open Game Booster with a saved game running. Use **Capture 60 s** and return to the game within five seconds. Repeat the same scene with the same graphics settings, first with both boosts off and then with each boost individually. The comparison requires at least three valid runs in each mode and shows median displayed FPS and p99 displayed frame time. If the measured ranges overlap, the corresponding metric does not count as a clear change. Run summaries are local to the game profile. Reset them when you change the test scene, graphics settings, or drivers.
 
 See [README.txt](README.txt) for detailed behavior, privacy notes, and provider limitations. Source code is released under the MIT license.
 

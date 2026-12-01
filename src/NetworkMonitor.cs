@@ -3725,6 +3725,7 @@ namespace NetworkMonitorApp
         private readonly GlassButton systemViewButton;
         private readonly GlassButton memoryViewButton;
         private readonly GlassButton cleanupViewButton;
+        private readonly GlassButton gameBoosterViewButton;
         private readonly Panel monitorPage;
         private readonly AutoScrollWheelFilter scrollWheelFilter;
         private readonly ResponsiveFontScaleController responsiveFontScaler;
@@ -3733,6 +3734,7 @@ namespace NetworkMonitorApp
         private readonly SystemHealthPage systemPage;
         private readonly MemoryManagementPage memoryPage;
         private readonly TemporaryCleanupPage cleanupPage;
+        private readonly GameBoosterPage gameBoosterPage;
         private readonly ConnectionHistoryPage connectionHistoryPage;
         private readonly Panel viewHost;
         private readonly Panel overviewHeader;
@@ -3796,7 +3798,7 @@ namespace NetworkMonitorApp
         private bool reportAiFailed;
         private AppLanguage reportAiLanguage = AppLanguage.English;
 
-        public MainForm()
+        public MainForm(bool enableGameBoosterMonitoring = true)
         {
             language = LoadPreferredLanguage();
             GlassMessageDialog.SetLanguage(language);
@@ -3936,8 +3938,14 @@ namespace NetworkMonitorApp
             cleanupViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             cleanupViewButton.Click += delegate { ShowCleanupView(); };
             navigationMenu.Controls.Add(cleanupViewButton);
+            gameBoosterViewButton = CreateNavigationButton("🎮   " + Localization.Get(language, "GameBoosterTab"));
+            gameBoosterViewButton.Location = new Point(12, 406);
+            gameBoosterViewButton.Size = new Size(Math.Max(130, navigationMenu.ClientSize.Width - 24), 54);
+            gameBoosterViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            gameBoosterViewButton.Click += delegate { ShowGameBoosterView(); };
+            navigationMenu.Controls.Add(gameBoosterViewButton);
             settingsViewButton = CreateNavigationButton("⚙   " + Localization.Get(language, "SettingsTab"));
-            settingsViewButton.Location = new Point(12, 406);
+            settingsViewButton.Location = new Point(12, 467);
             settingsViewButton.Size = new Size(Math.Max(130, navigationMenu.ClientSize.Width - 24), 54);
             settingsViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             settingsViewButton.Click += delegate { ShowSettingsView(); };
@@ -3950,7 +3958,7 @@ namespace NetworkMonitorApp
                 sidebarBrandTitle.Width = Math.Max(120, navigationHeader.ClientSize.Width - 24);
                 sidebarBrandTitle.Left = (navigationHeader.ClientSize.Width - sidebarBrandTitle.Width) / 2;
                 brandRule.Width = Math.Max(120, navigationHeader.ClientSize.Width - 40);
-                foreach (GlassButton button in new[] { monitorViewButton, reportViewButton, systemViewButton, speedTestViewButton, memoryViewButton, cleanupViewButton, settingsViewButton }) button.Width = Math.Max(130, navigationMenu.ClientSize.Width - 24);
+                foreach (GlassButton button in new[] { monitorViewButton, reportViewButton, systemViewButton, speedTestViewButton, memoryViewButton, cleanupViewButton, gameBoosterViewButton, settingsViewButton }) button.Width = Math.Max(130, navigationMenu.ClientSize.Width - 24);
             };
             brandLogo.Width = 84;
             brandLogo.Height = 84;
@@ -3977,6 +3985,10 @@ namespace NetworkMonitorApp
             systemPage = new SystemHealthPage(memoryPage.NotificationIcon, memoryPage) { Visible = false };
             memoryPage.NotificationIcon.DoubleClick += delegate { systemPage.ShowPerformanceWidget(); };
             cleanupPage = new TemporaryCleanupPage() { Visible = false };
+            gameBoosterPage = new GameBoosterPage(enableGameBoosterMonitoring) { Visible = false };
+            systemPage.UsageUpdated += delegate(double? cpu, double? gpu) { gameBoosterPage.ObserveHardware(cpu, gpu, memoryPage.CurrentUsagePercent); };
+            gameBoosterPage.GameSessionChanged += delegate(bool active) { memoryPage.GameSessionActive = active; };
+            memoryPage.GameSessionActive = gameBoosterPage.Active;
             connectionHistoryPage = new ConnectionHistoryPage(delegate { ShowReportView(); }, language) { Visible = false };
             settingsPage = new LiquidBackdropPanel { Name = "SettingsPage", Dock = DockStyle.Fill, AutoScroll = true, BackColor = LiquidGlassTheme.Window, Visible = false };
             viewHost.Controls.Add(monitorPage);
@@ -3985,6 +3997,7 @@ namespace NetworkMonitorApp
             viewHost.Controls.Add(systemPage);
             viewHost.Controls.Add(memoryPage);
             viewHost.Controls.Add(cleanupPage);
+            viewHost.Controls.Add(gameBoosterPage);
             viewHost.Controls.Add(connectionHistoryPage);
             viewHost.Controls.Add(settingsPage);
 
@@ -4379,6 +4392,8 @@ namespace NetworkMonitorApp
             memoryViewButton.Text = Localization.Get(language, "MemoryTab");
             cleanupViewButton.Text = Localization.Get(language, "CleanupTab");
             settingsViewButton.Text = "⚙   " + Localization.Get(language, "SettingsTab");
+            gameBoosterViewButton.Text = "🎮   " + Localization.Get(language, "GameBoosterTab");
+            gameBoosterPage.Localize(language);
             settingsHeading.Text = Localization.Get(language, "SettingsHeading");
             settingsSubtitle.Text = Localization.Get(language, "SettingsSubtitle");
             settingsActionsTitle.Text = Localization.Get(language, "SettingsActionsTitle");
@@ -4676,6 +4691,7 @@ namespace NetworkMonitorApp
             StyleNavigationButton(systemViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
             StyleNavigationButton(cleanupViewButton, false);
+            StyleNavigationButton(gameBoosterViewButton, false);
             StyleNavigationButton(settingsViewButton, false);
         }
 
@@ -4706,6 +4722,7 @@ namespace NetworkMonitorApp
             StyleNavigationButton(systemViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
             StyleNavigationButton(cleanupViewButton, false);
+            StyleNavigationButton(gameBoosterViewButton, false);
             StyleNavigationButton(settingsViewButton, false);
         }
 
@@ -4718,6 +4735,7 @@ namespace NetworkMonitorApp
             StyleNavigationButton(systemViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
             StyleNavigationButton(cleanupViewButton, false);
+            StyleNavigationButton(gameBoosterViewButton, false);
             StyleNavigationButton(settingsViewButton, false);
         }
 
@@ -4730,6 +4748,7 @@ namespace NetworkMonitorApp
             StyleNavigationButton(systemViewButton, false);
             StyleNavigationButton(memoryViewButton, true);
             StyleNavigationButton(cleanupViewButton, false);
+            StyleNavigationButton(gameBoosterViewButton, false);
             StyleNavigationButton(settingsViewButton, false);
         }
 
@@ -4742,6 +4761,7 @@ namespace NetworkMonitorApp
             StyleNavigationButton(systemViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
             StyleNavigationButton(cleanupViewButton, true);
+            StyleNavigationButton(gameBoosterViewButton, false);
             StyleNavigationButton(settingsViewButton, false);
         }
 
@@ -4754,8 +4774,16 @@ namespace NetworkMonitorApp
             StyleNavigationButton(systemViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
             StyleNavigationButton(cleanupViewButton, false);
+            StyleNavigationButton(gameBoosterViewButton, false);
             StyleNavigationButton(settingsViewButton, false);
             StyleNavigationButton(systemViewButton, true);
+        }
+
+        private void ShowGameBoosterView()
+        {
+            ActivateWorkspacePage(gameBoosterPage, false);
+            foreach (GlassButton button in new[] { monitorViewButton, reportViewButton, speedTestViewButton, systemViewButton, memoryViewButton, cleanupViewButton, settingsViewButton }) StyleNavigationButton(button, false);
+            StyleNavigationButton(gameBoosterViewButton, true);
         }
 
         private void ShowSettingsView()
@@ -4766,6 +4794,7 @@ namespace NetworkMonitorApp
             StyleNavigationButton(speedTestViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
             StyleNavigationButton(cleanupViewButton, false);
+            StyleNavigationButton(gameBoosterViewButton, false);
             StyleNavigationButton(settingsViewButton, true);
             StyleNavigationButton(systemViewButton, false);
         }
@@ -4779,6 +4808,7 @@ namespace NetworkMonitorApp
             StyleNavigationButton(systemViewButton, false);
             StyleNavigationButton(memoryViewButton, false);
             StyleNavigationButton(cleanupViewButton, false);
+            StyleNavigationButton(gameBoosterViewButton, false);
             StyleNavigationButton(settingsViewButton, false);
             connectionHistoryPage.Reload();
         }
@@ -5171,6 +5201,7 @@ namespace NetworkMonitorApp
 
         private void AddSampleToUi(Sample sample)
         {
+            gameBoosterPage.ObserveNetwork(sample);
             if (awaitingInitialSample && monitoring)
             {
                 awaitingInitialSample = false;
@@ -6134,6 +6165,39 @@ namespace NetworkMonitorApp
 
     internal static class SelfTests
     {
+        private static GameBenchmarkRun[] MakeBenchmarkRuns(BenchmarkMode mode, params double[] metrics)
+        {
+            var runs = new GameBenchmarkRun[metrics.Length / 2];
+            for (int i = 0; i < runs.Length; i++)
+                runs[i] = new GameBenchmarkRun { Mode = mode, Context = "sample", Fps = metrics[i * 2], P99 = metrics[i * 2 + 1] };
+            return runs;
+        }
+
+        private static string VerifyGamePriorityRoundTrip()
+        {
+            using (Process self = Process.GetCurrentProcess())
+            using (var handle = GameBoosterPage.ProcessPath.OpenForPriority(self.Id))
+            {
+                if (handle.IsInvalid || !GameBoosterPage.Matches(self.MainModule.FileName, GameBoosterPage.ProcessPath.Read(handle)))
+                    return "FAIL";
+                ProcessPriorityClass original = GameBoosterPage.ProcessPath.GetPriorityClass(handle);
+                if (original == 0) return "FAIL";
+                if (!GameBoosterPage.CanPromotePriority(original)) return "SKIP";
+                if (!GameBoosterPage.ProcessPath.SetPriorityClass(handle, ProcessPriorityClass.AboveNormal)) return "FAIL";
+                bool raised;
+                bool restored;
+                try
+                {
+                    raised = GameBoosterPage.ProcessPath.GetPriorityClass(handle) == ProcessPriorityClass.AboveNormal;
+                }
+                finally
+                {
+                    restored = GameBoosterPage.ProcessPath.SetPriorityClass(handle, original);
+                }
+                return raised && restored && GameBoosterPage.ProcessPath.GetPriorityClass(handle) == original ? "PASS" : "FAIL";
+            }
+        }
+
         public static int Run(string outputPath)
         {
             List<string> results = new List<string>();
@@ -6294,6 +6358,64 @@ namespace NetworkMonitorApp
             }
             catch { widgetOptimizeHitTest = false; }
             results.Add((widgetOptimizeHitTest ? "PASS" : "FAIL") + " | widget memory optimization action | " + (widgetOptimizeHitTest ? "the RAM optimization button has a distinct hit area and calls the existing memory optimizer" : "widget optimization action is missing or overlaps the close control"));
+            bool gameProfileMatching = GameBoosterPage.Matches(@"C:\Games\WorldOfTanks\WorldOfTanks.exe", @"c:\games\worldoftanks\worldoftanks.EXE") && !GameBoosterPage.Matches(@"C:\Games\WorldOfTanks\WorldOfTanks.exe", @"D:\Other\WorldOfTanks.exe") && !GameBoosterPage.Matches(null, @"C:\Games\game.exe");
+            results.Add((gameProfileMatching ? "PASS" : "FAIL") + " | game profile process matching | configured executable path is matched case-insensitively and rejects a different install path");
+            List<string> normalizedGameProfiles = GameBoosterPage.NormalizeProfiles(new[] { @"C:\Games\A.exe", @"c:\games\a.EXE", "", @"C:\Games\readme.txt" });
+            bool gameProfiles = normalizedGameProfiles.Count == 1 && String.Equals(normalizedGameProfiles[0], @"C:\Games\A.exe", StringComparison.OrdinalIgnoreCase);
+            results.Add((gameProfiles ? "PASS" : "FAIL") + " | multiple game profile validation | de-duplicates paths case-insensitively and rejects non-executable entries");
+            bool gamePriorityPolicy = GameBoosterPage.CanPromotePriority(ProcessPriorityClass.Normal) && GameBoosterPage.CanPromotePriority(ProcessPriorityClass.BelowNormal) &&
+                !GameBoosterPage.CanPromotePriority(ProcessPriorityClass.Idle) && !GameBoosterPage.CanPromotePriority(ProcessPriorityClass.AboveNormal) &&
+                !GameBoosterPage.CanPromotePriority(ProcessPriorityClass.High) && !GameBoosterPage.CanPromotePriority(ProcessPriorityClass.RealTime);
+            results.Add((gamePriorityPolicy ? "PASS" : "FAIL") + " | game priority boost policy | only Normal or BelowNormal can be temporarily raised; elevated and Idle priorities remain unchanged");
+            string priorityRoundTrip = VerifyGamePriorityRoundTrip();
+            results.Add(priorityRoundTrip + " | native game priority round trip | exercises only the running self-test process");
+            bool powerPlanRestorePolicy = GameBoosterPage.ShouldRestorePowerPlan(new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"), new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")) &&
+                !GameBoosterPage.ShouldRestorePowerPlan(new Guid("381b4222-f694-41f0-9685-ff5bb260df2e"), new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"));
+            results.Add((powerPlanRestorePolicy ? "PASS" : "FAIL") + " | temporary game power plan restore policy | restores only while the app's temporary plan is still active, preserving a user-changed plan");
+            Guid originalScheme = new Guid("381b4222-f694-41f0-9685-ff5bb260df2e");
+            bool powerRecoveryRecord = GameBoosterPage.ParsePowerRecovery(originalScheme.ToString("D")) == originalScheme &&
+                GameBoosterPage.ParsePowerRecovery("unknown") == null &&
+                GameBoosterPage.ParsePowerRecovery("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") == null &&
+                GameBoosterPage.ParsePowerRecovery(Guid.Empty.ToString("D")) == null;
+            results.Add((powerRecoveryRecord ? "PASS" : "FAIL") + " | game power plan recovery record | reads a saved previous plan and rejects invalid or temporary plan values");
+            string[] boosterTabNames = Enum.GetValues(typeof(AppLanguage)).Cast<AppLanguage>().Select(delegate(AppLanguage value) { return Localization.Get(value, "GameBoosterTab"); }).ToArray();
+            bool boosterNavigationLocalized = boosterTabNames.Length == 7 && boosterTabNames.All(delegate(string value) { return !String.IsNullOrWhiteSpace(value); }) && boosterTabNames.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 7;
+            results.Add((boosterNavigationLocalized ? "PASS" : "FAIL") + " | Game Booster navigation localization | all seven app languages have a distinct non-empty module label");
+            double frameInterval;
+            double p95 = PresentMonCapture.HistogramPercentile(new long[] { 0, 1, 0, 1, 1 }, 3, .95);
+            bool frameTimingParsing = PresentMonCapture.TryParseFrameInterval(new[] { "60.000" }, 0, out frameInterval) && Math.Abs(frameInterval - 60.0) < .001 &&
+                !PresentMonCapture.TryParseFrameInterval(new[] { "0" }, 0, out frameInterval) &&
+                !PresentMonCapture.TryParseFrameInterval(new[] { "1001" }, 0, out frameInterval) && Math.Abs(p95 - .4) < .001;
+            results.Add((frameTimingParsing ? "PASS" : "FAIL") + " | game frame timing metrics | parses bounded invariant-culture frame intervals and computes p95 correctly");
+            PresentStreamStatistics streams = new PresentStreamStatistics();
+            streams.Add("0x1234", 10);
+            streams.Add("0x2345", 100);
+            streams.Add("0x1234", 30);
+            FrameMetrics mainStream = streams.Snapshot();
+            bool separatePresentStreams = mainStream.Frames == 2 && Math.Abs(mainStream.AverageFps - 50) < .001 &&
+                Math.Abs(mainStream.P95FrameTimeMs - 30) < .001;
+            results.Add((separatePresentStreams ? "PASS" : "FAIL") + " | separate game swap-chain metrics | average and p95 use the stream with the most measured presents");
+            PresentStreamStatistics benchmarkFrames = new PresentStreamStatistics();
+            benchmarkFrames.Add("0x1234", 1505);
+            bool longDisplayFrame = Math.Abs(benchmarkFrames.Snapshot().P99FrameTimeMs - 1510) < .001 &&
+                PresentMonCapture.TryParseFrameInterval(new[] { "1505" }, 0, out frameInterval, true) &&
+                !PresentMonCapture.TryParseFrameInterval(new[] { "NA" }, 0, out frameInterval, true);
+            results.Add((longDisplayFrame ? "PASS" : "FAIL") + " | displayed-frame benchmark | keeps long displayed intervals and rejects non-displayed frames");
+            GameBenchmarkRun[] referenceRuns = MakeBenchmarkRuns(BenchmarkMode.Reference, 60, 16, 59, 17, 61, 18);
+            GameBenchmarkRun[] clearImprovement = MakeBenchmarkRuns(BenchmarkMode.Priority, 65, 14, 64, 13, 66, 14);
+            GameBenchmarkRun[] mixed = MakeBenchmarkRuns(BenchmarkMode.Priority, 65, 20, 64, 22, 66, 21);
+            GameBenchmarkRun[] overlapping = MakeBenchmarkRuns(BenchmarkMode.Priority, 60, 17, 61, 15, 62, 16);
+            GameBenchmarkRun decodedRun = GameBenchmarkRun.Parse(referenceRuns[0].Serialize());
+            bool benchmarkComparison =
+                GameBenchmarkRun.Compare(referenceRuns, clearImprovement) == BenchmarkOutcome.Better &&
+                GameBenchmarkRun.Compare(clearImprovement, referenceRuns) == BenchmarkOutcome.Worse &&
+                GameBenchmarkRun.Compare(referenceRuns, mixed) == BenchmarkOutcome.Mixed &&
+                GameBenchmarkRun.Compare(referenceRuns, overlapping) == BenchmarkOutcome.NoClearChange &&
+                GameBenchmarkRun.Compare(referenceRuns, clearImprovement.Take(2).ToArray()) == BenchmarkOutcome.NeedMoreRuns &&
+                decodedRun != null && decodedRun.Mode == BenchmarkMode.Reference && decodedRun.Context == "sample" &&
+                Math.Abs(decodedRun.Fps - 60) < .001 && Math.Abs(decodedRun.P99 - 16) < .001 &&
+                GameBenchmarkRun.Parse("1|sample|NaN|10") == null;
+            results.Add((benchmarkComparison ? "PASS" : "FAIL") + " | game benchmark comparison | requires three runs, accounts for variation and rejects corrupted summaries");
             bool workspaceSwitchFillsHost = false;
             try
             {
@@ -7072,7 +7194,7 @@ namespace NetworkMonitorApp
             string speedPageStartupDetails = "not run";
             try
             {
-                using (MainForm form = new MainForm())
+                using (MainForm form = new MainForm(false))
                 {
                     SpeedTestPage page = (SpeedTestPage)typeof(MainForm).GetField("speedTestPage", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                     FieldInfo webViewField = typeof(SpeedTestPage).GetField("webView", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -7106,7 +7228,7 @@ namespace NetworkMonitorApp
             string dashboardRedesignDetails = "not run";
             try
             {
-                using (MainForm form = new MainForm())
+                using (MainForm form = new MainForm(false))
                 {
                     BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
                     Panel overview = (Panel)typeof(MainForm).GetField("overviewHeader", flags).GetValue(form);
