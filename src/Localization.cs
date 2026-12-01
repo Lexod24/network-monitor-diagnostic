@@ -45,6 +45,9 @@ namespace NetworkMonitorApp
                 case "AppTitle": return "Network & System Monitor";
                 case "Heading": return ro ? "Prezentare conexiune" : "Connection overview";
                 case "Language": return ro ? "Limba:" : "Language:";
+                case "StartWithWindows": return ro ? "Pornește Network & System Monitor odată cu Windows" : "Start Network & System Monitor with Windows";
+                case "CleanTemporaryFilesOnExit": return ro ? "Șterge automat fișierele temporare la închiderea aplicației" : "Automatically clean temporary files when the app closes";
+                case "CleanTemporaryFilesOnExitDetails": return ro ? "Fișiere temporare ale utilizatorului mai vechi de 24 de ore și cache temporar al browserelor mai vechi de 7 zile. Cache-ul se omite cât timp este deschis un browser." : "User temporary files older than 24 hours and browser temporary cache older than 7 days. Browser cache is skipped while a browser is open.";
                 case "English": return "English";
                 case "Romanian": return ro ? "Română" : "Romanian";
                 case "French": return "French";
@@ -272,7 +275,7 @@ namespace NetworkMonitorApp
                 case "AIConnectedStatus": return ro ? "ChatGPT conectat" : "ChatGPT connected";
                 case "AINotConnectedStatus": return ro ? "ChatGPT neconectat - raport local disponibil" : "ChatGPT not connected - local report available";
                 case "AIAnalyzingStatus": return ro ? "AI analizeaza sumarul masuratorilor..." : "AI is analyzing the measurement summary...";
-                case "AIFailedPrefix": return ro ? "Explicatia AI nu a putut fi obtinuta; raportul local ramane disponibil. Detalii: " : "AI explanation was unavailable; the local report is still available. Details: ";
+                case "AIFailedPrefix": return ro ? "Explicația AI nu a putut fi obținută. Diagnosticul local rămâne disponibil." : "AI explanation unavailable; the local diagnosis is still available.";
                 case "AIExplanationHeader": return ro ? "EXPLICATIE AI - interpretare suplimentara" : "AI EXPLANATION - supplementary interpretation";
                 case "AIExplanationLanguageNote": return ro ? "(generată în {0})" : "(generated in {0})";
                 case "AIRevocationNote": return ro ? "Deconectat local. Revocarea la distanta nu a putut fi confirmata; poti revoca accesul in setarile ChatGPT." : "Signed out locally. Remote revocation could not be confirmed; you can revoke access in ChatGPT settings.";
@@ -368,6 +371,10 @@ namespace NetworkMonitorApp
                 return new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     { "Language", new[] { "Langue :", "Idioma:", "Lingua:", "Sprache:", "Idioma:" } },
+                    { "StartWithWindows", new[] { "Démarrer Network & System Monitor avec Windows", "Iniciar Network & System Monitor con Windows", "Avvia Network & System Monitor con Windows", "Network & System Monitor mit Windows starten", "Iniciar o Network & System Monitor com o Windows" } },
+                    { "CleanTemporaryFilesOnExit", new[] { "Nettoyer automatiquement les fichiers temporaires à la fermeture de l’application", "Limpiar automáticamente los archivos temporales al cerrar la aplicación", "Pulisci automaticamente i file temporanei alla chiusura dell’app", "Temporäre Dateien beim Schließen der App automatisch bereinigen", "Limpar automaticamente os ficheiros temporários ao fechar a aplicação" } },
+                    { "CleanTemporaryFilesOnExitDetails", new[] { "Fichiers temporaires utilisateur datant de plus de 24 heures et cache temporaire des navigateurs datant de plus de 7 jours. Le cache est ignoré tant qu’un navigateur est ouvert.", "Archivos temporales del usuario de más de 24 horas y caché temporal del navegador de más de 7 días. La caché se omite mientras haya un navegador abierto.", "File temporanei utente più vecchi di 24 ore e cache temporanea del browser più vecchia di 7 giorni. La cache viene ignorata se un browser è aperto.", "Benutzerdateien im Temp-Ordner älter als 24 Stunden und temporärer Browsercache älter als 7 Tage. Der Cache wird übersprungen, solange ein Browser geöffnet ist.", "Ficheiros temporários do utilizador com mais de 24 horas e cache temporária do navegador com mais de 7 dias. A cache é ignorada enquanto um navegador estiver aberto." } },
+                    { "AIFailedPrefix", new[] { "L’explication IA est indisponible. Le diagnostic local reste accessible.", "La explicación de IA no está disponible. El diagnóstico local sigue disponible.", "La spiegazione IA non è disponibile. La diagnosi locale resta disponibile.", "Die KI-Erklärung ist nicht verfügbar. Die lokale Diagnose bleibt verfügbar.", "A explicação de IA não está disponível. O diagnóstico local continua disponível." } },
                     { "English", new[] { "Anglais", "Inglés", "Inglese", "Englisch", "Inglês" } },
                     { "Romanian", new[] { "Roumain", "Rumano", "Rumeno", "Rumänisch", "Romeno" } },
                     { "French", new[] { "Français", "Francés", "Francese", "Französisch", "Francês" } },

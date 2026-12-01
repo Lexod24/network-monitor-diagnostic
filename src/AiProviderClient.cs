@@ -201,8 +201,34 @@ namespace NetworkMonitorApp
             {
                 HttpWebResponse response = exception.Response as HttpWebResponse;
                 string status = response == null ? "network error" : "HTTP " + ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture);
-                throw new InvalidOperationException("The selected AI provider could not complete the explanation (" + status + "). Check the provider, model, key, and Internet/local service. The local diagnosis is unchanged.");
+                string detail = ReadProviderErrorDetail(response, key);
+                throw new InvalidOperationException("The selected AI provider could not complete the explanation (" + status + ")." +
+                    (String.IsNullOrWhiteSpace(detail) ? " Check the provider, model, key, and Internet/local service." : " Provider detail: " + detail) +
+                    " The local diagnosis is unchanged.");
             }
+        }
+
+        private static string ReadProviderErrorDetail(HttpWebResponse response, string apiKey)
+        {
+            if (response == null) return null;
+            try
+            {
+                string body;
+                using (Stream stream = response.GetResponseStream())
+                {
+                    if (stream == null) return null;
+                    using (StreamReader reader = new StreamReader(stream)) body = reader.ReadToEnd();
+                }
+                Dictionary<string, object> root = Json.DeserializeObject(body) as Dictionary<string, object>;
+                Dictionary<string, object> error = root != null && root.ContainsKey("error") ? root["error"] as Dictionary<string, object> : null;
+                string detail = Get(error, "message");
+                if (String.IsNullOrWhiteSpace(detail)) detail = Get(root, "message");
+                if (String.IsNullOrWhiteSpace(detail)) return null;
+                if (!String.IsNullOrEmpty(apiKey)) detail = detail.Replace(apiKey, "[redacted]");
+                detail = new string(detail.Where(delegate(char value) { return !Char.IsControl(value) || value == ' '; }).ToArray()).Trim();
+                return detail.Length > 300 ? detail.Substring(0, 300) : detail;
+            }
+            catch { return null; }
         }
 
         private static string RequiredText(string text)

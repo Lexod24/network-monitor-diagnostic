@@ -44,6 +44,11 @@ namespace NetworkMonitorApp
 
     internal static class AutomaticCleanupPolicy
     {
+        internal static bool ShouldRunOnExit(int settingValue)
+        {
+            return settingValue != 0;
+        }
+
         internal static bool IsCategoryEligible(string categoryId, bool supportedBrowserRunning)
         {
             if (String.Equals(categoryId, "user-temp", StringComparison.Ordinal)) return true;
