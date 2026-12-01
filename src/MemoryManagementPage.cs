@@ -191,7 +191,7 @@ namespace NetworkMonitorApp
             optimizeButton.Click += delegate { OptimizeWorkingSets(false); };
             content.Controls.Add(optimizeButton);
 
-            summaryCard = new SoftSurfacePanel { Location = new Point(0, 88), Size = new Size(content.Width, 180), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 22, Padding = new Padding(20), BorderColor = Color.FromArgb(130, 139, 151, 165), FillTopColor = Color.FromArgb(255, 42, 46, 52), FillBottomColor = Color.FromArgb(255, 13, 16, 20), HighlightColor = Color.FromArgb(75, 235, 240, 246) };
+            summaryCard = new SoftSurfacePanel { Location = new Point(0, 88), Size = new Size(content.Width, 180), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 22, Padding = new Padding(20), BorderColor = Color.FromArgb(112, 121, 151, 188), FillTopColor = Color.FromArgb(255, 27, 40, 60), FillBottomColor = Color.FromArgb(255, 9, 13, 22), HighlightColor = Color.FromArgb(54, 152, 187, 255) };
             content.Controls.Add(summaryCard);
             availableValue = new Label { Location = new Point(22, 15), Size = new Size(570, 48), Font = new Font("Segoe UI Semibold", 29F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent, AutoEllipsis = true };
             summaryCard.Controls.Add(availableValue);
@@ -211,7 +211,7 @@ namespace NetworkMonitorApp
             lower.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             content.Controls.Add(lower);
 
-            SoftSurfacePanel areasCard = new SoftSurfacePanel { Dock = DockStyle.Fill, CornerRadius = 20, Padding = new Padding(17), Margin = new Padding(0, 0, 8, 0), BorderColor = Color.FromArgb(110, 132, 143, 156), FillTopColor = Color.FromArgb(255, 35, 39, 45), FillBottomColor = Color.FromArgb(255, 14, 17, 21), HighlightColor = Color.FromArgb(48, 248, 250, 252) };
+            SoftSurfacePanel areasCard = new SoftSurfacePanel { Dock = DockStyle.Fill, CornerRadius = 20, Padding = new Padding(17), Margin = new Padding(0, 0, 8, 0), BorderColor = Color.FromArgb(100, 117, 146, 184), FillTopColor = Color.FromArgb(255, 25, 38, 57), FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(32, 157, 189, 255) };
             lower.Controls.Add(areasCard, 0, 0);
             Label areasHeading = new Label { Dock = DockStyle.Top, Height = 28, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
             areasCard.Controls.Add(areasHeading);
@@ -225,7 +225,7 @@ namespace NetworkMonitorApp
             adminHelperButton.Click += StartAdminHelper;
             areasCard.Controls.Add(adminHelperButton);
 
-            SoftSurfacePanel autoCard = new SoftSurfacePanel { Dock = DockStyle.Fill, CornerRadius = 20, Padding = new Padding(17), Margin = new Padding(8, 0, 0, 0), BorderColor = Color.FromArgb(110, 132, 143, 156), FillTopColor = Color.FromArgb(255, 35, 39, 45), FillBottomColor = Color.FromArgb(255, 14, 17, 21), HighlightColor = Color.FromArgb(48, 248, 250, 252) };
+            SoftSurfacePanel autoCard = new SoftSurfacePanel { Dock = DockStyle.Fill, CornerRadius = 20, Padding = new Padding(17), Margin = new Padding(8, 0, 0, 0), BorderColor = Color.FromArgb(100, 117, 146, 184), FillTopColor = Color.FromArgb(255, 25, 38, 57), FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(32, 157, 189, 255) };
             lower.Controls.Add(autoCard, 1, 0);
             Label autoHeading = new Label { Dock = DockStyle.Top, Height = 28, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
             autoCard.Controls.Add(autoHeading);
@@ -234,12 +234,12 @@ namespace NetworkMonitorApp
             autoCard.Controls.Add(autoOptimize);
             Label thresholdCaption = new Label { Location = new Point(16, 76), Size = new Size(autoCard.ClientSize.Width - 32, 20), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 8F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent };
             autoCard.Controls.Add(thresholdCaption);
-            thresholdInput = new NumericUpDown { Location = new Point(16, 98), Size = new Size(autoCard.ClientSize.Width - 32, 30), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Minimum = 10, Maximum = 40, Increment = 5, Value = MemoryOptimizerPolicy.DefaultThresholdPercent, BackColor = Color.FromArgb(255, 18, 20, 23), ForeColor = LiquidGlassTheme.Text, BorderStyle = BorderStyle.FixedSingle, TextAlign = HorizontalAlignment.Left, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
+            thresholdInput = new NumericUpDown { Location = new Point(16, 98), Size = new Size(autoCard.ClientSize.Width - 32, 30), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Minimum = 10, Maximum = 40, Increment = 5, Value = MemoryOptimizerPolicy.DefaultThresholdPercent, BackColor = Color.FromArgb(255, 12, 18, 29), ForeColor = LiquidGlassTheme.Text, BorderStyle = BorderStyle.FixedSingle, TextAlign = HorizontalAlignment.Left, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
             thresholdInput.ValueChanged += delegate { lowMemorySince = null; UpdateStatusText(); };
             autoCard.Controls.Add(thresholdInput);
             Label cooldownCaption = new Label { Location = new Point(16, 136), Size = new Size(autoCard.ClientSize.Width - 32, 20), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 8F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent };
             autoCard.Controls.Add(cooldownCaption);
-            cooldownInput = new NumericUpDown { Location = new Point(16, 158), Size = new Size(autoCard.ClientSize.Width - 32, 30), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Minimum = 2, Maximum = 30, Value = MemoryOptimizerPolicy.DefaultCooldownMinutes, BackColor = Color.FromArgb(255, 18, 20, 23), ForeColor = LiquidGlassTheme.Text, BorderStyle = BorderStyle.FixedSingle, TextAlign = HorizontalAlignment.Left, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
+            cooldownInput = new NumericUpDown { Location = new Point(16, 158), Size = new Size(autoCard.ClientSize.Width - 32, 30), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Minimum = 2, Maximum = 30, Value = MemoryOptimizerPolicy.DefaultCooldownMinutes, BackColor = Color.FromArgb(255, 12, 18, 29), ForeColor = LiquidGlassTheme.Text, BorderStyle = BorderStyle.FixedSingle, TextAlign = HorizontalAlignment.Left, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
             autoCard.Controls.Add(cooldownInput);
             showNotifications = new CheckBox { Location = new Point(16, 194), Size = new Size(autoCard.ClientSize.Width - 32, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Checked = true, Font = new Font("Segoe UI", 8.5F), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
             autoCard.Controls.Add(showNotifications);
@@ -250,7 +250,7 @@ namespace NetworkMonitorApp
             historyChart = new MemoryHistoryChart { Location = new Point(0, 578), Size = new Size(content.Width, 152), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Language = language };
             content.Controls.Add(historyChart);
 
-            SoftSurfacePanel processCard = new SoftSurfacePanel { Location = new Point(0, 744), Size = new Size(content.Width, 254), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 20, Padding = new Padding(14), BorderColor = Color.FromArgb(110, 132, 143, 156), FillTopColor = Color.FromArgb(255, 35, 39, 45), FillBottomColor = Color.FromArgb(255, 14, 17, 21), HighlightColor = Color.FromArgb(48, 248, 250, 252) };
+            SoftSurfacePanel processCard = new SoftSurfacePanel { Location = new Point(0, 744), Size = new Size(content.Width, 254), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 20, Padding = new Padding(14), BorderColor = Color.FromArgb(100, 117, 146, 184), FillTopColor = Color.FromArgb(255, 25, 38, 57), FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(32, 157, 189, 255) };
             content.Controls.Add(processCard);
             processHeading = new Label { Location = new Point(16, 12), Size = new Size(processCard.ClientSize.Width - 220, 26), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
             processCard.Controls.Add(processHeading);
@@ -269,7 +269,7 @@ namespace NetworkMonitorApp
                 ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None, ColumnHeadersHeight = 40,
                 ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
                 RowTemplate = { Height = 38, Resizable = DataGridViewTriState.False },
-                ScrollBars = ScrollBars.Vertical, GridColor = Color.FromArgb(54, 64, 74), EnableHeadersVisualStyles = false,
+                ScrollBars = ScrollBars.Vertical, GridColor = Color.FromArgb(55, 74, 103), EnableHeadersVisualStyles = false,
                 AllowUserToOrderColumns = false
             };
             processGrid.ColumnHeadersDefaultCellStyle.BackColor = LiquidGlassTheme.WindowRaised;
@@ -839,7 +839,7 @@ namespace NetworkMonitorApp
             if (ClientSize.Width < 80 || ClientSize.Height < 70) return;
             Rectangle bounds = new Rectangle(2, 2, ClientSize.Width - 5, ClientSize.Height - 5);
             using (System.Drawing.Drawing2D.GraphicsPath card = RoundedChartPath(bounds, 16))
-            using (System.Drawing.Drawing2D.LinearGradientBrush background = new System.Drawing.Drawing2D.LinearGradientBrush(bounds, Color.FromArgb(255, 37, 41, 47), Color.FromArgb(255, 13, 16, 20), 90F))
+            using (System.Drawing.Drawing2D.LinearGradientBrush background = new System.Drawing.Drawing2D.LinearGradientBrush(bounds, Color.FromArgb(255, 25, 37, 55), Color.FromArgb(255, 9, 13, 22), 90F))
             using (Pen outline = new Pen(Color.FromArgb(115, 139, 149, 161)))
             {
                 graphics.FillPath(background, card);
