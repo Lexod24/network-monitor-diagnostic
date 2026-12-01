@@ -191,15 +191,15 @@ namespace NetworkMonitorApp
             optimizeButton.Click += delegate { OptimizeWorkingSets(false); };
             content.Controls.Add(optimizeButton);
 
-            summaryCard = new SoftSurfacePanel { Location = new Point(0, 88), Size = new Size(content.Width, 180), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 18, Padding = new Padding(20) };
+            summaryCard = new SoftSurfacePanel { Location = new Point(0, 88), Size = new Size(content.Width, 180), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 20, Padding = new Padding(20), BorderColor = Color.FromArgb(82, 105, 137), FillTopColor = Color.FromArgb(29, 39, 54), FillBottomColor = Color.FromArgb(12, 17, 25), HighlightColor = Color.FromArgb(96, 137, 180, 255) };
             content.Controls.Add(summaryCard);
-            availableValue = new Label { Location = new Point(22, 16), Size = new Size(470, 48), Font = new Font("Segoe UI Semibold", 27F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent, AutoEllipsis = true };
+            availableValue = new Label { Location = new Point(22, 15), Size = new Size(570, 48), Font = new Font("Segoe UI Semibold", 29F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent, AutoEllipsis = true };
             summaryCard.Controls.Add(availableValue);
             totalValue = new Label { Location = new Point(24, 67), Size = new Size(350, 24), Font = new Font("Segoe UI", 9F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent };
             summaryCard.Controls.Add(totalValue);
             usageValue = new Label { Location = new Point(24, 94), Size = new Size(350, 22), Font = new Font("Segoe UI", 9F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent };
             summaryCard.Controls.Add(usageValue);
-            usageBar = new MemoryUsageBar { Location = new Point(22, 122), Size = new Size(summaryCard.ClientSize.Width - 44, 16), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom, BackColor = LiquidGlassTheme.Window };
+            usageBar = new MemoryUsageBar { Location = new Point(22, 122), Size = new Size(summaryCard.ClientSize.Width - 44, 12), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom, BackColor = Color.Transparent };
             summaryCard.Controls.Add(usageBar);
             detailsLabel = new Label { Location = new Point(24, 145), Size = new Size(summaryCard.ClientSize.Width - 48, 20), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom, Font = new Font("Segoe UI", 8F), ForeColor = LiquidGlassTheme.MutedText, BackColor = Color.Transparent, AutoEllipsis = true };
             summaryCard.Controls.Add(detailsLabel);
@@ -211,7 +211,7 @@ namespace NetworkMonitorApp
             lower.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
             content.Controls.Add(lower);
 
-            SoftSurfacePanel areasCard = new SoftSurfacePanel { Dock = DockStyle.Fill, CornerRadius = 16, Padding = new Padding(16), Margin = new Padding(0, 0, 8, 0) };
+            SoftSurfacePanel areasCard = new SoftSurfacePanel { Dock = DockStyle.Fill, CornerRadius = 19, Padding = new Padding(17), Margin = new Padding(0, 0, 8, 0), BorderColor = Color.FromArgb(70, 91, 119), FillTopColor = Color.FromArgb(24, 32, 44), FillBottomColor = Color.FromArgb(12, 16, 23), HighlightColor = Color.FromArgb(64, 137, 180, 255) };
             lower.Controls.Add(areasCard, 0, 0);
             Label areasHeading = new Label { Dock = DockStyle.Top, Height = 28, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
             areasCard.Controls.Add(areasHeading);
@@ -225,7 +225,7 @@ namespace NetworkMonitorApp
             adminHelperButton.Click += StartAdminHelper;
             areasCard.Controls.Add(adminHelperButton);
 
-            SoftSurfacePanel autoCard = new SoftSurfacePanel { Dock = DockStyle.Fill, CornerRadius = 16, Padding = new Padding(16), Margin = new Padding(8, 0, 0, 0) };
+            SoftSurfacePanel autoCard = new SoftSurfacePanel { Dock = DockStyle.Fill, CornerRadius = 19, Padding = new Padding(17), Margin = new Padding(8, 0, 0, 0), BorderColor = Color.FromArgb(70, 91, 119), FillTopColor = Color.FromArgb(24, 32, 44), FillBottomColor = Color.FromArgb(12, 16, 23), HighlightColor = Color.FromArgb(64, 137, 180, 255) };
             lower.Controls.Add(autoCard, 1, 0);
             Label autoHeading = new Label { Dock = DockStyle.Top, Height = 28, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
             autoCard.Controls.Add(autoHeading);
@@ -234,12 +234,12 @@ namespace NetworkMonitorApp
             autoCard.Controls.Add(autoOptimize);
             Label thresholdCaption = new Label { Location = new Point(16, 76), Size = new Size(autoCard.ClientSize.Width - 32, 20), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 8F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent };
             autoCard.Controls.Add(thresholdCaption);
-            thresholdInput = new NumericUpDown { Location = new Point(16, 98), Size = new Size(autoCard.ClientSize.Width - 32, 30), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Minimum = 10, Maximum = 40, Increment = 5, Value = MemoryOptimizerPolicy.DefaultThresholdPercent, BackColor = LiquidGlassTheme.WindowRaised, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 9F) };
+            thresholdInput = new NumericUpDown { Location = new Point(16, 98), Size = new Size(autoCard.ClientSize.Width - 32, 30), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Minimum = 10, Maximum = 40, Increment = 5, Value = MemoryOptimizerPolicy.DefaultThresholdPercent, BackColor = Color.FromArgb(11, 16, 23), ForeColor = LiquidGlassTheme.Text, BorderStyle = BorderStyle.FixedSingle, TextAlign = HorizontalAlignment.Left, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
             thresholdInput.ValueChanged += delegate { lowMemorySince = null; UpdateStatusText(); };
             autoCard.Controls.Add(thresholdInput);
             Label cooldownCaption = new Label { Location = new Point(16, 136), Size = new Size(autoCard.ClientSize.Width - 32, 20), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 8F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent };
             autoCard.Controls.Add(cooldownCaption);
-            cooldownInput = new NumericUpDown { Location = new Point(16, 158), Size = new Size(autoCard.ClientSize.Width - 32, 30), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Minimum = 2, Maximum = 30, Value = MemoryOptimizerPolicy.DefaultCooldownMinutes, BackColor = LiquidGlassTheme.WindowRaised, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 9F) };
+            cooldownInput = new NumericUpDown { Location = new Point(16, 158), Size = new Size(autoCard.ClientSize.Width - 32, 30), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Minimum = 2, Maximum = 30, Value = MemoryOptimizerPolicy.DefaultCooldownMinutes, BackColor = Color.FromArgb(11, 16, 23), ForeColor = LiquidGlassTheme.Text, BorderStyle = BorderStyle.FixedSingle, TextAlign = HorizontalAlignment.Left, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
             autoCard.Controls.Add(cooldownInput);
             showNotifications = new CheckBox { Location = new Point(16, 194), Size = new Size(autoCard.ClientSize.Width - 32, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Checked = true, Font = new Font("Segoe UI", 8.5F), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
             autoCard.Controls.Add(showNotifications);
@@ -250,7 +250,7 @@ namespace NetworkMonitorApp
             historyChart = new MemoryHistoryChart { Location = new Point(0, 578), Size = new Size(content.Width, 152), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Language = language };
             content.Controls.Add(historyChart);
 
-            SoftSurfacePanel processCard = new SoftSurfacePanel { Location = new Point(0, 744), Size = new Size(content.Width, 254), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 16, Padding = new Padding(14) };
+            SoftSurfacePanel processCard = new SoftSurfacePanel { Location = new Point(0, 744), Size = new Size(content.Width, 254), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 19, Padding = new Padding(14), BorderColor = Color.FromArgb(70, 91, 119), FillTopColor = Color.FromArgb(24, 32, 44), FillBottomColor = Color.FromArgb(12, 16, 23), HighlightColor = Color.FromArgb(64, 137, 180, 255) };
             content.Controls.Add(processCard);
             processHeading = new Label { Location = new Point(16, 12), Size = new Size(processCard.ClientSize.Width - 220, 26), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent };
             processCard.Controls.Add(processHeading);
@@ -266,10 +266,11 @@ namespace NetworkMonitorApp
                 RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false,
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = LiquidGlassTheme.Window,
                 BorderStyle = BorderStyle.None, CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
-                ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None, ColumnHeadersHeight = 36,
+                ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None, ColumnHeadersHeight = 40,
                 ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
-                RowTemplate = { Height = 36, Resizable = DataGridViewTriState.False },
-                ScrollBars = ScrollBars.Vertical, GridColor = Color.FromArgb(55, 64, 78), EnableHeadersVisualStyles = false
+                RowTemplate = { Height = 38, Resizable = DataGridViewTriState.False },
+                ScrollBars = ScrollBars.Vertical, GridColor = Color.FromArgb(39, 53, 71), EnableHeadersVisualStyles = false,
+                AllowUserToOrderColumns = false
             };
             processGrid.ColumnHeadersDefaultCellStyle.BackColor = LiquidGlassTheme.WindowRaised;
             processGrid.ColumnHeadersDefaultCellStyle.ForeColor = LiquidGlassTheme.SecondaryText;
@@ -298,6 +299,8 @@ namespace NetworkMonitorApp
             processGrid.Columns[3].FillWeight = 14F;
             processGrid.Columns[3].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
             processGrid.Columns[3].HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight;
+            processGrid.Columns[1].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+            processGrid.Columns[2].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
             processCard.Controls.Add(processGrid);
             processGrid.SelectionChanged += delegate { UpdateCloseApplicationButton(); };
             processCard.Resize += delegate { processGrid.Width = Math.Max(220, processCard.ClientSize.Width - 24); processGrid.Height = Math.Max(100, processCard.ClientSize.Height - 58); processHeading.Width = Math.Max(180, processCard.ClientSize.Width - closeApplicationButton.Width - 40); closeApplicationButton.Left = Math.Max(12, processCard.ClientSize.Width - closeApplicationButton.Width - 12); };
@@ -780,17 +783,37 @@ namespace NetworkMonitorApp
 
         internal MemoryUsageBar()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = LiquidGlassTheme.Window;
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using (SolidBrush track = new SolidBrush(LiquidGlassTheme.GlassInset)) e.Graphics.FillRectangle(track, ClientRectangle);
-            int width = (int)Math.Round(ClientSize.Width * usedPercent / 100.0);
-            if (width > 0) using (SolidBrush used = new SolidBrush(usedPercent >= 90 ? LiquidGlassTheme.Danger : LiquidGlassTheme.Sapphire)) e.Graphics.FillRectangle(used, new Rectangle(0, 0, width, ClientSize.Height));
+            Rectangle bounds = new Rectangle(0, 1, Math.Max(0, ClientSize.Width - 1), Math.Max(1, ClientSize.Height - 2));
+            if (bounds.Width < 2) return;
+            int radius = Math.Max(2, bounds.Height / 2);
+            using (System.Drawing.Drawing2D.GraphicsPath trackPath = RoundedTrack(bounds, radius))
+            using (SolidBrush track = new SolidBrush(Color.FromArgb(150, 6, 10, 15))) e.Graphics.FillPath(track, trackPath);
+            int width = (int)Math.Round(bounds.Width * usedPercent / 100.0);
+            if (width > 0)
+            {
+                Rectangle fillBounds = new Rectangle(bounds.Left, bounds.Top, Math.Min(bounds.Width, Math.Max(bounds.Height, width)), bounds.Height);
+                using (System.Drawing.Drawing2D.GraphicsPath fillPath = RoundedTrack(fillBounds, radius))
+                using (System.Drawing.Drawing2D.LinearGradientBrush fill = new System.Drawing.Drawing2D.LinearGradientBrush(fillBounds, usedPercent >= 90 ? LiquidGlassTheme.Danger : LiquidGlassTheme.SapphireHover, usedPercent >= 90 ? LiquidGlassTheme.Danger : LiquidGlassTheme.Sapphire, 0F))
+                    e.Graphics.FillPath(fill, fillPath);
+            }
             base.OnPaint(e);
+        }
+
+        private static System.Drawing.Drawing2D.GraphicsPath RoundedTrack(Rectangle bounds, int radius)
+        {
+            System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath();
+            int diameter = Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height));
+            path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 90, 180);
+            path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 180);
+            path.CloseFigure();
+            return path;
         }
     }
 
@@ -809,30 +832,78 @@ namespace NetworkMonitorApp
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            Graphics graphics = e.Graphics;
+            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            graphics.Clear(LiquidGlassTheme.Window);
+            if (ClientSize.Width < 80 || ClientSize.Height < 70) return;
+            Rectangle bounds = new Rectangle(2, 2, ClientSize.Width - 5, ClientSize.Height - 5);
+            using (System.Drawing.Drawing2D.GraphicsPath card = RoundedChartPath(bounds, 16))
+            using (System.Drawing.Drawing2D.LinearGradientBrush background = new System.Drawing.Drawing2D.LinearGradientBrush(bounds, Color.FromArgb(25, 34, 47), Color.FromArgb(11, 16, 23), 90F))
+            using (Pen outline = new Pen(Color.FromArgb(72, 96, 128)))
             {
-                e.Graphics.Clear(LiquidGlassTheme.Window);
-                Rectangle plot = new Rectangle(12, 28, Math.Max(1, ClientSize.Width - 24), Math.Max(1, ClientSize.Height - 40));
-                using (Pen grid = new Pen(LiquidGlassTheme.Stroke))
-                    for (int i = 0; i < 4; i++)
-                    {
-                        int y = plot.Top + i * plot.Height / 3;
-                        e.Graphics.DrawLine(grid, plot.Left, y, plot.Right, y);
-                    }
-                string title = language == AppLanguage.Romanian ? "RAM utilizată · ultimele 2 minute" : "RAM in use · last 2 minutes";
-                using (SolidBrush brush = new SolidBrush(LiquidGlassTheme.SecondaryText)) using (Font font = new Font("Segoe UI", 8F)) e.Graphics.DrawString(title, font, brush, 4, 2);
-                if (values.Length > 1)
+                graphics.FillPath(background, card);
+                graphics.DrawPath(outline, card);
+            }
+            string title = language == AppLanguage.Romanian ? "Memorie RAM utilizată · ultimele 2 minute" : "Memory in use · last 2 minutes";
+            using (SolidBrush titleBrush = new SolidBrush(LiquidGlassTheme.SecondaryText))
+            using (Font titleFont = new Font("Segoe UI Semibold", 8F, FontStyle.Bold))
+            using (SolidBrush accent = new SolidBrush(LiquidGlassTheme.Sapphire))
+            {
+                graphics.FillEllipse(accent, 15, 15, 6, 6);
+                graphics.DrawString(title, titleFont, titleBrush, 28, 10);
+            }
+            Rectangle plot = new Rectangle(54, 35, Math.Max(1, ClientSize.Width - 72), Math.Max(1, ClientSize.Height - 52));
+            int[] levels = new[] { 100, 67, 33, 0 };
+            using (Pen grid = new Pen(Color.FromArgb(58, 112, 132, 157)))
+            using (SolidBrush axis = new SolidBrush(LiquidGlassTheme.MutedText))
+            using (Font axisFont = new Font("Segoe UI", 7F))
+                for (int i = 0; i < levels.Length; i++)
                 {
-                    PointF[] points = new PointF[values.Length];
-                    for (int i = 0; i < values.Length; i++)
-                    {
-                        float x = plot.Left + (float)i * plot.Width / (values.Length - 1);
-                        float y = plot.Bottom - (float)Math.Max(0, Math.Min(100, values[i])) * plot.Height / 100F;
-                        points[i] = new PointF(x, y);
-                    }
-                    using (Pen line = new Pen(LiquidGlassTheme.Sapphire, 2F)) e.Graphics.DrawLines(line, points);
+                    int y = plot.Top + i * plot.Height / (levels.Length - 1);
+                    graphics.DrawLine(grid, plot.Left, y, plot.Right, y);
+                    graphics.DrawString(levels[i].ToString(CultureInfo.InvariantCulture) + "%", axisFont, axis, 13, y - 7);
+                }
+            if (values.Length > 1)
+            {
+                PointF[] points = new PointF[values.Length];
+                for (int i = 0; i < values.Length; i++)
+                {
+                    float x = plot.Left + (float)i * plot.Width / (values.Length - 1);
+                    float y = plot.Bottom - (float)Math.Max(0, Math.Min(100, values[i])) * plot.Height / 100F;
+                    points[i] = new PointF(x, y);
+                }
+                using (System.Drawing.Drawing2D.GraphicsPath area = new System.Drawing.Drawing2D.GraphicsPath())
+                {
+                    area.AddLines(points);
+                    area.AddLine(points[points.Length - 1], new PointF(points[points.Length - 1].X, plot.Bottom));
+                    area.AddLine(new PointF(points[0].X, plot.Bottom), points[0]);
+                    area.CloseFigure();
+                    using (System.Drawing.Drawing2D.LinearGradientBrush fill = new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(plot.Left, plot.Top, plot.Width, plot.Height), Color.FromArgb(48, LiquidGlassTheme.Sapphire), Color.FromArgb(0, LiquidGlassTheme.Sapphire), 90F))
+                        graphics.FillPath(fill, area);
+                }
+                using (Pen glow = new Pen(Color.FromArgb(45, LiquidGlassTheme.Sapphire), 6F))
+                using (Pen line = new Pen(LiquidGlassTheme.Sapphire, 2F))
+                {
+                    glow.LineJoin = System.Drawing.Drawing2D.LineJoin.Round;
+                    line.LineJoin = System.Drawing.Drawing2D.LineJoin.Round;
+                    graphics.DrawLines(glow, points);
+                    graphics.DrawLines(line, points);
                 }
             }
             base.OnPaint(e);
+        }
+
+        private static System.Drawing.Drawing2D.GraphicsPath RoundedChartPath(Rectangle bounds, int radius)
+        {
+            System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath();
+            int diameter = Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height));
+            path.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
+            path.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
+            path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
+            path.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
+            path.CloseFigure();
+            return path;
         }
     }
 }
