@@ -39,10 +39,11 @@ jobs:
               $previousSource = git show "${parent}:src/AppVersion.cs" 2>$null
               if ($LASTEXITCODE -eq 0) { $previous = [regex]::Match(($previousSource -join "`n"), 'AssemblyInformationalVersion\("(?<version>\d+\.\d+\.\d+)"\)').Groups['version'].Value }
           }
-          if ($previous -eq $version) { Write-Host "Version $version unchanged; tests and packaging passed, release publication skipped."; exit 0 }
           $tag = "v$version"
           gh release view $tag --repo Lexod24/network-monitor-diagnostic *> $null
-          if ($LASTEXITCODE -eq 0) { throw "GitHub release $tag already exists; choose a new app version." }
+          $releaseExists = $LASTEXITCODE -eq 0
+          if ($previous -eq $version -and $releaseExists) { Write-Host "Version $version already released; tests and packaging passed, release publication skipped."; exit 0 }
+          if ($releaseExists) { throw "GitHub release $tag already exists; choose a new app version." }
           $installer = "dist\NetworkSystemMonitor-Setup-$version.exe"
           foreach ($artifact in @($installer, 'dist\NetworkMonitor-Portable.zip', 'update.json', 'NetworkMonitor-Portable.zip')) {
               if (-not (Test-Path -LiteralPath $artifact)) { throw "Release artifact is missing: $artifact" }
