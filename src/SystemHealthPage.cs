@@ -143,7 +143,7 @@ namespace NetworkMonitorApp
 
         private Control MakeCard(string caption, Color accent, out Label heading, out Label usage, out HardwareUsageBar usageBar)
         {
-            SoftSurfacePanel card = new SoftSurfacePanel { CornerRadius = 20, BorderColor = Color.FromArgb(72, 96, 128), FillTopColor = Color.FromArgb(25, 34, 47), FillBottomColor = Color.FromArgb(11, 16, 23), HighlightColor = Color.FromArgb(125, accent.R, accent.G, accent.B), Padding = new Padding(16) };
+            SoftSurfacePanel card = new SoftSurfacePanel { CornerRadius = 22, BorderColor = Color.FromArgb(130, 139, 151, 165), FillTopColor = Color.FromArgb(255, 42, 46, 52), FillBottomColor = Color.FromArgb(255, 13, 16, 20), HighlightColor = Color.FromArgb(118, accent.R, accent.G, accent.B), Padding = new Padding(16) };
             heading = new Label { Text = caption, Location = new Point(18, 12), Size = new Size(280, 19), ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), AutoEllipsis = true };
             usage = new Label { Text = "—", Location = new Point(18, 34), Size = new Size(190, 49), ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 25F, FontStyle.Bold), AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
             usageBar = new HardwareUsageBar(accent) { Location = new Point(18, 85), Size = new Size(300, 9), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
@@ -159,14 +159,14 @@ namespace NetworkMonitorApp
 
         private SystemConfigurationPanel MakeConfigurationSurface(out Control surfaceControl)
         {
-            SoftSurfacePanel surface = new SoftSurfacePanel { CornerRadius = 20, BorderColor = Color.FromArgb(72, 96, 128), FillTopColor = Color.FromArgb(25, 34, 47), FillBottomColor = Color.FromArgb(11, 16, 23), HighlightColor = Color.FromArgb(72, 137, 180, 255), Padding = new Padding(12) };
+            SoftSurfacePanel surface = new SoftSurfacePanel { CornerRadius = 22, BorderColor = Color.FromArgb(112, 132, 145, 159), FillTopColor = Color.FromArgb(255, 36, 40, 46), FillBottomColor = Color.FromArgb(255, 12, 15, 19), HighlightColor = Color.FromArgb(65, 228, 236, 247), Padding = new Padding(12) };
             SystemConfigurationPanel panel = new SystemConfigurationPanel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
             surface.Controls.Add(panel); surfaceControl = surface; return panel;
         }
 
         private DriveOverviewPanel MakeDriveSurface(out Control surfaceControl)
         {
-            SoftSurfacePanel surface = new SoftSurfacePanel { CornerRadius = 20, BorderColor = Color.FromArgb(72, 96, 128), FillTopColor = Color.FromArgb(25, 34, 47), FillBottomColor = Color.FromArgb(11, 16, 23), HighlightColor = Color.FromArgb(70, 137, 180, 255), Padding = new Padding(10) };
+            SoftSurfacePanel surface = new SoftSurfacePanel { CornerRadius = 22, BorderColor = Color.FromArgb(112, 132, 145, 159), FillTopColor = Color.FromArgb(255, 36, 40, 46), FillBottomColor = Color.FromArgb(255, 12, 15, 19), HighlightColor = Color.FromArgb(58, 228, 236, 247), Padding = new Padding(10) };
             DriveOverviewPanel panel = new DriveOverviewPanel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
             surface.Controls.Add(panel); surfaceControl = surface; return panel;
         }
@@ -487,13 +487,13 @@ namespace NetworkMonitorApp
                 if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
                 e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                 Rectangle track = new Rectangle(0, 1, ClientSize.Width, Math.Max(4, ClientSize.Height - 3));
-                using (SolidBrush background = new SolidBrush(Color.FromArgb(255, 35, 38, 41)))
+                using (SolidBrush background = new SolidBrush(Color.FromArgb(255, 31, 35, 40)))
                     e.Graphics.FillPath(background, RoundedRectangle(track, track.Height / 2));
                 if (value.HasValue && value.Value > 0)
                 {
                     Rectangle fill = new Rectangle(0, 1, Math.Max(track.Height, (int)Math.Round(track.Width * value.Value / 100.0)), track.Height);
-                    using (SolidBrush glow = new SolidBrush(Color.FromArgb(35, accent.R, accent.G, accent.B)))
-                    using (SolidBrush brush = new SolidBrush(accent))
+                    using (SolidBrush glow = new SolidBrush(Color.FromArgb(52, accent.R, accent.G, accent.B)))
+                    using (System.Drawing.Drawing2D.LinearGradientBrush brush = new System.Drawing.Drawing2D.LinearGradientBrush(fill, Color.FromArgb(255, Math.Min(255, accent.R + 28), Math.Min(255, accent.G + 28), Math.Min(255, accent.B + 28)), accent, 90F))
                     {
                         Rectangle halo = new Rectangle(fill.Left, fill.Top - 1, fill.Width, fill.Height + 2);
                         e.Graphics.FillPath(glow, RoundedRectangle(halo, halo.Height / 2));
@@ -549,8 +549,8 @@ namespace NetworkMonitorApp
                         if (drive.IsSystem)
                         {
                             Rectangle badge = new Rectangle(78, top + 2, 55, 15);
-                            using (SolidBrush fill = new SolidBrush(Color.FromArgb(255, 35, 54, 51)))
-                            using (Pen edge = new Pen(Color.FromArgb(255, 79, 128, 113)))
+                            using (SolidBrush fill = new SolidBrush(Color.FromArgb(255, 24, 39, 36)))
+                            using (Pen edge = new Pen(Color.FromArgb(170, 95, 173, 151)))
                             using (System.Drawing.Drawing2D.GraphicsPath path = RoundedRectangle(badge, 7))
                             {
                                 e.Graphics.FillPath(fill, path); e.Graphics.DrawPath(edge, path);
@@ -562,13 +562,13 @@ namespace NetworkMonitorApp
                         TextRenderer.DrawText(e.Graphics, detail, detailFont, new Rectangle(142, top, Math.Max(80, ClientSize.Width - 155), 19), Color.FromArgb(184, 197, 194), TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
                         Rectangle track = new Rectangle(8, top + 27, Math.Max(20, ClientSize.Width - 16), 9);
                         Color color = drive.Severity == 2 ? LiquidGlassTheme.Danger : drive.Severity == 1 ? LiquidGlassTheme.Warning : Color.FromArgb(255, 107, 197, 255);
-                        using (SolidBrush back = new SolidBrush(Color.FromArgb(255, 35, 38, 41)))
+                        using (SolidBrush back = new SolidBrush(Color.FromArgb(255, 31, 35, 40)))
                         using (System.Drawing.Drawing2D.GraphicsPath path = RoundedRectangle(track, 5)) e.Graphics.FillPath(back, path);
                         double used = drive.TotalBytes <= 0 ? 0 : 1.0 - Math.Max(0, Math.Min(1, (double)drive.FreeBytes / drive.TotalBytes));
                         if (used > 0)
                         {
                             Rectangle fill = new Rectangle(track.Left, track.Top, Math.Max(5, (int)Math.Round(track.Width * used)), track.Height);
-                            using (SolidBrush brush = new SolidBrush(color))
+                            using (System.Drawing.Drawing2D.LinearGradientBrush brush = new System.Drawing.Drawing2D.LinearGradientBrush(fill, Color.FromArgb(255, Math.Min(255, color.R + 23), Math.Min(255, color.G + 23), Math.Min(255, color.B + 23)), color, 90F))
                             using (System.Drawing.Drawing2D.GraphicsPath path = RoundedRectangle(fill, 5)) e.Graphics.FillPath(brush, path);
                         }
                     }
@@ -654,8 +654,8 @@ namespace NetworkMonitorApp
         private static int GroupHeight(Group group, int width)
         {
             int height = 37;
-            using (Font keyFont = new Font("Segoe UI Semibold", 7F, FontStyle.Bold))
-            using (Font valueFont = new Font("Segoe UI", 8.5F))
+            using (Font keyFont = new Font("Segoe UI Semibold", 8F, FontStyle.Bold))
+            using (Font valueFont = new Font("Segoe UI", 9F))
             {
                 foreach (Entry entry in group.Entries)
                 {
@@ -702,8 +702,8 @@ namespace NetworkMonitorApp
         {
             graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             using (System.Drawing.Drawing2D.GraphicsPath path = RoundedPanelPath(bounds, 12))
-            using (System.Drawing.Drawing2D.LinearGradientBrush fill = new System.Drawing.Drawing2D.LinearGradientBrush(bounds, Color.FromArgb(245, 17, 24, 34), Color.FromArgb(245, 10, 15, 23), 90F))
-            using (Pen border = new Pen(Color.FromArgb(92, 83, 111, 145)))
+            using (System.Drawing.Drawing2D.LinearGradientBrush fill = new System.Drawing.Drawing2D.LinearGradientBrush(bounds, Color.FromArgb(255, 34, 38, 44), Color.FromArgb(255, 15, 18, 22), 90F))
+            using (Pen border = new Pen(Color.FromArgb(92, 139, 149, 160)))
             {
                 graphics.FillPath(fill, path);
                 graphics.DrawPath(border, path);
@@ -714,11 +714,11 @@ namespace NetworkMonitorApp
             }
 
             int y = bounds.Top + 34;
-            using (Font keyFont = new Font("Segoe UI Semibold", 7F, FontStyle.Bold))
-            using (Font valueFont = new Font("Segoe UI", 8.5F))
-            using (SolidBrush keyBrush = new SolidBrush(Color.FromArgb(255, 142, 167, 199)))
+            using (Font keyFont = new Font("Segoe UI Semibold", 8F, FontStyle.Bold))
+            using (Font valueFont = new Font("Segoe UI", 9F))
+            using (SolidBrush keyBrush = new SolidBrush(Color.FromArgb(255, 165, 177, 191)))
             using (SolidBrush valueBrush = new SolidBrush(LiquidGlassTheme.Text))
-            using (Pen separator = new Pen(Color.FromArgb(32, 132, 160, 194)))
+            using (Pen separator = new Pen(Color.FromArgb(38, 210, 218, 227)))
             {
                 foreach (Entry entry in group.Entries)
                 {
