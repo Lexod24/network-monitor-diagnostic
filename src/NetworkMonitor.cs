@@ -3600,6 +3600,7 @@ namespace NetworkMonitorApp
         private readonly ConnectionHistoryPage connectionHistoryPage;
         private readonly Panel viewHost;
         private readonly Panel overviewHeader;
+        private Control activeWorkspacePage;
         private readonly Panel monitorStack;
         private readonly Panel settingsPage;
         private readonly GlassButton settingsViewButton;
@@ -4483,16 +4484,7 @@ namespace NetworkMonitorApp
 
         private void ShowMonitorView()
         {
-            overviewHeader.Visible = true;
-            settingsPage.Visible = false;
-            monitorPage.Visible = true;
-            reportPage.Visible = false;
-            speedTestPage.Visible = false;
-            systemPage.Visible = false;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = false;
-            connectionHistoryPage.Visible = false;
-            monitorPage.BringToFront();
+            ActivateWorkspacePage(monitorPage, true);
             StyleNavigationButton(monitorViewButton, true);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, false);
@@ -4504,16 +4496,7 @@ namespace NetworkMonitorApp
 
         private void ShowReportView()
         {
-            overviewHeader.Visible = false;
-            settingsPage.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = true;
-            speedTestPage.Visible = false;
-            systemPage.Visible = false;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = false;
-            connectionHistoryPage.Visible = false;
-            reportPage.BringToFront();
+            ActivateWorkspacePage(reportPage, false);
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, true);
             StyleNavigationButton(speedTestViewButton, false);
@@ -4525,16 +4508,7 @@ namespace NetworkMonitorApp
 
         private void ShowSpeedTestView()
         {
-            overviewHeader.Visible = false;
-            settingsPage.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = false;
-            speedTestPage.Visible = true;
-            systemPage.Visible = false;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = false;
-            connectionHistoryPage.Visible = false;
-            speedTestPage.BringToFront();
+            ActivateWorkspacePage(speedTestPage, false);
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, true);
@@ -4546,16 +4520,7 @@ namespace NetworkMonitorApp
 
         private void ShowMemoryView()
         {
-            overviewHeader.Visible = false;
-            settingsPage.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = false;
-            speedTestPage.Visible = false;
-            systemPage.Visible = false;
-            memoryPage.Visible = true;
-            cleanupPage.Visible = false;
-            connectionHistoryPage.Visible = false;
-            memoryPage.BringToFront();
+            ActivateWorkspacePage(memoryPage, false);
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, false);
@@ -4567,16 +4532,7 @@ namespace NetworkMonitorApp
 
         private void ShowCleanupView()
         {
-            overviewHeader.Visible = false;
-            settingsPage.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = false;
-            speedTestPage.Visible = false;
-            systemPage.Visible = false;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = true;
-            connectionHistoryPage.Visible = false;
-            cleanupPage.BringToFront();
+            ActivateWorkspacePage(cleanupPage, false);
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, false);
@@ -4588,16 +4544,7 @@ namespace NetworkMonitorApp
 
         private void ShowSystemView()
         {
-            overviewHeader.Visible = false;
-            settingsPage.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = false;
-            speedTestPage.Visible = false;
-            systemPage.Visible = true;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = false;
-            connectionHistoryPage.Visible = false;
-            systemPage.BringToFront();
+            ActivateWorkspacePage(systemPage, false);
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, false);
@@ -4610,16 +4557,7 @@ namespace NetworkMonitorApp
 
         private void ShowSettingsView()
         {
-            overviewHeader.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = false;
-            speedTestPage.Visible = false;
-            systemPage.Visible = false;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = false;
-            connectionHistoryPage.Visible = false;
-            settingsPage.Visible = true;
-            settingsPage.BringToFront();
+            ActivateWorkspacePage(settingsPage, false);
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, false);
@@ -4631,16 +4569,7 @@ namespace NetworkMonitorApp
 
         private void ShowConnectionHistoryView()
         {
-            overviewHeader.Visible = false;
-            settingsPage.Visible = false;
-            monitorPage.Visible = false;
-            reportPage.Visible = false;
-            speedTestPage.Visible = false;
-            systemPage.Visible = false;
-            memoryPage.Visible = false;
-            cleanupPage.Visible = false;
-            connectionHistoryPage.Visible = true;
-            connectionHistoryPage.BringToFront();
+            ActivateWorkspacePage(connectionHistoryPage, false);
             StyleNavigationButton(monitorViewButton, false);
             StyleNavigationButton(reportViewButton, true);
             StyleNavigationButton(speedTestViewButton, false);
@@ -4649,6 +4578,29 @@ namespace NetworkMonitorApp
             StyleNavigationButton(cleanupViewButton, false);
             StyleNavigationButton(settingsViewButton, false);
             connectionHistoryPage.Reload();
+        }
+
+        private void ActivateWorkspacePage(Control page, bool showOverviewHeader)
+        {
+            if (page == null || page.IsDisposed) return;
+            if (activeWorkspacePage == page && page.Visible && overviewHeader.Visible == showOverviewHeader) return;
+            Control layoutParent = overviewHeader.Parent;
+            if (layoutParent != null) layoutParent.SuspendLayout();
+            viewHost.SuspendLayout();
+            try
+            {
+                overviewHeader.Visible = showOverviewHeader;
+                if (activeWorkspacePage != null && !activeWorkspacePage.IsDisposed)
+                    activeWorkspacePage.Visible = false;
+                activeWorkspacePage = page;
+                page.Visible = true;
+                page.BringToFront();
+            }
+            finally
+            {
+                viewHost.ResumeLayout(false);
+                if (layoutParent != null) layoutParent.ResumeLayout(false);
+            }
         }
 
         private static void StyleNavigationButton(GlassButton button, bool active)
@@ -5893,11 +5845,11 @@ namespace NetworkMonitorApp
             int wheelAtBottom = AutoScrollWheelFilter.CalculateNextVerticalOffset(495, 500, -120, 3, 120, ref wheelRemainder);
             bool scrollWheelRouting = partialWheelDown == 115 && partialWheelUp == 100 && wheelAtBottom == 500;
             results.Add((scrollWheelRouting ? "PASS" : "FAIL") + " | scroll wheel routing | " + (scrollWheelRouting ? "partial wheel deltas scroll smoothly and offsets clamp to the content range" : "wheel delta or scroll boundary mismatch"));
-            bool versionAndBranding = AppVersion.Current == "2.3.2" &&
+            bool versionAndBranding = AppVersion.Current == "2.3.3" &&
                 typeof(MainForm).Assembly.GetName().Version.Major == 2 &&
                 Localization.Get(AppLanguage.English, "AppTitle") == "Network & System Monitor" &&
                 Localization.Get(AppLanguage.Romanian, "AppTitle") == "Network & System Monitor";
-            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.3.2 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
+            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.3.3 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
             bool gpuCounterQuery = HardwareUsagePolicy.GpuEngineQuery.IndexOf("Name", StringComparison.OrdinalIgnoreCase) >= 0 && HardwareUsagePolicy.GpuEngineQuery.IndexOf("UtilizationPercentage", StringComparison.OrdinalIgnoreCase) >= 0;
             results.Add((gpuCounterQuery ? "PASS" : "FAIL") + " | GPU counter query fields | " + (gpuCounterQuery ? "reads adapter engine names and utilization values required for aggregation" : "GPU engine names are not selected"));
             bool systemLabels = Localization.Get(AppLanguage.English, "SystemHealthTitle") == "System health" && Localization.Get(AppLanguage.English, "SystemGraphics") == "GRAPHICS" && Localization.Get(AppLanguage.Romanian, "SystemGraphics") == "PLACĂ VIDEO";
@@ -5996,6 +5948,23 @@ namespace NetworkMonitorApp
             }
             catch { }
             results.Add((widgetCloseHitTest ? "PASS" : "FAIL") + " | visible widget close control | " + (widgetCloseHitTest ? "the X hit area is separate from the drag area" : "the widget close hit-test overlaps its metrics or misses the X"));
+            bool widgetOptimizeHitTest = false;
+            try
+            {
+                using (CompactPerformanceWidgetSurface widgetSurface = new CompactPerformanceWidgetSurface())
+                {
+                    widgetSurface.Size = new Size(422, 58);
+                    Point optimizeCenter = new Point(widgetSurface.Width - CompactPerformanceWidgetSurface.CloseButtonWidth - CompactPerformanceWidgetSurface.OptimizeButtonWidth / 2 - 8, widgetSurface.Height / 2);
+                    widgetOptimizeHitTest = widgetSurface.IsOptimizeButton(optimizeCenter) && !widgetSurface.IsCloseButton(optimizeCenter) &&
+                        !widgetSurface.IsOptimizeButton(new Point(18, widgetSurface.Height / 2)) && widgetSurface.IsCloseButton(new Point(widgetSurface.Width - 12, widgetSurface.Height / 2)) &&
+                        typeof(MemoryManagementPage).GetMethod("OptimizeFromWidget", BindingFlags.Instance | BindingFlags.NonPublic) != null;
+                }
+            }
+            catch { widgetOptimizeHitTest = false; }
+            results.Add((widgetOptimizeHitTest ? "PASS" : "FAIL") + " | widget memory optimization action | " + (widgetOptimizeHitTest ? "the RAM optimization button has a distinct hit area and calls the existing memory optimizer" : "widget optimization action is missing or overlaps the close control"));
+            bool workspaceSwitchIsBatched = typeof(MainForm).GetField("activeWorkspacePage", BindingFlags.Instance | BindingFlags.NonPublic) != null &&
+                typeof(MainForm).GetMethod("ActivateWorkspacePage", BindingFlags.Instance | BindingFlags.NonPublic) != null;
+            results.Add((workspaceSwitchIsBatched ? "PASS" : "FAIL") + " | single-page workspace navigation | " + (workspaceSwitchIsBatched ? "navigation swaps only the active view through a shared page-switch path" : "page navigation still performs independent visibility toggles"));
             bool resizeScalingIsDebounced = typeof(ResponsiveFontScaleController).GetField("resizeDebounce", BindingFlags.Instance | BindingFlags.NonPublic) != null &&
                 typeof(ResponsiveFontScaleController).GetMethod("ScaleChildren", BindingFlags.Instance | BindingFlags.NonPublic) == null;
             results.Add((resizeScalingIsDebounced ? "PASS" : "FAIL") + " | responsive resize workload | " + (resizeScalingIsDebounced ? "font scaling is debounced and anchored control geometry is left to WinForms" : "resize path still recursively scales every child"));

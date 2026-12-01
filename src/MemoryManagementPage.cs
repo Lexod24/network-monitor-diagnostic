@@ -140,6 +140,11 @@ namespace NetworkMonitorApp
 
         internal NotifyIcon NotificationIcon { get { return notificationIcon; } }
         internal int? CurrentUsagePercent { get { return latestSnapshot == null ? (int?)null : (int?)latestSnapshot.LoadPercent; } }
+        internal string OptimizeFromWidget()
+        {
+            OptimizeWorkingSets(false);
+            return stateLabel == null ? String.Empty : stateLabel.Text;
+        }
 
         internal void SetNetworkAlertsEnabled(bool enabled)
         {

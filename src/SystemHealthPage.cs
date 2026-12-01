@@ -776,14 +776,15 @@ namespace NetworkMonitorApp
 
     internal sealed class PerformanceWidgetForm : Form
     {
-        private const int CompactWidth = 322;
-        private const int CompactWidthWithoutBattery = 276;
+        private const int CompactWidth = 422;
+        private const int CompactWidthWithoutBattery = 381;
         private readonly SystemHealthPage systemPage;
         private readonly MemoryManagementPage memoryPage;
         private readonly CompactPerformanceWidgetSurface surface;
         private readonly System.Windows.Forms.Timer refreshTimer;
         private readonly ContextMenuStrip contextMenu;
         private readonly ToolStripMenuItem pinItem;
+        private readonly ToolTip optimizationTip;
         private AppLanguage language;
         private long previousReceived;
         private long previousSent;
@@ -825,6 +826,8 @@ namespace NetworkMonitorApp
             Controls.Add(surface);
             contextMenu = new ContextMenuStrip();
             pinItem = new ToolStripMenuItem();
+            optimizationTip = new ToolTip { ShowAlways = true, InitialDelay = 350, ReshowDelay = 100, AutoPopDelay = 7000 };
+            optimizationTip.SetToolTip(surface, Localization.Pair(language, "Optimize now", "Optimizează acum"));
             pinItem.Click += delegate { TopMost = !TopMost; UpdatePinItem(); };
             ToolStripMenuItem closeItem = new ToolStripMenuItem(Localization.Get(language, "Close"));
             closeItem.Click += delegate { Close(); };
@@ -834,8 +837,8 @@ namespace NetworkMonitorApp
             contextMenu.Opening += delegate { UpdatePinItem(); closeItem.Text = Localization.Get(this.language, "Close"); };
             surface.ContextMenuStrip = contextMenu;
             surface.MouseDown += WidgetMouseDown;
-            surface.MouseMove += delegate(object sender, MouseEventArgs e) { surface.SetCloseHover(surface.IsCloseButton(e.Location)); };
-            surface.MouseLeave += delegate { surface.SetCloseHover(false); };
+            surface.MouseMove += delegate(object sender, MouseEventArgs e) { surface.SetCloseHover(surface.IsCloseButton(e.Location)); surface.SetOptimizeHover(surface.IsOptimizeButton(e.Location)); };
+            surface.MouseLeave += delegate { surface.SetCloseHover(false); surface.SetOptimizeHover(false); };
             MouseDown += WidgetMouseDown;
             SizeChanged += delegate { UpdatePillRegion(); };
 
@@ -847,6 +850,7 @@ namespace NetworkMonitorApp
                 refreshTimer.Stop();
                 refreshTimer.Dispose();
                 contextMenu.Dispose();
+                optimizationTip.Dispose();
                 systemPage.UsageUpdated -= SystemUsageUpdated;
             };
             RefreshValues();
@@ -860,7 +864,7 @@ namespace NetworkMonitorApp
         internal AppLanguage Language
         {
             get { return language; }
-            set { language = value; UpdatePinItem(); }
+            set { language = value; UpdatePinItem(); optimizationTip.SetToolTip(surface, Localization.Pair(language, "Optimize now", "Optimizează acum")); }
         }
 
         private void WidgetMouseDown(object sender, MouseEventArgs e)
@@ -870,6 +874,12 @@ namespace NetworkMonitorApp
             if (surface.IsCloseButton(location))
             {
                 Close();
+                return;
+            }
+            if (surface.IsOptimizeButton(location))
+            {
+                string result = memoryPage == null ? Localization.Pair(language, "Optimize now", "Optimizează acum") : memoryPage.OptimizeFromWidget();
+                optimizationTip.Show(result, surface, location.X, Math.Max(0, location.Y - 34), 6000);
                 return;
             }
             GlassWindowEffects.BeginWindowDrag(this);
@@ -987,10 +997,12 @@ namespace NetworkMonitorApp
     internal sealed class CompactPerformanceWidgetSurface : Control
     {
         internal const int CloseButtonWidth = 24;
+        internal const int OptimizeButtonWidth = 78;
         private double? cpu, gpu;
         private int? ram, battery;
         private string download = "—", upload = "—";
         private bool closeHover;
+        private bool optimizeHover;
 
         internal CompactPerformanceWidgetSurface()
         {
@@ -1003,7 +1015,9 @@ namespace NetworkMonitorApp
         internal void SetRates(string down, string up) { download = down ?? "—"; upload = up ?? "—"; Invalidate(); }
         internal void SetBattery(int? percent) { battery = percent; Invalidate(); }
         internal bool IsCloseButton(Point point) { return new Rectangle(Math.Max(0, Width - CloseButtonWidth), 0, Math.Min(CloseButtonWidth, Width), Height).Contains(point); }
+        internal bool IsOptimizeButton(Point point) { return OptimizeButtonBounds().Contains(point); }
         internal void SetCloseHover(bool value) { if (closeHover != value) { closeHover = value; Invalidate(); Cursor = value ? Cursors.Hand : Cursors.Default; } }
+        internal void SetOptimizeHover(bool value) { if (optimizeHover != value) { optimizeHover = value; Invalidate(); if (value) Cursor = Cursors.Hand; else if (!closeHover) Cursor = Cursors.Default; } }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -1039,7 +1053,33 @@ namespace NetworkMonitorApp
                 DrawRate(g, ref x, 55, "↑", upload, arrowFont, valueFont, upBrush, divider);
                 if (battery.HasValue) DrawBattery(g, x, battery.Value, heading, valueFont, headingBrush, valueBrush);
             }
+            DrawOptimizeButton(g);
             DrawCloseButton(g);
+        }
+
+        private Rectangle OptimizeButtonBounds()
+        {
+            return new Rectangle(Math.Max(0, Width - CloseButtonWidth - OptimizeButtonWidth - 8), 14, OptimizeButtonWidth, Math.Max(24, Height - 28));
+        }
+
+        private void DrawOptimizeButton(Graphics g)
+        {
+            Rectangle bounds = OptimizeButtonBounds();
+            using (System.Drawing.Drawing2D.GraphicsPath path = Rounded(bounds, Math.Max(8, bounds.Height / 2)))
+            using (System.Drawing.Drawing2D.LinearGradientBrush fill = new System.Drawing.Drawing2D.LinearGradientBrush(bounds,
+                optimizeHover ? Color.FromArgb(230, 92, 207, 204) : Color.FromArgb(226, 43, 151, 155),
+                optimizeHover ? Color.FromArgb(245, 37, 145, 149) : Color.FromArgb(242, 25, 82, 93), 90F))
+            using (Pen edge = new Pen(optimizeHover ? Color.FromArgb(230, 127, 245, 220) : Color.FromArgb(170, 105, 220, 207), 1F))
+            using (SolidBrush label = new SolidBrush(Color.FromArgb(255, 239, 251, 249)))
+            using (Pen bolt = new Pen(Color.FromArgb(255, 225, 255, 247), 1.6F))
+            {
+                g.FillPath(fill, path);
+                g.DrawPath(edge, path);
+                float x = bounds.Left + 10, y = bounds.Top + 7;
+                PointF[] points = new[] { new PointF(x + 5, y), new PointF(x + 1, y + 7), new PointF(x + 5, y + 7), new PointF(x + 3, y + 14), new PointF(x + 10, y + 5), new PointF(x + 6, y + 5) };
+                g.DrawLines(bolt, points);
+                TextRenderer.DrawText(g, "RAM+", SystemFonts.MessageBoxFont, new Rectangle(bounds.Left + 22, bounds.Top + 2, bounds.Width - 26, bounds.Height - 4), label.Color, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            }
         }
 
         private void DrawCloseButton(Graphics g)
@@ -1076,7 +1116,8 @@ namespace NetworkMonitorApp
 
         private void DrawBattery(Graphics g, int x, int percent, Font heading, Font valueFont, Brush headingBrush, Brush valueBrush)
         {
-            int columnWidth = Math.Max(0, Width - CloseButtonWidth - x);
+            int buttonLeft = Width - CloseButtonWidth - OptimizeButtonWidth - 8;
+            int columnWidth = Math.Max(0, buttonLeft - x - 4);
             int contentWidth = 41;
             int contentLeft = x + Math.Max(0, (columnWidth - contentWidth) / 2);
             TextRenderer.DrawText(g, "BAT", heading, new Rectangle(x, 8, columnWidth, 14), ((SolidBrush)headingBrush).Color, TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
