@@ -2587,6 +2587,33 @@ namespace NetworkMonitorApp
         }
     }
 
+    internal static class WorkspacePageTransition
+    {
+        internal static Control Activate(Control activePage, Control page, Panel host, Control header, bool showHeader)
+        {
+            if (page == null || page.IsDisposed || host == null || host.IsDisposed || header == null || header.IsDisposed)
+                return activePage;
+            if (activePage == page && page.Visible && header.Visible == showHeader) return activePage;
+
+            Control layoutParent = header.Parent;
+            if (layoutParent != null) layoutParent.SuspendLayout();
+            host.SuspendLayout();
+            try
+            {
+                header.Visible = showHeader;
+                if (activePage != null && !activePage.IsDisposed) activePage.Visible = false;
+                page.Visible = true;
+                page.BringToFront();
+            }
+            finally
+            {
+                host.ResumeLayout(true);
+                if (layoutParent != null) layoutParent.ResumeLayout(true);
+            }
+            return page;
+        }
+    }
+
     internal sealed class LiquidBackdropPanel : Panel
     {
         public LiquidBackdropPanel()
@@ -4582,25 +4609,7 @@ namespace NetworkMonitorApp
 
         private void ActivateWorkspacePage(Control page, bool showOverviewHeader)
         {
-            if (page == null || page.IsDisposed) return;
-            if (activeWorkspacePage == page && page.Visible && overviewHeader.Visible == showOverviewHeader) return;
-            Control layoutParent = overviewHeader.Parent;
-            if (layoutParent != null) layoutParent.SuspendLayout();
-            viewHost.SuspendLayout();
-            try
-            {
-                overviewHeader.Visible = showOverviewHeader;
-                if (activeWorkspacePage != null && !activeWorkspacePage.IsDisposed)
-                    activeWorkspacePage.Visible = false;
-                activeWorkspacePage = page;
-                page.Visible = true;
-                page.BringToFront();
-            }
-            finally
-            {
-                viewHost.ResumeLayout(false);
-                if (layoutParent != null) layoutParent.ResumeLayout(false);
-            }
+            activeWorkspacePage = WorkspacePageTransition.Activate(activeWorkspacePage, page, viewHost, overviewHeader, showOverviewHeader);
         }
 
         private static void StyleNavigationButton(GlassButton button, bool active)
@@ -5845,11 +5854,11 @@ namespace NetworkMonitorApp
             int wheelAtBottom = AutoScrollWheelFilter.CalculateNextVerticalOffset(495, 500, -120, 3, 120, ref wheelRemainder);
             bool scrollWheelRouting = partialWheelDown == 115 && partialWheelUp == 100 && wheelAtBottom == 500;
             results.Add((scrollWheelRouting ? "PASS" : "FAIL") + " | scroll wheel routing | " + (scrollWheelRouting ? "partial wheel deltas scroll smoothly and offsets clamp to the content range" : "wheel delta or scroll boundary mismatch"));
-            bool versionAndBranding = AppVersion.Current == "2.3.3" &&
+            bool versionAndBranding = AppVersion.Current == "2.3.4" &&
                 typeof(MainForm).Assembly.GetName().Version.Major == 2 &&
                 Localization.Get(AppLanguage.English, "AppTitle") == "Network & System Monitor" &&
                 Localization.Get(AppLanguage.Romanian, "AppTitle") == "Network & System Monitor";
-            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.3.3 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
+            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.3.4 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
             bool gpuCounterQuery = HardwareUsagePolicy.GpuEngineQuery.IndexOf("Name", StringComparison.OrdinalIgnoreCase) >= 0 && HardwareUsagePolicy.GpuEngineQuery.IndexOf("UtilizationPercentage", StringComparison.OrdinalIgnoreCase) >= 0;
             results.Add((gpuCounterQuery ? "PASS" : "FAIL") + " | GPU counter query fields | " + (gpuCounterQuery ? "reads adapter engine names and utilization values required for aggregation" : "GPU engine names are not selected"));
             bool systemLabels = Localization.Get(AppLanguage.English, "SystemHealthTitle") == "System health" && Localization.Get(AppLanguage.English, "SystemGraphics") == "GRAPHICS" && Localization.Get(AppLanguage.Romanian, "SystemGraphics") == "PLACĂ VIDEO";
@@ -5962,9 +5971,30 @@ namespace NetworkMonitorApp
             }
             catch { widgetOptimizeHitTest = false; }
             results.Add((widgetOptimizeHitTest ? "PASS" : "FAIL") + " | widget memory optimization action | " + (widgetOptimizeHitTest ? "the RAM optimization button has a distinct hit area and calls the existing memory optimizer" : "widget optimization action is missing or overlaps the close control"));
-            bool workspaceSwitchIsBatched = typeof(MainForm).GetField("activeWorkspacePage", BindingFlags.Instance | BindingFlags.NonPublic) != null &&
-                typeof(MainForm).GetMethod("ActivateWorkspacePage", BindingFlags.Instance | BindingFlags.NonPublic) != null;
-            results.Add((workspaceSwitchIsBatched ? "PASS" : "FAIL") + " | single-page workspace navigation | " + (workspaceSwitchIsBatched ? "navigation swaps only the active view through a shared page-switch path" : "page navigation still performs independent visibility toggles"));
+            bool workspaceSwitchFillsHost = false;
+            try
+            {
+                using (Panel workspace = new Panel { Size = new Size(800, 600) })
+                using (Panel header = new Panel { Dock = DockStyle.Top, Height = 100 })
+                using (Panel host = new Panel { Dock = DockStyle.Fill })
+                using (Panel oldPage = new Panel { Dock = DockStyle.Fill })
+                using (Panel newPage = new Panel { Dock = DockStyle.Fill, Visible = false })
+                {
+                    workspace.Controls.Add(host);
+                    workspace.Controls.Add(header);
+                    host.Controls.Add(oldPage);
+                    host.Controls.Add(newPage);
+                    workspace.PerformLayout();
+                    host.PerformLayout();
+                    Control active = WorkspacePageTransition.Activate(oldPage, newPage, host, header, false);
+                    workspace.PerformLayout();
+                    host.PerformLayout();
+                    workspaceSwitchFillsHost = active == newPage && !header.Visible && !oldPage.Visible && newPage.Visible &&
+                        newPage.Bounds == host.ClientRectangle && host.ClientSize.Width > 500 && host.ClientSize.Height > 300;
+                }
+            }
+            catch { workspaceSwitchFillsHost = false; }
+            results.Add((workspaceSwitchFillsHost ? "PASS" : "FAIL") + " | workspace navigation fills page host | " + (workspaceSwitchFillsHost ? "switch hides the old page, recalculates the parent layout, and stretches the new page to the full content area" : "the selected page remained undersized or the header layout did not update"));
             bool resizeScalingIsDebounced = typeof(ResponsiveFontScaleController).GetField("resizeDebounce", BindingFlags.Instance | BindingFlags.NonPublic) != null &&
                 typeof(ResponsiveFontScaleController).GetMethod("ScaleChildren", BindingFlags.Instance | BindingFlags.NonPublic) == null;
             results.Add((resizeScalingIsDebounced ? "PASS" : "FAIL") + " | responsive resize workload | " + (resizeScalingIsDebounced ? "font scaling is debounced and anchored control geometry is left to WinForms" : "resize path still recursively scales every child"));
