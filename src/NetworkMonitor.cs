@@ -1473,6 +1473,9 @@ namespace NetworkMonitorApp
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+
         [DllImport("gdi32.dll", SetLastError = true)]
         private static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
 
@@ -1550,7 +1553,19 @@ namespace NetworkMonitorApp
             catch { /* DWM materials are optional; the painted glass theme remains available. */ }
         }
 
-        internal static void ApplyRoundedComboPopup(IntPtr comboHandle)
+        internal static Rectangle FitComboPopup(Rectangle anchor, Rectangle viewport, int desiredHeight)
+        {
+            anchor = Rectangle.Intersect(anchor, viewport);
+            if (anchor.Width < 1 || anchor.Height < 1 || desiredHeight < 1) return Rectangle.Empty;
+            int below = viewport.Bottom - anchor.Bottom;
+            int above = anchor.Top - viewport.Top;
+            bool openBelow = below >= desiredHeight || below >= above;
+            int height = Math.Min(desiredHeight, openBelow ? below : above);
+            if (height < 1) return Rectangle.Empty;
+            return new Rectangle(anchor.Left, openBelow ? anchor.Bottom : anchor.Top - height, anchor.Width, height);
+        }
+
+        internal static void ApplyRoundedComboPopup(IntPtr comboHandle, Rectangle anchor, Rectangle viewport)
         {
             try
             {
@@ -1561,8 +1576,14 @@ namespace NetworkMonitorApp
                 DwmSetWindowAttribute(info.ListHandle, DwmwaWindowCornerPreference, ref corners, sizeof(int));
                 NativeRect rect;
                 if (!GetWindowRect(info.ListHandle, out rect)) return;
-                int width = Math.Max(1, rect.Right - rect.Left);
-                int height = Math.Max(1, rect.Bottom - rect.Top);
+                Rectangle actual = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+                Rectangle bounded = FitComboPopup(anchor, viewport, actual.Height);
+                const uint DoNotActivateOrReorder = 0x0010 | 0x0004 | 0x0200;
+                if (!bounded.IsEmpty && bounded != actual &&
+                    SetWindowPos(info.ListHandle, IntPtr.Zero, bounded.X, bounded.Y, bounded.Width, bounded.Height, DoNotActivateOrReorder))
+                    actual = bounded;
+                int width = Math.Max(1, actual.Width);
+                int height = Math.Max(1, actual.Height);
                 IntPtr region = CreateRoundRectRgn(0, 0, width + 1, height + 1, 20, 20);
                 if (region == IntPtr.Zero) return;
                 if (SetWindowRgn(info.ListHandle, region, true) == 0) DeleteObject(region);
@@ -2101,10 +2122,28 @@ namespace NetworkMonitorApp
             combo.DropDown += delegate
             {
                 combo.Region = null;
-                try { BeginInvoke(new MethodInvoker(delegate { GlassWindowEffects.ApplyRoundedComboPopup(combo.Handle); })); }
-                catch { /* A native popup still opens even if Windows cannot apply its optional corner region. */ }
+                try
+                {
+                    BeginInvoke(new MethodInvoker(delegate
+                    {
+                        if (IsDisposed || Disposing || !combo.IsHandleCreated || !combo.DroppedDown) return;
+                        Rectangle anchor, viewport;
+                        if (TryGetPopupViewport(out anchor, out viewport))
+                            GlassWindowEffects.ApplyRoundedComboPopup(combo.Handle, anchor, viewport);
+                        else combo.DroppedDown = false;
+                    }));
+                }
+                catch (InvalidOperationException) { }
             };
-            combo.DropDownClosed += delegate { combo.Visible = false; Focus(); Invalidate(); };
+            combo.DropDownClosed += delegate
+            {
+                if (Disposing || IsDisposed) return;
+                Form owner = FindForm();
+                bool keepFocusInApp = owner != null && owner.ContainsFocus;
+                combo.Visible = false;
+                if (keepFocusInApp) Focus();
+                Invalidate();
+            };
             combo.SelectedIndexChanged += delegate { Invalidate(); };
             Controls.Add(combo);
             LayoutChildren();
@@ -2172,11 +2211,39 @@ namespace NetworkMonitorApp
         private void OpenDropDown()
         {
             if (!Enabled || combo.Items.Count == 0 || combo.DroppedDown) return;
-            combo.Bounds = ClientRectangle;
+            Rectangle anchor, viewport;
+            if (!TryGetPopupViewport(out anchor, out viewport)) return;
+            const int ListBorderHeight = 4;
+            int desiredHeight = Math.Min(combo.Items.Count, combo.MaxDropDownItems) * combo.ItemHeight + ListBorderHeight;
+            Rectangle popup = GlassWindowEffects.FitComboPopup(anchor, viewport, desiredHeight);
+            if (popup.Height < combo.ItemHeight + ListBorderHeight) return;
+            Point left = PointToClient(anchor.Location);
+            // Windows takes the larger of the native control width and DropDownWidth.
+            combo.SetBounds(left.X, 0, anchor.Width, ClientSize.Height);
+            combo.DropDownWidth = anchor.Width;
+            int completeItems = (popup.Height - ListBorderHeight) / combo.ItemHeight;
+            combo.DropDownHeight = completeItems * combo.ItemHeight + ListBorderHeight;
             combo.Visible = true;
             combo.BringToFront();
             combo.Focus();
             combo.DroppedDown = true;
+        }
+
+        private bool TryGetPopupViewport(out Rectangle anchor, out Rectangle viewport)
+        {
+            anchor = RectangleToScreen(ClientRectangle);
+            Form owner = FindForm();
+            if (owner == null || owner.IsDisposed || !owner.Visible)
+            {
+                viewport = Rectangle.Empty;
+                return false;
+            }
+            viewport = Rectangle.Intersect(owner.RectangleToScreen(owner.ClientRectangle),
+                Screen.FromRectangle(anchor).WorkingArea);
+            anchor = Rectangle.Intersect(anchor, viewport);
+            for (Control parent = Parent; parent != null && parent != owner && !anchor.IsEmpty; parent = parent.Parent)
+                anchor = Rectangle.Intersect(anchor, parent.RectangleToScreen(parent.ClientRectangle));
+            return anchor.Width >= 24 && anchor.Height >= 10;
         }
 
         private static void DrawGlassItem(object sender, DrawItemEventArgs e)
@@ -2196,6 +2263,7 @@ namespace NetworkMonitorApp
         private void LayoutChildren()
         {
             if (combo == null) return;
+            if (combo.IsHandleCreated && combo.DroppedDown) combo.DroppedDown = false;
             combo.Bounds = ClientRectangle;
             combo.Visible = false;
             UpdateRoundedRegion();
@@ -3987,8 +4055,8 @@ namespace NetworkMonitorApp
             cleanupPage = new TemporaryCleanupPage() { Visible = false };
             gameBoosterPage = new GameBoosterPage(enableGameBoosterMonitoring) { Visible = false };
             systemPage.UsageUpdated += delegate(double? cpu, double? gpu) { gameBoosterPage.ObserveHardware(cpu, gpu, memoryPage.CurrentUsagePercent); };
-            gameBoosterPage.GameSessionChanged += delegate(bool active) { memoryPage.GameSessionActive = active; };
-            memoryPage.GameSessionActive = gameBoosterPage.Active;
+            gameBoosterPage.GameSessionChanged += OnGameBoosterSessionChanged;
+            OnGameBoosterSessionChanged(gameBoosterPage.Active);
             connectionHistoryPage = new ConnectionHistoryPage(delegate { ShowReportView(); }, language) { Visible = false };
             settingsPage = new LiquidBackdropPanel { Name = "SettingsPage", Dock = DockStyle.Fill, AutoScroll = true, BackColor = LiquidGlassTheme.Window, Visible = false };
             viewHost.Controls.Add(monitorPage);
@@ -4784,6 +4852,12 @@ namespace NetworkMonitorApp
             ActivateWorkspacePage(gameBoosterPage, false);
             foreach (GlassButton button in new[] { monitorViewButton, reportViewButton, speedTestViewButton, systemViewButton, memoryViewButton, cleanupViewButton, settingsViewButton }) StyleNavigationButton(button, false);
             StyleNavigationButton(gameBoosterViewButton, true);
+        }
+
+        private void OnGameBoosterSessionChanged(bool active)
+        {
+            memoryPage.GameSessionActive = active;
+            systemPage.GameBoosterActive = active;
         }
 
         private void ShowSettingsView()
@@ -6171,6 +6245,7 @@ namespace NetworkMonitorApp
             string apps = Path.Combine(root, "steamapps");
             string game = Path.Combine(apps, "common", "Fixture Game");
             string executable = Path.Combine(game, "FixtureGame.exe");
+            string gameInfo = Path.Combine(game, "game_info.xml");
             try
             {
                 Directory.CreateDirectory(game);
@@ -6238,6 +6313,19 @@ namespace NetworkMonitorApp
                 bool wargamingPass = InstalledGameCatalog.WargamingLocations(wgc).SequenceEqual(new[] { game }) &&
                     wargaming != null && wargaming.Source == "Wargaming" && wargaming.Name == "World of Tanks";
                 results.Add((wargamingPass ? "PASS" : "FAIL") + " | Wargaming discovery | reads registered game folders and product identity");
+
+                File.WriteAllText(gameInfo, "<protocol><game><id>WOT.EU</id></game></protocol>");
+                string legacyGame = Path.Combine(game, "WorldOfTanks.exe");
+                string architectureGame = Path.Combine(game, @"win64\WorldOfTanks.exe");
+                string anotherInstall = Path.Combine(apps, @"Another Game\win64\WorldOfTanks.exe");
+                string[] variants = InstalledGameCatalog.ProfileExecutablePaths(legacyGame);
+                bool profileMigration = variants.Length == 3 && GameBoosterPage.Matches(variants[0], architectureGame) &&
+                    variants.Any(variant => GameBoosterPage.Matches(variant, legacyGame)) &&
+                    !variants.Any(variant => GameBoosterPage.Matches(variant, anotherInstall)) &&
+                    InstalledGameCatalog.ProfileExecutablePaths(anotherInstall).SequenceEqual(new[] { anotherInstall });
+                File.WriteAllText(gameInfo, "<protocol><game><id>WOWS.EU</id></game></protocol>");
+                profileMigration = profileMigration && InstalledGameCatalog.ProfileExecutablePaths(legacyGame).SequenceEqual(new[] { legacyGame });
+                results.Add((profileMigration ? "PASS" : "FAIL") + " | legacy Wargaming profile resolution | accepts verified architecture variants from the same installation only");
             }
             catch (Exception ex)
             {
@@ -6246,9 +6334,99 @@ namespace NetworkMonitorApp
             finally
             {
                 if (File.Exists(executable)) File.Delete(executable);
+                if (File.Exists(gameInfo)) File.Delete(gameInfo);
                 foreach (string directory in new[] { game, Path.GetDirectoryName(game), apps, root })
                     if (Directory.Exists(directory)) Directory.Delete(directory);
             }
+        }
+
+        private static bool VerifyGameBoosterLayout()
+        {
+            using (var page = new GameBoosterPage(false))
+            {
+                page.Localize(AppLanguage.Romanian);
+                foreach (int width in new[] { 1175, 420, 325, 1175 })
+                {
+                    page.Size = new Size(width, 700);
+                    page.PerformLayout();
+                    var content = page.Controls["GameBoosterContent"];
+                    content.PerformLayout();
+                    if (content.Right > page.ClientSize.Width) return false;
+                    foreach (string name in new[] { "GameBoosterProfiles", "GameBoosterSession", "GameBoosterBenchmark" })
+                    {
+                        Control card = content.Controls[name];
+                        card.PerformLayout();
+                        if (card.Right > content.ClientSize.Width - 19 || card.Width < 200) return false;
+                        if (card.Controls.Cast<Control>().Any(child => child.Right > card.ClientSize.Width || child.Bottom > card.ClientSize.Height))
+                            return false;
+                    }
+                    Control remove = content.Controls["GameBoosterProfiles"].Controls["RemoveGameProfile"];
+                    if (remove.Width < 80 || remove.Top != (width < 430 ? 144 : 98)) return false;
+                }
+                return true;
+            }
+        }
+
+        private static bool VerifyGlassComboPopupBounds()
+        {
+            // The profile selector in the reported layout exceeded the window by hundreds of pixels.
+            Rectangle owner = new Rectangle(34, 37, 1480, 941);
+            Rectangle oversized = new Rectangle(343, 194, 1820, 28);
+            Rectangle below = GlassWindowEffects.FitComboPopup(oversized, owner, 26);
+            if (below != new Rectangle(343, 222, 1171, 26) || !owner.Contains(below)) return false;
+
+            Rectangle secondaryMonitor = new Rectangle(-1130, 100, 800, 700);
+            Rectangle lowSelector = new Rectangle(-1100, 760, 420, 32);
+            Rectangle above = GlassWindowEffects.FitComboPopup(lowSelector, secondaryMonitor, 148);
+            if (above != new Rectangle(-1100, 612, 420, 148) || !secondaryMonitor.Contains(above)) return false;
+
+            Rectangle smallOwner = new Rectangle(100, 100, 230, 94);
+            Rectangle clipped = GlassWindowEffects.FitComboPopup(new Rectangle(90, 125, 250, 28), smallOwner, 160);
+            return clipped == new Rectangle(100, 153, 230, 41) && smallOwner.Contains(clipped) &&
+                GlassWindowEffects.FitComboPopup(new Rectangle(400, 400, 80, 20), smallOwner, 60).IsEmpty &&
+                GlassWindowEffects.FitComboPopup(smallOwner, smallOwner, 30).IsEmpty;
+        }
+
+        private static bool VerifyWidgetGameBoosterIndicator()
+        {
+            foreach (bool batteryAvailable in new[] { false, true })
+            {
+                int width = batteryAvailable ? PerformanceWidgetForm.CompactWidth : PerformanceWidgetForm.CompactWidthWithoutBattery;
+                using (var widget = new CompactPerformanceWidgetSurface { Size = new Size(width, 58) })
+                using (var idle = new Bitmap(width, 58))
+                using (var active = new Bitmap(width, 58))
+                {
+                    if (batteryAvailable) widget.SetBattery(100);
+                    Rectangle indicator = widget.GameBoosterIndicatorBounds();
+                    Point indicatorPoint = new Point(indicator.Right - 1, indicator.Height / 2);
+                    if (indicator.Width != CompactPerformanceWidgetSurface.GameBoosterIndicatorWidth ||
+                        widget.IsOptimizeButton(indicatorPoint) || widget.IsCloseButton(indicatorPoint) ||
+                        !widget.IsOptimizeButton(new Point(indicator.Right, indicator.Height / 2))) return false;
+                    widget.DrawToBitmap(idle, widget.ClientRectangle);
+                    widget.SetGameBoosterActive(true);
+                    widget.DrawToBitmap(active, widget.ClientRectangle);
+                    int newGreenPixels = 0;
+                    for (int x = indicator.Left; x < indicator.Right; x++)
+                    {
+                        for (int y = indicator.Top; y < indicator.Bottom; y++)
+                        {
+                            Color on = active.GetPixel(x, y), off = idle.GetPixel(x, y);
+                            if (on.G > 150 && on.G - Math.Max(on.R, on.B) > 30 && off.G < on.G) newGreenPixels++;
+                        }
+                    }
+                    if (!widget.GameBoosterActive || newGreenPixels < 10) return false;
+                    widget.SetGameBoosterActive(false);
+                    if (widget.GameBoosterActive) return false;
+                }
+            }
+            foreach (AppLanguage language in Enum.GetValues(typeof(AppLanguage)))
+            {
+                string activeLabel = Localization.Get(language, "WidgetGameBoosterActive");
+                string inactiveLabel = Localization.Get(language, "WidgetGameBoosterInactive");
+                if (String.IsNullOrWhiteSpace(activeLabel) || activeLabel == inactiveLabel ||
+                    activeLabel == "WidgetGameBoosterActive" || inactiveLabel == "WidgetGameBoosterInactive") return false;
+            }
+            return true;
         }
 
         private static GameBenchmarkRun[] MakeBenchmarkRuns(BenchmarkMode mode, params double[] metrics)
@@ -6444,12 +6622,20 @@ namespace NetworkMonitorApp
             }
             catch { widgetOptimizeHitTest = false; }
             results.Add((widgetOptimizeHitTest ? "PASS" : "FAIL") + " | widget memory optimization action | " + (widgetOptimizeHitTest ? "the RAM optimization button has a distinct hit area and calls the existing memory optimizer" : "widget optimization action is missing or overlaps the close control"));
+            bool widgetGameBooster = false;
+            try { widgetGameBooster = VerifyWidgetGameBoosterIndicator(); }
+            catch { }
+            results.Add((widgetGameBooster ? "PASS" : "FAIL") + " | widget Game Booster indicator | paints both states with and without a battery, leaves both buttons separate and localizes the status");
             bool gameProfileMatching = GameBoosterPage.Matches(@"C:\Games\WorldOfTanks\WorldOfTanks.exe", @"c:\games\worldoftanks\worldoftanks.EXE") && !GameBoosterPage.Matches(@"C:\Games\WorldOfTanks\WorldOfTanks.exe", @"D:\Other\WorldOfTanks.exe") && !GameBoosterPage.Matches(null, @"C:\Games\game.exe");
             results.Add((gameProfileMatching ? "PASS" : "FAIL") + " | game profile process matching | configured executable path is matched case-insensitively and rejects a different install path");
             List<string> normalizedGameProfiles = GameBoosterPage.NormalizeProfiles(new[] { @"C:\Games\A.exe", @"c:\games\a.EXE", "", @"C:\Games\readme.txt" });
             bool gameProfiles = normalizedGameProfiles.Count == 1 && String.Equals(normalizedGameProfiles[0], @"C:\Games\A.exe", StringComparison.OrdinalIgnoreCase);
             results.Add((gameProfiles ? "PASS" : "FAIL") + " | multiple game profile validation | de-duplicates paths case-insensitively and rejects non-executable entries");
             VerifyInstalledGameDiscovery(results);
+            bool gameBoosterLayout = VerifyGameBoosterLayout();
+            results.Add((gameBoosterLayout ? "PASS" : "FAIL") + " | Game Booster layout | panels and the Remove button stay inside the viewport when shrinking and expanding");
+            bool comboPopupBounds = VerifyGlassComboPopupBounds();
+            results.Add((comboPopupBounds ? "PASS" : "FAIL") + " | selector popup bounds | wide, compact and secondary-monitor lists stay inside the owning window");
             bool boostDefaults = GameBoosterPage.ResolveBoostSetting(null) && GameBoosterPage.ResolveBoostSetting(1) &&
                 !GameBoosterPage.ResolveBoostSetting(0) && !GameBoosterPage.ResolveBoostSetting("invalid");
             results.Add((boostDefaults ? "PASS" : "FAIL") + " | default Game Booster options | both options default to enabled and explicit opt-outs are preserved");

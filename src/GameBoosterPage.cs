@@ -34,7 +34,8 @@ namespace NetworkMonitorApp
         private readonly Stopwatch duration = new Stopwatch();
         private readonly List<string> profiles = new List<string>();
         private readonly Dictionary<string, string> profileNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        private string path, lastName;
+        private readonly Dictionary<string, string[]> runtimePaths = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        private string path, lastName, sessionExecutable;
         private int trackedProcessId;
         private bool updatingSelector;
         private TimeSpan lastDuration;
@@ -65,12 +66,12 @@ namespace NetworkMonitorApp
         {
             Dock = DockStyle.Fill;
             AutoScroll = true;
-            var content = new Panel { Dock = DockStyle.Top, Height = 950, BackColor = LiquidGlassTheme.Window };
+            var content = new Panel { Name = "GameBoosterContent", Dock = DockStyle.Top, Height = 950, BackColor = LiquidGlassTheme.Window };
             title.Location = new Point(24, 20); title.Size = new Size(760, 40); title.ForeColor = LiquidGlassTheme.Text; title.Font = new Font("Segoe UI Semibold", 23F, FontStyle.Bold);
             subtitle.Location = new Point(26, 62); subtitle.Size = new Size(900, 28); subtitle.ForeColor = LiquidGlassTheme.SecondaryText; subtitle.Font = new Font("Segoe UI", 9.5F);
             content.Controls.Add(title); content.Controls.Add(subtitle);
 
-            SoftSurfacePanel profileCard = new SoftSurfacePanel { Location = new Point(20, 108), Size = new Size(900, 210), CornerRadius = 20, Padding = new Padding(16), BorderColor = Color.FromArgb(100, 117, 146, 184), FillTopColor = Color.FromArgb(255, 25, 38, 57), FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(35, 122, 172, 255), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            SoftSurfacePanel profileCard = new SoftSurfacePanel { Name = "GameBoosterProfiles", Location = new Point(20, 108), Size = new Size(900, 210), CornerRadius = 20, Padding = new Padding(16), BorderColor = Color.FromArgb(100, 117, 146, 184), FillTopColor = Color.FromArgb(255, 25, 38, 57), FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(35, 122, 172, 255) };
             profile.Location = new Point(20, 14); profile.Size = new Size(600, 24); profile.AutoSize = false; profile.ForeColor = LiquidGlassTheme.Text; profile.Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold); profile.BackColor = Color.Transparent;
             gameSelector.Location = new Point(20, 46); gameSelector.Size = new Size(600, 38); gameSelector.DropDownStyle = ComboBoxStyle.DropDownList;
             foreach (GlassButton button in new[] { choose, launch, remove, benchmarkButton, resetBenchmark })
@@ -78,6 +79,7 @@ namespace NetworkMonitorApp
                 button.Size = new Size(160, 38); button.BackColor = LiquidGlassTheme.GlassInset; button.ForeColor = LiquidGlassTheme.Text; button.Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold); button.Cursor = Cursors.Hand;
             }
             profileCard.Controls.Add(profile); profileCard.Controls.Add(gameSelector); profileCard.Controls.Add(choose); profileCard.Controls.Add(launch); profileCard.Controls.Add(remove);
+            remove.Name = "RemoveGameProfile";
             boostPriority.Location = new Point(20, 143); boostPriority.Size = new Size(600, 24); boostPriority.AutoSize = false; boostPriority.Checked = ReadPriorityBoostSetting(); boostPriority.Font = new Font("Segoe UI", 8.5F); boostPriority.ForeColor = LiquidGlassTheme.Text; boostPriority.BackColor = Color.FromArgb(255, 25, 38, 57); boostPriority.Cursor = Cursors.Hand;
             profileCard.Controls.Add(boostPriority);
             boostPowerPlan.Location = new Point(20, 168); boostPowerPlan.Size = new Size(600, 24); boostPowerPlan.AutoSize = false; boostPowerPlan.Checked = ReadPowerPlanSetting(); boostPowerPlan.Font = new Font("Segoe UI", 8.5F); boostPowerPlan.ForeColor = LiquidGlassTheme.Text; boostPowerPlan.BackColor = Color.FromArgb(255, 25, 38, 57); boostPowerPlan.Cursor = Cursors.Hand;
@@ -108,16 +110,15 @@ namespace NetworkMonitorApp
             };
             content.Controls.Add(profileCard);
 
-            SoftSurfacePanel sessionCard = new SoftSurfacePanel { Location = new Point(20, 338), Size = new Size(900, 280), CornerRadius = 20, Padding = new Padding(16), BorderColor = Color.FromArgb(100, 117, 146, 184), FillTopColor = Color.FromArgb(255, 25, 38, 57), FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(35, 83, 220, 183), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            SoftSurfacePanel sessionCard = new SoftSurfacePanel { Name = "GameBoosterSession", Location = new Point(20, 338), Size = new Size(900, 280), CornerRadius = 20, Padding = new Padding(16), BorderColor = Color.FromArgb(100, 117, 146, 184), FillTopColor = Color.FromArgb(255, 25, 38, 57), FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(35, 83, 220, 183) };
             status.Location = new Point(20, 22); status.Size = new Size(840, 40); status.AutoSize = false; status.ForeColor = LiquidGlassTheme.Text; status.Font = new Font("Segoe UI Semibold", 15F, FontStyle.Bold); status.BackColor = Color.Transparent;
             report.Location = new Point(20, 76); report.Size = new Size(840, 182); report.AutoSize = false; report.ForeColor = LiquidGlassTheme.SecondaryText; report.Font = new Font("Segoe UI", 9F); report.BackColor = Color.Transparent;
             sessionCard.Controls.Add(status); sessionCard.Controls.Add(report); content.Controls.Add(sessionCard);
             SoftSurfacePanel benchmarkCard = new SoftSurfacePanel
             {
-                Location = new Point(20, 634), Size = new Size(900, 240), CornerRadius = 20,
+                Name = "GameBoosterBenchmark", Location = new Point(20, 634), Size = new Size(900, 240), CornerRadius = 20,
                 BorderColor = Color.FromArgb(100, 117, 146, 184), FillTopColor = Color.FromArgb(255, 25, 38, 57),
-                FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(35, 83, 220, 183),
-                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+                FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(35, 83, 220, 183)
             };
             benchmarkTitle.SetBounds(20, 14, 840, 28);
             benchmarkTitle.Font = new Font("Segoe UI Semibold", 13F);
@@ -128,7 +129,6 @@ namespace NetworkMonitorApp
             {
                 label.BackColor = Color.Transparent;
                 if (label != benchmarkTitle) label.ForeColor = LiquidGlassTheme.SecondaryText;
-                label.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
                 benchmarkCard.Controls.Add(label);
             }
             benchmarkButton.SetBounds(20, 106, 176, 38);
@@ -143,22 +143,42 @@ namespace NetworkMonitorApp
             };
             resetBenchmark.Click += delegate { ResetBenchmarkRuns(); };
             note.Location = new Point(26, 890); note.Size = new Size(888, 44); note.ForeColor = LiquidGlassTheme.MutedText; note.Font = new Font("Segoe UI", 8.5F); note.BackColor = Color.Transparent;
-            note.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            content.Controls.Add(note); Controls.Add(content);
-
-            profileCard.Resize += delegate
+            content.Controls.Add(note);
+            int layoutWidth = -1;
+            Action fitContent = delegate
             {
-                int innerWidth = Math.Max(300, profileCard.ClientSize.Width - 40);
+                int width = content.ClientSize.Width;
+                if (width == layoutWidth) return;
+                layoutWidth = width;
+                int cardWidth = Math.Max(0, width - 40);
+                int innerWidth = Math.Max(0, cardWidth - 40);
+                bool compact = innerWidth < 350;
+                int extraHeight = compact ? 46 : 0;
+                title.Width = subtitle.Width = note.Width = Math.Max(0, width - 52);
+                profileCard.SetBounds(20, 108, cardWidth, 210 + extraHeight);
+                sessionCard.SetBounds(20, 338 + extraHeight, cardWidth, 280);
+                benchmarkCard.SetBounds(20, 634 + extraHeight, cardWidth, 240);
+                note.Top = 890 + extraHeight;
+
                 gameSelector.Width = innerWidth; profile.Width = innerWidth; boostPriority.Width = innerWidth; boostPowerPlan.Width = innerWidth;
-                int buttonWidth = Math.Max(110, (innerWidth - 16) / 3);
-                choose.SetBounds(20, 98, buttonWidth, 38); launch.SetBounds(28 + buttonWidth, 98, buttonWidth, 38); remove.SetBounds(36 + buttonWidth * 2, 98, buttonWidth, 38);
+                boostPriority.Top = 143 + extraHeight;
+                boostPowerPlan.Top = 168 + extraHeight;
+                status.Width = report.Width = innerWidth;
+                benchmarkTitle.Width = benchmarkHelp.Width = benchmarkSummary.Width = innerWidth;
+
+                int gap = Math.Min(8, innerWidth / 3);
+                int buttonWidth = Math.Max(0, (innerWidth - gap * (compact ? 1 : 2)) / (compact ? 2 : 3));
+                choose.SetBounds(20, 98, buttonWidth, 38);
+                launch.SetBounds(20 + buttonWidth + gap, 98, buttonWidth, 38);
+                remove.SetBounds(compact ? 20 : 20 + (buttonWidth + gap) * 2, compact ? 144 : 98, buttonWidth, 38);
+                int benchmarkWidth = Math.Min(176, Math.Max(0, (innerWidth - gap) / 2));
+                benchmarkButton.SetBounds(20, 106, benchmarkWidth, 38);
+                resetBenchmark.SetBounds(20 + benchmarkWidth + gap, 106, Math.Min(154, benchmarkWidth), 38);
+                content.Height = 950 + extraHeight;
             };
-            int initialButtonWidth = Math.Max(110, (profileCard.ClientSize.Width - 56) / 3);
-            choose.SetBounds(20, 98, initialButtonWidth, 38); launch.SetBounds(28 + initialButtonWidth, 98, initialButtonWidth, 38); remove.SetBounds(36 + initialButtonWidth * 2, 98, initialButtonWidth, 38);
-            sessionCard.Resize += delegate { status.Width = Math.Max(300, sessionCard.ClientSize.Width - 40); report.Width = Math.Max(300, sessionCard.ClientSize.Width - 40); };
-            SizeChanged += delegate { content.Width = Math.Max(420, ClientSize.Width); };
-            content.Width = Math.Max(420, ClientSize.Width);
-            gameSelector.Size = new Size(600, 38);
+            content.ClientSizeChanged += delegate { fitContent(); };
+            Controls.Add(content);
+            fitContent();
             gameSelector.DropDownStyle = ComboBoxStyle.DropDownList;
             choose.Click += delegate
             {
@@ -326,6 +346,7 @@ namespace NetworkMonitorApp
                 return;
             }
             RefreshSelector(value);
+            runtimePaths.Remove(value);
             if (Visible) Render();
             Poll();
         }
@@ -340,6 +361,7 @@ namespace NetworkMonitorApp
             try { SaveProfiles(); }
             catch (Exception ex) { profiles.Insert(index, removed); status.Text = ex.Message; return; }
             profileNames.Remove(removed);
+            runtimePaths.Remove(removed);
             RefreshSelector(profiles.Count > 0 ? profiles[0] : null);
             if (Visible) Render();
             timer.Enabled = profiles.Count > 0 || originalPowerScheme.HasValue;
@@ -348,6 +370,43 @@ namespace NetworkMonitorApp
         internal static bool Matches(string configured, string running)
         {
             return !String.IsNullOrEmpty(configured) && String.Equals(configured, running, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private int FindRunningGame(string configured, out string executable, ref bool inaccessible, ref bool differentLocation)
+        {
+            executable = null;
+            Process[] processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(configured));
+            int processId = 0;
+            int bestRank = Int32.MaxValue;
+            try
+            {
+                if (processes.Length == 0) return 0;
+                string[] expected;
+                if (!runtimePaths.TryGetValue(configured, out expected))
+                {
+                    expected = InstalledGameCatalog.ProfileExecutablePaths(configured);
+                    runtimePaths[configured] = expected;
+                }
+                foreach (Process process in processes)
+                {
+                    try
+                    {
+                        string running = ProcessPath.Read(process.Id);
+                        if (String.IsNullOrEmpty(running)) { inaccessible = true; continue; }
+                        int rank = Array.FindIndex(expected, item => Matches(item, running));
+                        if (rank < 0) { differentLocation = true; continue; }
+                        if (rank >= bestRank) continue;
+                        executable = running;
+                        processId = process.Id;
+                        bestRank = rank;
+                        if (rank == 0) break;
+                    }
+                    catch (System.ComponentModel.Win32Exception) { inaccessible = true; }
+                    catch (InvalidOperationException) { }
+                }
+                return processId;
+            }
+            finally { foreach (Process process in processes) process.Dispose(); }
         }
 
         internal static class ProcessPath
@@ -410,40 +469,46 @@ namespace NetworkMonitorApp
             }
             if (frameCaptureStatus == null && !String.IsNullOrWhiteSpace(pendingFrameCaptureError)) frameCaptureStatus = pendingFrameCaptureError;
             int foundProcessId = 0;
-            string foundPath = null;
+            string foundProfile = null;
+            string foundExecutable = null;
             bool inaccessibleMatch = false;
+            bool differentLocation = false;
             if (Active && trackedProcessId > 0)
             {
-                try { using (Process tracked = Process.GetProcessById(trackedProcessId)) { if (!tracked.HasExited) { foundProcessId = trackedProcessId; foundPath = path; } } }
-                catch (ArgumentException) { }
-                catch (InvalidOperationException) { }
+                if (Matches(sessionExecutable, ProcessPath.Read(trackedProcessId))) foundProcessId = trackedProcessId;
+                string[] expected;
+                if (foundProcessId != 0 && runtimePaths.TryGetValue(path, out expected) &&
+                    !Matches(expected[0], sessionExecutable))
+                {
+                    // A legacy bootstrap can start before the real renderer and remain alive.
+                    string preferred;
+                    int preferredId = FindRunningGame(path, out preferred, ref inaccessibleMatch, ref differentLocation);
+                    if (preferredId != 0 && preferredId != trackedProcessId)
+                    {
+                        foundProcessId = preferredId;
+                        foundProfile = path;
+                        foundExecutable = preferred;
+                        EndSession();
+                    }
+                }
                 if (foundProcessId == 0) EndSession();
             }
             if (foundProcessId == 0)
             {
                 foreach (string candidate in profiles)
                 {
-                    foreach (Process proc in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(candidate)))
+                    foundProcessId = FindRunningGame(candidate, out foundExecutable, ref inaccessibleMatch, ref differentLocation);
+                    if (foundProcessId != 0)
                     {
-                        using (proc)
-                        {
-                            try
-                            {
-                                string executable = ProcessPath.Read(proc.Id);
-                                if (Matches(candidate, executable)) { foundProcessId = proc.Id; foundPath = candidate; break; }
-                                else if (String.IsNullOrEmpty(executable)) inaccessibleMatch = true;
-                            }
-                            catch (System.ComponentModel.Win32Exception) { }
-                            catch (InvalidOperationException) { }
-                        }
+                        foundProfile = candidate;
+                        break;
                     }
-                    if (foundProcessId != 0) break;
                 }
             }
             if (foundProcessId != 0 && !Active)
             {
-                path = foundPath;
-                RefreshSelector(path);
+                RefreshSelector(foundProfile);
+                sessionExecutable = foundExecutable;
                 trackedProcessId = foundProcessId;
                 lastName = ProfileDisplayName(path);
                 cpuPeak = gpuPeak = ramPeak = gatewayPeak = internetPeak = null;
@@ -462,6 +527,14 @@ namespace NetworkMonitorApp
             if (benchmarkCapture != null && !SameBenchmarkConfiguration(benchmarkConfiguration, ReadBenchmarkConfiguration()))
                 FinishBenchmark(null);
             detectionWarning = !Active && inaccessibleMatch ? T("A matching game process is running but Windows did not expose its path", "Jocul pare pornit, dar Windows nu a permis citirea căii procesului", "Un processus de jeu correspondant est actif, mais Windows n'a pas exposé son chemin", "Hay un proceso de juego coincidente, pero Windows no expuso su ruta", "Un processo di gioco corrispondente è attivo, ma Windows non ne ha esposto il percorso", "Ein passender Spielprozess läuft, aber Windows hat seinen Pfad nicht bereitgestellt", "Um processo de jogo correspondente está ativo, mas o Windows não expôs o caminho") : null;
+            if (!Active && detectionWarning == null && differentLocation)
+                detectionWarning = T("A game with this name is running from a different location. Check the profile.",
+                    "Un joc cu acest nume rulează din alt folder. Verifică profilul.",
+                    "Un jeu de ce nom est lancé depuis un autre dossier. Vérifiez le profil.",
+                    "Un juego con este nombre se ejecuta desde otra carpeta. Revisa el perfil.",
+                    "Un gioco con questo nome è in esecuzione da un’altra cartella. Verifica il profilo.",
+                    "Ein Spiel mit diesem Namen läuft aus einem anderen Ordner. Prüfe das Profil.",
+                    "Um jogo com este nome está em execução a partir de outra pasta. Verifique o perfil.");
             timer.Enabled = profiles.Count > 0 || originalPowerScheme.HasValue;
             if (Visible) Render();
         }
@@ -478,6 +551,7 @@ namespace NetworkMonitorApp
             lastDuration = duration.Elapsed;
             Active = false;
             trackedProcessId = 0;
+            sessionExecutable = null;
             Action<bool> changed = GameSessionChanged;
             if (changed != null) changed(false);
         }
@@ -627,7 +701,7 @@ namespace NetworkMonitorApp
             {
                 game = ProcessPath.OpenForPriority(processId);
                 if (game.IsInvalid) throw new System.ComponentModel.Win32Exception();
-                if (!Matches(path, ProcessPath.Read(game)))
+                if (!Matches(sessionExecutable, ProcessPath.Read(game)))
                 {
                     priorityBoostStatus = T("Game executable could not be verified", "Executabilul jocului nu a putut fi verificat", "Impossible de vérifier l’exécutable du jeu", "No se pudo verificar el ejecutable del juego", "Impossibile verificare l’eseguibile del gioco", "Spieldatei konnte nicht überprüft werden", "Não foi possível verificar o executável do jogo");
                     return;
@@ -722,7 +796,7 @@ namespace NetworkMonitorApp
         {
             if (!Active || (boostPriority.Checked && boostPowerPlan.Checked)) return null;
             Guid? currentScheme = ReadActivePowerScheme();
-            ProcessPriorityClass currentPriority = ProcessPath.ReadPriority(trackedProcessId, path);
+            ProcessPriorityClass currentPriority = ProcessPath.ReadPriority(trackedProcessId, sessionExecutable);
             PowerLineStatus power = SystemInformation.PowerStatus.PowerLineStatus;
             if (!currentScheme.HasValue || currentPriority == 0 || power == PowerLineStatus.Unknown) return null;
 
@@ -1018,7 +1092,10 @@ namespace NetworkMonitorApp
             status.Text = Active ? T("Playing · the app pauses its RAM optimizer", "Joc activ · optimizarea RAM a aplicației este suspendată", "Jeu actif · l'optimiseur RAM de l'application est suspendu", "Juego activo · el optimizador de RAM de la aplicación está en pausa", "Gioco attivo · l'ottimizzatore RAM dell'app è in pausa", "Spiel aktiv · die RAM-Optimierung der App ist pausiert", "Jogo ativo · a otimização de RAM da aplicação está em pausa") :
                 detectionWarning ?? (String.IsNullOrEmpty(path) ? T("Choose a game executable to create a profile", "Alege executabilul jocului pentru a crea un profil", "Choisissez l'exécutable du jeu pour créer un profil", "Elige el ejecutable del juego para crear un perfil", "Scegli l'eseguibile del gioco per creare un profilo", "Wähle die Spieldatei, um ein Profil anzulegen", "Escolha o executável do jogo para criar um perfil") : T("Waiting for game", "În așteptarea jocului", "En attente du jeu", "Esperando el juego", "In attesa del gioco", "Warte auf das Spiel", "A aguardar o jogo"));
             string boostState = String.Join(Environment.NewLine, new[] { priorityBoostStatus, powerPlanBoostStatus }.Where(delegate(string item) { return !String.IsNullOrWhiteSpace(item); }).ToArray());
-            report.Text = lastName == null ? boostState : (String.IsNullOrWhiteSpace(boostState) ? "" : boostState + Environment.NewLine) + lastName + "   ·   " + (Active ? duration.Elapsed : lastDuration).ToString(@"hh\:mm\:ss") +
+            string gameLabel = lastName;
+            if (Active && !Matches(path, sessionExecutable))
+                gameLabel += "  ·  " + Path.GetFileName(Path.GetDirectoryName(sessionExecutable)) + "\\" + Path.GetFileName(sessionExecutable);
+            report.Text = lastName == null ? boostState : (String.IsNullOrWhiteSpace(boostState) ? "" : boostState + Environment.NewLine) + gameLabel + "   ·   " + (Active ? duration.Elapsed : lastDuration).ToString(@"hh\:mm\:ss") +
                 Environment.NewLine + T("System peaks while the game was running", "Maximele sistemului cât timp jocul a rulat", "Pics du système pendant le jeu", "Máximos del sistema durante el juego", "Picchi del sistema durante il gioco", "Systemspitzen während des Spiels", "Máximos do sistema enquanto o jogo esteve em execução") +
                 Environment.NewLine + "CPU   " + Metric(cpuPeak, "%") + "      GPU   " + Metric(gpuPeak, "%") + "      RAM   " + Metric(ramPeak, "%") +
                 Environment.NewLine + "Gateway   " + Metric(gatewayPeak, " ms") + "      Internet IPv4   " + Metric(internetPeak, " ms") +

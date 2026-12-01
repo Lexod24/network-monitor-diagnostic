@@ -361,21 +361,11 @@ namespace NetworkMonitorApp
 
         internal static InstalledGame ParseWargamingGame(string xml, string root)
         {
-            XmlNode id = ParseLocalXml(xml).SelectSingleNode("/protocol/game/id");
-            if (id == null) return null;
-            string gameCode = id.InnerText.Trim().Split('.', '-', '_')[0];
             string name;
             string executable;
-            switch (gameCode.ToUpperInvariant())
-            {
-                case "WOT": name = "World of Tanks"; executable = "WorldOfTanks.exe"; break;
-                case "WOWS": name = "World of Warships"; executable = "WorldOfWarships.exe"; break;
-                case "WOWP": name = "World of Warplanes"; executable = "WorldOfWarplanes.exe"; break;
-                case "WOTB": name = "World of Tanks Blitz"; executable = "wotblitz.exe"; break;
-                default: return MakeGame(null, "Wargaming", root, null);
-            }
-            string[] installed = new[] { executable, Path.Combine("win64", executable), Path.Combine("win32", executable) }
-                .Select(file => ExecutableInDirectory(root, file)).Where(File.Exists).ToArray();
+            if (!TryReadWargamingIdentity(xml, out name, out executable))
+                return MakeGame(null, "Wargaming", root, null);
+            string[] installed = WargamingExecutables(root, executable).Where(File.Exists).ToArray();
             string selected = installed.Length == 1 ? installed[0] : null;
             if (installed.Length > 1)
             {
@@ -390,6 +380,57 @@ namespace NetworkMonitorApp
                 finally { foreach (Process process in processes) process.Dispose(); }
             }
             return MakeGame(name, "Wargaming", root, selected);
+        }
+
+        private static bool TryReadWargamingIdentity(string xml, out string name, out string executable)
+        {
+            name = executable = null;
+            XmlNode id = ParseLocalXml(xml).SelectSingleNode("/protocol/game/id");
+            if (id == null) return false;
+            switch (id.InnerText.Trim().Split('.', '-', '_')[0].ToUpperInvariant())
+            {
+                case "WOT": name = "World of Tanks"; executable = "WorldOfTanks.exe"; return true;
+                case "WOWS": name = "World of Warships"; executable = "WorldOfWarships.exe"; return true;
+                case "WOWP": name = "World of Warplanes"; executable = "WorldOfWarplanes.exe"; return true;
+                case "WOTB": name = "World of Tanks Blitz"; executable = "wotblitz.exe"; return true;
+                default: return false;
+            }
+        }
+
+        private static string[] WargamingExecutables(string root, string executable)
+        {
+            return new[] { Path.Combine("win64", executable), Path.Combine("win32", executable), executable }
+                .Select(file => ExecutableInDirectory(root, file)).Where(file => file != null).ToArray();
+        }
+
+        internal static string[] ProfileExecutablePaths(string configured)
+        {
+            var fallback = new[] { configured };
+            string canonical = CanonicalLocalPath(configured);
+            if (canonical == null) return fallback;
+            string filename = Path.GetFileName(canonical);
+            if (!new[] { "WorldOfTanks.exe", "WorldOfWarships.exe", "WorldOfWarplanes.exe", "wotblitz.exe" }
+                .Contains(filename, StringComparer.OrdinalIgnoreCase)) return fallback;
+
+            string folder = Path.GetDirectoryName(canonical);
+            string leaf = Path.GetFileName(folder);
+            bool architectureDirectory = String.Equals(leaf, "win64", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(leaf, "win32", StringComparison.OrdinalIgnoreCase);
+            string root = architectureDirectory ? Path.GetDirectoryName(folder) : folder;
+            string[] result = fallback;
+            TryLocal(() =>
+            {
+                string name, expected;
+                if (!TryReadWargamingIdentity(ReadText(Path.Combine(root, "game_info.xml")), out name, out expected) ||
+                    !String.Equals(filename, expected, StringComparison.OrdinalIgnoreCase)) return;
+                string[] paths = WargamingExecutables(root, expected);
+                if (!paths.Contains(canonical, StringComparer.OrdinalIgnoreCase)) return;
+                // Prefer the active game binaries over the root bootstrap executable.
+                result = architectureDirectory
+                    ? new[] { canonical }.Concat(paths.Where(file => !String.Equals(file, canonical, StringComparison.OrdinalIgnoreCase))).ToArray()
+                    : paths;
+            });
+            return result;
         }
 
         private static void ReadXbox(List<InstalledGame> games)

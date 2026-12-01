@@ -90,6 +90,7 @@ namespace NetworkMonitorApp
         private bool hasHardwareSnapshot;
         private bool hardwareUiNeedsRefresh = true;
         private PerformanceWidgetForm performanceWidget;
+        private bool gameBoosterActive;
 
         internal event Action<double?, double?> UsageUpdated;
 
@@ -145,6 +146,18 @@ namespace NetworkMonitorApp
 
         internal double? CurrentCpuUsage { get { return currentCpuUsage; } }
         internal double? CurrentGpuUsage { get { return currentGpuUsage; } }
+
+        internal bool GameBoosterActive
+        {
+            get { return gameBoosterActive; }
+            set
+            {
+                if (gameBoosterActive == value) return;
+                gameBoosterActive = value;
+                if (performanceWidget != null && !performanceWidget.IsDisposed)
+                    performanceWidget.SetGameBoosterActive(value);
+            }
+        }
 
         internal void ShowPerformanceWidget()
         {
@@ -922,8 +935,8 @@ namespace NetworkMonitorApp
 
     internal sealed class PerformanceWidgetForm : Form
     {
-        private const int CompactWidth = 422;
-        private const int CompactWidthWithoutBattery = 381;
+        internal const int CompactWidth = 422 + CompactPerformanceWidgetSurface.GameBoosterIndicatorWidth;
+        internal const int CompactWidthWithoutBattery = 381 + CompactPerformanceWidgetSurface.GameBoosterIndicatorWidth;
         private readonly SystemHealthPage systemPage;
         private readonly MemoryManagementPage memoryPage;
         private readonly CompactPerformanceWidgetSurface surface;
@@ -931,6 +944,7 @@ namespace NetworkMonitorApp
         private readonly ContextMenuStrip contextMenu;
         private readonly ToolStripMenuItem pinItem;
         private readonly ToolTip optimizationTip;
+        private string currentTooltip = String.Empty;
         private AppLanguage language;
         private long previousReceived;
         private long previousSent;
@@ -985,7 +999,6 @@ namespace NetworkMonitorApp
             pinItem.Padding = new Padding(8, 6, 12, 6);
             pinItem.ForeColor = Color.FromArgb(248, 249, 250);
             optimizationTip = new ToolTip { ShowAlways = true, InitialDelay = 350, ReshowDelay = 100, AutoPopDelay = 7000 };
-            optimizationTip.SetToolTip(surface, Localization.Pair(language, "Optimize now", "Optimizează acum"));
             pinItem.Click += delegate { TopMost = !TopMost; UpdatePinItem(); };
             ToolStripMenuItem closeItem = new ToolStripMenuItem(Localization.Get(language, "Close"));
             closeItem.Padding = new Padding(8, 6, 12, 6);
@@ -997,8 +1010,18 @@ namespace NetworkMonitorApp
             contextMenu.Opening += delegate { UpdatePinItem(); closeItem.Text = Localization.Get(this.language, "Close"); };
             surface.ContextMenuStrip = contextMenu;
             surface.MouseDown += WidgetMouseDown;
-            surface.MouseMove += delegate(object sender, MouseEventArgs e) { surface.SetCloseHover(surface.IsCloseButton(e.Location)); surface.SetOptimizeHover(surface.IsOptimizeButton(e.Location)); };
-            surface.MouseLeave += delegate { surface.SetCloseHover(false); surface.SetOptimizeHover(false); };
+            surface.MouseMove += delegate(object sender, MouseEventArgs e)
+            {
+                surface.SetCloseHover(surface.IsCloseButton(e.Location));
+                surface.SetOptimizeHover(surface.IsOptimizeButton(e.Location));
+                UpdateHoverTooltip(e.Location);
+            };
+            surface.MouseLeave += delegate
+            {
+                surface.SetCloseHover(false);
+                surface.SetOptimizeHover(false);
+                UpdateHoverTooltip(new Point(-1, -1));
+            };
             MouseDown += WidgetMouseDown;
             SizeChanged += delegate { UpdatePillRegion(); };
 
@@ -1014,6 +1037,7 @@ namespace NetworkMonitorApp
                 systemPage.UsageUpdated -= SystemUsageUpdated;
             };
             RefreshValues();
+            SetGameBoosterActive(systemPage.GameBoosterActive);
             UpdatePinItem();
             UpdatePillRegion();
             refreshTimer.Start();
@@ -1024,7 +1048,38 @@ namespace NetworkMonitorApp
         internal AppLanguage Language
         {
             get { return language; }
-            set { language = value; UpdatePinItem(); optimizationTip.SetToolTip(surface, Localization.Pair(language, "Optimize now", "Optimizează acum")); }
+            set
+            {
+                language = value;
+                UpdatePinItem();
+                SetGameBoosterActive(surface.GameBoosterActive);
+            }
+        }
+
+        internal void SetGameBoosterActive(bool active)
+        {
+            surface.SetGameBoosterActive(active);
+            surface.AccessibleName = Localization.Get(language, "PerformanceWidgetTitle");
+            surface.AccessibleDescription = GameBoosterStatusText();
+            if (surface.IsHandleCreated)
+                UpdateHoverTooltip(surface.PointToClient(Cursor.Position));
+        }
+
+        private string GameBoosterStatusText()
+        {
+            return Localization.Get(language, surface.GameBoosterActive ? "WidgetGameBoosterActive" : "WidgetGameBoosterInactive");
+        }
+
+        private void UpdateHoverTooltip(Point location)
+        {
+            string text = String.Empty;
+            if (surface.GameBoosterIndicatorBounds().Contains(location))
+                text = GameBoosterStatusText();
+            else if (surface.IsOptimizeButton(location))
+                text = Localization.Pair(language, "Optimize now", "Optimizează acum");
+            if (String.Equals(currentTooltip, text, StringComparison.Ordinal)) return;
+            currentTooltip = text;
+            optimizationTip.SetToolTip(surface, text);
         }
 
         private void WidgetMouseDown(object sender, MouseEventArgs e)
@@ -1158,11 +1213,13 @@ namespace NetworkMonitorApp
     {
         internal const int CloseButtonWidth = 24;
         internal const int OptimizeButtonWidth = 78;
+        internal const int GameBoosterIndicatorWidth = 34;
         private double? cpu, gpu;
         private int? ram, battery;
         private string download = "—", upload = "—";
         private bool closeHover;
         private bool optimizeHover;
+        internal bool GameBoosterActive { get; private set; }
 
         internal CompactPerformanceWidgetSurface()
         {
@@ -1174,6 +1231,12 @@ namespace NetworkMonitorApp
         internal void SetMemory(int? percent) { ram = percent; Invalidate(); }
         internal void SetRates(string down, string up) { download = down ?? "—"; upload = up ?? "—"; Invalidate(); }
         internal void SetBattery(int? percent) { battery = percent; Invalidate(); }
+        internal void SetGameBoosterActive(bool active)
+        {
+            if (GameBoosterActive == active) return;
+            GameBoosterActive = active;
+            Invalidate(GameBoosterIndicatorBounds());
+        }
         internal bool IsCloseButton(Point point) { return new Rectangle(Math.Max(0, Width - CloseButtonWidth), 0, Math.Min(CloseButtonWidth, Width), Height).Contains(point); }
         internal bool IsOptimizeButton(Point point) { return OptimizeButtonBounds().Contains(point); }
         internal void SetCloseHover(bool value) { if (closeHover != value) { closeHover = value; Invalidate(); Cursor = value ? Cursors.Hand : Cursors.Default; } }
@@ -1213,6 +1276,7 @@ namespace NetworkMonitorApp
                 DrawRate(g, ref x, 55, "↑", upload, arrowFont, valueFont, upBrush, divider);
                 if (battery.HasValue) DrawBattery(g, x, battery.Value, heading, valueFont, headingBrush, valueBrush);
             }
+            DrawGameBoosterIndicator(g);
             DrawOptimizeButton(g);
             DrawCloseButton(g);
         }
@@ -1221,6 +1285,43 @@ namespace NetworkMonitorApp
         {
             return new Rectangle(Math.Max(0, Width - CloseButtonWidth - OptimizeButtonWidth - 8), 14, OptimizeButtonWidth, Math.Max(24, Height - 28));
         }
+
+        internal Rectangle GameBoosterIndicatorBounds()
+        {
+            return new Rectangle(Math.Max(0, OptimizeButtonBounds().Left - GameBoosterIndicatorWidth), 0,
+                GameBoosterIndicatorWidth, Height);
+        }
+
+        private void DrawGameBoosterIndicator(Graphics g)
+        {
+            Rectangle slot = GameBoosterIndicatorBounds();
+            int x = slot.Left + slot.Width / 2;
+            int y = slot.Top + slot.Height / 2;
+            Color accent = GameBoosterActive ? Color.FromArgb(106, 239, 157) : Color.FromArgb(151, 168, 189);
+            var badge = new Rectangle(x - 12, y - 12, 24, 24);
+            using (var fill = new SolidBrush(Color.FromArgb(GameBoosterActive ? 37 : 19, accent)))
+            using (var border = new Pen(Color.FromArgb(GameBoosterActive ? 150 : 78, accent)))
+            using (var ink = new Pen(accent, 1.4F) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            using (var dots = new SolidBrush(accent))
+            using (var controller = new GraphicsPath())
+            {
+                g.FillEllipse(fill, badge);
+                g.DrawEllipse(border, badge);
+                controller.StartFigure();
+                controller.AddBezier(x - 4, y - 5, x - 7, y - 5, x - 7, y - 2, x - 8, y + 2);
+                controller.AddBezier(x - 8, y + 2, x - 9, y + 6, x - 6, y + 6, x - 3, y + 3);
+                controller.AddLine(x - 3, y + 3, x + 3, y + 3);
+                controller.AddBezier(x + 3, y + 3, x + 6, y + 6, x + 9, y + 6, x + 8, y + 2);
+                controller.AddBezier(x + 8, y + 2, x + 7, y - 2, x + 7, y - 5, x + 4, y - 5);
+                controller.CloseFigure();
+                g.DrawPath(ink, controller);
+                g.DrawLine(ink, x - 6, y - 1, x - 2, y - 1);
+                g.DrawLine(ink, x - 4, y - 3, x - 4, y + 1);
+                g.FillEllipse(dots, x + 2, y - 2, 2, 2);
+                g.FillEllipse(dots, x + 5, y - 0.5F, 2, 2);
+            }
+        }
+
 
         private void DrawOptimizeButton(Graphics g)
         {
@@ -1276,8 +1377,7 @@ namespace NetworkMonitorApp
 
         private void DrawBattery(Graphics g, int x, int percent, Font heading, Font valueFont, Brush headingBrush, Brush valueBrush)
         {
-            int buttonLeft = Width - CloseButtonWidth - OptimizeButtonWidth - 8;
-            int columnWidth = Math.Max(0, buttonLeft - x - 4);
+            int columnWidth = Math.Max(0, GameBoosterIndicatorBounds().Left - x - 4);
             int contentWidth = 41;
             int contentLeft = x + Math.Max(0, (columnWidth - contentWidth) / 2);
             TextRenderer.DrawText(g, "BAT", heading, new Rectangle(x, 8, columnWidth, 14), ((SolidBrush)headingBrush).Color, TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);

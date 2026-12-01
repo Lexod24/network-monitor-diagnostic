@@ -220,6 +220,8 @@ namespace NetworkMonitorApp
                 case "PerformanceWidgetTitle": return ro ? "Utilizare în timp real" : "Live usage";
                 case "PerformanceWidgetPin": return ro ? "Fixează deasupra ferestrelor" : "Keep on top";
                 case "PerformanceWidgetPinned": return ro ? "Widgetul rămâne deasupra ferestrelor" : "Widget stays on top";
+                case "WidgetGameBoosterActive": return ro ? "Amplificator jocuri activ" : "Game Booster active";
+                case "WidgetGameBoosterInactive": return ro ? "Amplificator jocuri inactiv" : "Game Booster inactive";
                 case "HistoryOpen": return ro ? "Istoric conexiune" : "Connection history";
                 case "HistoryTitle": return ro ? "Istoricul conexiunii" : "Connection history";
                 case "HistorySubtitle": return ro ? "Episoade reconstruite din măsurătorile locale salvate de monitor." : "Episodes reconstructed from the monitor’s saved local measurements.";
@@ -504,6 +506,8 @@ namespace NetworkMonitorApp
                     { "PerformanceWidgetTitle", new[] { "Utilisation en direct", "Uso en tiempo real", "Utilizzo in tempo reale", "Live-Auslastung", "Utilização em tempo real" } },
                     { "PerformanceWidgetPin", new[] { "Garder au premier plan", "Mantener siempre visible", "Mantieni in primo piano", "Immer im Vordergrund", "Manter sempre visível" } },
                     { "PerformanceWidgetPinned", new[] { "Le widget reste au premier plan", "El widget permanece siempre visible", "Il widget resta in primo piano", "Widget bleibt im Vordergrund", "O widget permanece sempre visível" } },
+                    { "WidgetGameBoosterActive", new[] { "Optimisation des jeux active", "Optimizador de juegos activo", "Ottimizzazione giochi attiva", "Spieleoptimierung aktiv", "Otimização de jogos ativa" } },
+                    { "WidgetGameBoosterInactive", new[] { "Optimisation des jeux inactive", "Optimizador de juegos inactivo", "Ottimizzazione giochi inattiva", "Spieleoptimierung inaktiv", "Otimização de jogos inativa" } },
                     { "HistoryOpen", new[] { "Historique réseau", "Historial de conexión", "Cronologia connessione", "Verbindungsverlauf", "Histórico da ligação" } },
                     { "HistoryTitle", new[] { "Historique de la connexion", "Historial de conexión", "Cronologia della connessione", "Verbindungsverlauf", "Histórico da ligação" } },
                     { "HistorySubtitle", new[] { "Épisodes reconstitués à partir des mesures locales enregistrées.", "Incidencias reconstruidas a partir de las mediciones locales guardadas.", "Eventi ricostruiti dalle misurazioni locali salvate.", "Episoden aus lokal gespeicherten Messungen rekonstruiert.", "Ocorrências reconstruídas a partir das medições locais guardadas." } },
