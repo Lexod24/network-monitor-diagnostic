@@ -296,13 +296,13 @@ namespace NetworkMonitorApp
             coverageLabel = new Label { Location = new Point(30, 162), Size = new Size(950, 42), Font = new Font("Segoe UI", 8.5F), ForeColor = LiquidGlassTheme.MutedText, AutoEllipsis = true };
             Controls.Add(summaryLabel); Controls.Add(coverageLabel);
             SoftSurfacePanel tableSurface = new SoftSurfacePanel { Name = "ConnectionHistoryTable", Location = new Point(24, 208), Size = new Size(900, 360), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12), CornerRadius = 18 };
-            grid = new DataGridView { Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = LiquidGlassTheme.WindowRaised, BorderStyle = BorderStyle.None, CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal, GridColor = Color.FromArgb(48, 62, 82), EnableHeadersVisualStyles = false };
-            grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(21, 31, 48);
+            grid = new DataGridView { Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = LiquidGlassTheme.WindowRaised, BorderStyle = BorderStyle.None, CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal, GridColor = Color.FromArgb(54, 64, 74), EnableHeadersVisualStyles = false };
+            grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(29, 33, 39);
             grid.ColumnHeadersDefaultCellStyle.ForeColor = LiquidGlassTheme.MutedText;
             grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold);
-            grid.DefaultCellStyle.BackColor = Color.FromArgb(15, 23, 38);
+            grid.DefaultCellStyle.BackColor = Color.FromArgb(17, 20, 24);
             grid.DefaultCellStyle.ForeColor = LiquidGlassTheme.Text;
-            grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(42, 61, 99);
+            grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(42, 51, 62);
             grid.DefaultCellStyle.SelectionForeColor = Color.White;
             grid.RowTemplate.Height = 30;
             grid.Columns.Add("start", "Start"); grid.Columns.Add("duration", "Duration"); grid.Columns.Add("state", "Type"); grid.Columns.Add("status", "Status"); grid.Columns.Add("samples", "Samples");
@@ -310,7 +310,7 @@ namespace NetworkMonitorApp
             grid.SelectionChanged += delegate { ShowSelectedDetails(); };
             tableSurface.Controls.Add(grid); Controls.Add(tableSurface);
             detailLabel = new Label { Location = new Point(30, 584), Size = new Size(600, 23), Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text };
-            detailsBox = new TextBox { Location = new Point(24, 612), Size = new Size(900, 132), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, WordWrap = true, BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(255, 17, 24, 36), ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 9F) };
+            detailsBox = new TextBox { Location = new Point(24, 612), Size = new Size(900, 132), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, WordWrap = true, BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(255, 17, 19, 23), ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 9F) };
             Controls.Add(detailLabel); Controls.Add(detailsBox);
             Resize += delegate { ArrangeLayout(); };
             Language = language;
