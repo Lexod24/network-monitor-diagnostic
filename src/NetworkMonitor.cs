@@ -2665,12 +2665,16 @@ namespace NetworkMonitorApp
             }
             finally
             {
-                // Let the parent perform the single layout pass after both the
-                // header and the active page have changed. Recalculating the
-                // host first and its parent immediately afterwards duplicated
-                // the same layout work on every navigation click.
+                // The workspace must first resize the fill-docked host after its
+                // header changes. Then lay out that host once so its fill-docked
+                // page receives the host's final bounds. Skipping this nested
+                // pass leaves every page at WinForms' initial 200x100 size.
                 host.ResumeLayout(layoutParent == null);
-                if (layoutParent != null) layoutParent.ResumeLayout(true);
+                if (layoutParent != null)
+                {
+                    layoutParent.ResumeLayout(true);
+                    host.PerformLayout();
+                }
             }
             return page;
         }
@@ -5671,46 +5675,69 @@ namespace NetworkMonitorApp
         {
             Form progress = new Form
             {
-                Text = GetExitCleanupText("title"), FormBorderStyle = FormBorderStyle.FixedDialog,
-                StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(486, 204),
-                MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false,
+                Text = Localization.Get(language, "AppTitle"), FormBorderStyle = FormBorderStyle.None,
+                StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(520, 250),
+                MinimizeBox = false, MaximizeBox = false, ControlBox = false, ShowIcon = false, ShowInTaskbar = false,
                 BackColor = LiquidGlassTheme.Window, ForeColor = LiquidGlassTheme.Text,
                 Font = new Font("Segoe UI", 9F), Padding = new Padding(0)
             };
-            Panel accent = new Panel { BackColor = LiquidGlassTheme.Good, Location = new Point(0, 0), Size = new Size(4, 204), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left };
-            Label eyebrow = new Label { Text = Localization.Pair(language, "SYSTEM TASK", "SARCINĂ DE SISTEM"), Location = new Point(25, 16), Size = new Size(420, 18), ForeColor = LiquidGlassTheme.Good, BackColor = Color.Transparent, Font = new Font("Segoe UI Semibold", 8F) };
-            Label heading = new Label { Text = GetExitCleanupText("title"), Location = new Point(24, 39), Size = new Size(438, 32), ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent, Font = new Font("Segoe UI Semibold", 15F) };
-            Label message = new Label { Text = GetExitCleanupText("working"), Location = new Point(26, 82), Size = new Size(430, 24), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent, AutoEllipsis = true };
-            PearlProgressTrack bar = new PearlProgressTrack { Location = new Point(26, 116), Size = new Size(430, 18), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            Label privacy = new Label { Text = GetExitCleanupText("privacy"), Location = new Point(26, 151), Size = new Size(300, 22), ForeColor = LiquidGlassTheme.MutedText, BackColor = Color.Transparent, Font = new Font("Segoe UI", 8F), AutoEllipsis = true };
-            GlassButton cancel = new GlassButton { Text = GetExitCleanupText("cancel"), Location = new Point(344, 153), Size = new Size(112, 34), CornerRadius = 13, BackColor = LiquidGlassTheme.GlassInset, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            TableLayoutPanel shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, BackColor = LiquidGlassTheme.Window, Margin = Padding.Empty, Padding = Padding.Empty };
+            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 42F));
+            shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 58F));
+
+            Panel titleBar = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.WindowRaised, Padding = new Padding(18, 0, 8, 0), Margin = Padding.Empty };
+            Label caption = new Label { Text = Localization.Get(language, "AppTitle"), Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = LiquidGlassTheme.SecondaryText, BackColor = LiquidGlassTheme.WindowRaised, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), AutoEllipsis = true };
+            GlassButton close = new GlassButton { Text = "×", Size = new Size(34, 30), Dock = DockStyle.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 15F), Cursor = Cursors.Hand, AccessibleName = Localization.Get(language, "Close") };
+            titleBar.Controls.Add(caption);
+            titleBar.Controls.Add(close);
+            titleBar.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(progress); };
+            caption.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(progress); };
+
+            Panel body = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window, Margin = Padding.Empty };
+            Panel accent = new Panel { BackColor = LiquidGlassTheme.Good, Location = new Point(0, 0), Size = new Size(3, 150), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left };
+            Label eyebrow = new Label { Text = Localization.Pair(language, "SYSTEM TASK", "SARCINĂ DE SISTEM"), Location = new Point(24, 12), Size = new Size(450, 16), ForeColor = LiquidGlassTheme.Good, BackColor = LiquidGlassTheme.Window, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold) };
+            Label heading = new Label { Text = GetExitCleanupText("title"), Location = new Point(24, 31), Size = new Size(460, 28), ForeColor = LiquidGlassTheme.Text, BackColor = LiquidGlassTheme.Window, Font = new Font("Segoe UI Semibold", 14F, FontStyle.Bold), AutoEllipsis = true };
+            Label message = new Label { Text = GetExitCleanupText("working"), Location = new Point(25, 68), Size = new Size(470, 32), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = LiquidGlassTheme.Window, AutoEllipsis = true };
+            PearlProgressTrack bar = new PearlProgressTrack { Location = new Point(25, 106), Size = new Size(470, 16), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            Label privacy = new Label { Text = GetExitCleanupText("privacy"), Location = new Point(25, 128), Size = new Size(470, 16), ForeColor = LiquidGlassTheme.MutedText, BackColor = LiquidGlassTheme.Window, Font = new Font("Segoe UI", 8F), AutoEllipsis = true };
+            body.Controls.Add(accent);
+            body.Controls.Add(eyebrow);
+            body.Controls.Add(heading);
+            body.Controls.Add(message);
+            body.Controls.Add(bar);
+            body.Controls.Add(privacy);
+
+            Panel footer = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 9, 16, 9), BackColor = LiquidGlassTheme.WindowRaised, Margin = Padding.Empty };
+            GlassButton cancel = new GlassButton { Text = GetExitCleanupText("cancel"), Size = new Size(112, 38), CornerRadius = 14, BackColor = LiquidGlassTheme.GlassInset, Anchor = AnchorStyles.Right | AnchorStyles.Top };
+            footer.Controls.Add(cancel);
+            footer.Resize += delegate { cancel.Location = new Point(Math.Max(0, footer.ClientSize.Width - footer.Padding.Right - cancel.Width), (footer.ClientSize.Height - cancel.Height) / 2); };
+
+            shell.Controls.Add(titleBar, 0, 0);
+            shell.Controls.Add(body, 0, 1);
+            shell.Controls.Add(footer, 0, 2);
+            progress.Controls.Add(shell);
+            accent.BringToFront();
             CancellationTokenSource cancellation = new CancellationTokenSource();
             bool workerFinished = false;
             cancel.AccessibleName = GetExitCleanupText("cancel");
-            cancel.Click += delegate
+            MethodInvoker requestCancellation = delegate
             {
+                if (workerFinished || cancellation.IsCancellationRequested) return;
                 cancel.Enabled = false;
+                close.Enabled = false;
                 message.Text = GetExitCleanupText("cancelling");
                 cancellation.Cancel();
             };
+            cancel.Click += delegate { requestCancellation(); };
+            close.Click += delegate { requestCancellation(); };
             progress.FormClosing += delegate(object sender, FormClosingEventArgs args)
             {
                 if (workerFinished) return;
                 args.Cancel = true;
-                if (!cancellation.IsCancellationRequested)
-                {
-                    cancel.Enabled = false;
-                    message.Text = GetExitCleanupText("cancelling");
-                    cancellation.Cancel();
-                }
+                requestCancellation();
             };
-            progress.Controls.Add(accent);
-            progress.Controls.Add(eyebrow);
-            progress.Controls.Add(heading);
-            progress.Controls.Add(message);
-            progress.Controls.Add(bar);
-            progress.Controls.Add(privacy);
-            progress.Controls.Add(cancel);
             progress.CancelButton = cancel;
             GlassWindowEffects.Attach(progress, true);
 
@@ -6283,8 +6310,6 @@ namespace NetworkMonitorApp
                     workspace.PerformLayout();
                     host.PerformLayout();
                     Control active = WorkspacePageTransition.Activate(oldPage, newPage, host, header, false);
-                    workspace.PerformLayout();
-                    host.PerformLayout();
                     workspaceSwitchFillsHost = active == newPage && !header.Visible && !oldPage.Visible && newPage.Visible &&
                         newPage.Bounds == host.ClientRectangle && host.ClientSize.Width > 500 && host.ClientSize.Height > 300;
                 }
