@@ -1295,23 +1295,23 @@ namespace NetworkMonitorApp
 
     internal static class LiquidGlassTheme
     {
-        internal static readonly Color Window = Color.FromArgb(8, 9, 10);
-        internal static readonly Color WindowRaised = Color.FromArgb(255, 16, 18, 21);
-        internal static readonly Color GlassTop = Color.FromArgb(255, 43, 47, 53);
-        internal static readonly Color GlassBottom = Color.FromArgb(255, 13, 16, 20);
-        internal static readonly Color GlassInset = Color.FromArgb(255, 22, 25, 30);
-        internal static readonly Color Stroke = Color.FromArgb(132, 153, 163, 176);
-        internal static readonly Color Highlight = Color.FromArgb(58, 255, 255, 255);
+        internal static readonly Color Window = Color.FromArgb(7, 9, 15);
+        internal static readonly Color WindowRaised = Color.FromArgb(255, 11, 15, 23);
+        internal static readonly Color GlassTop = Color.FromArgb(255, 30, 43, 64);
+        internal static readonly Color GlassBottom = Color.FromArgb(255, 9, 13, 22);
+        internal static readonly Color GlassInset = Color.FromArgb(255, 14, 21, 34);
+        internal static readonly Color Stroke = Color.FromArgb(116, 135, 165, 205);
+        internal static readonly Color Highlight = Color.FromArgb(50, 165, 197, 255);
         internal static readonly Color Text = Color.FromArgb(248, 249, 250);
-        internal static readonly Color SecondaryText = Color.FromArgb(203, 208, 213);
-        internal static readonly Color MutedText = Color.FromArgb(153, 161, 169);
-        internal static readonly Color Sapphire = Color.FromArgb(137, 180, 255);
-        internal static readonly Color SapphireHover = Color.FromArgb(178, 207, 255);
-        internal static readonly Color Good = Color.FromArgb(113, 220, 190);
+        internal static readonly Color SecondaryText = Color.FromArgb(197, 210, 230);
+        internal static readonly Color MutedText = Color.FromArgb(139, 158, 188);
+        internal static readonly Color Sapphire = Color.FromArgb(126, 163, 255);
+        internal static readonly Color SapphireHover = Color.FromArgb(168, 197, 255);
+        internal static readonly Color Good = Color.FromArgb(105, 235, 198);
         internal static readonly Color Warning = Color.FromArgb(255, 195, 112);
         internal static readonly Color Danger = Color.FromArgb(255, 139, 158);
-        internal static readonly Color NavigationActive = Color.FromArgb(255, 35, 40, 47);
-        internal static readonly Color NavigationInactive = Color.FromArgb(255, 11, 13, 16);
+        internal static readonly Color NavigationActive = Color.FromArgb(255, 34, 50, 79);
+        internal static readonly Color NavigationInactive = Color.FromArgb(255, 12, 18, 29);
         internal static readonly Color ChartViolet = Color.FromArgb(195, 164, 255);
         internal static Color Opaque(Color color) { return Color.FromArgb(255, color.R, color.G, color.B); }
 
@@ -1340,21 +1340,21 @@ namespace NetworkMonitorApp
                 }
                 else if (control is ComboBox || control is TextBox || control is NumericUpDown)
                 {
-                    control.BackColor = Color.FromArgb(255, 16, 18, 21);
+                    control.BackColor = Color.FromArgb(255, 11, 15, 23);
                     control.ForeColor = Text;
                 }
                 else if (control is DataGridView)
                 {
                     DataGridView data = (DataGridView)control;
                     data.BackgroundColor = WindowRaised;
-                    data.GridColor = Color.FromArgb(54, 64, 74);
-                    data.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(255, 29, 33, 39);
+                    data.GridColor = Color.FromArgb(55, 74, 103);
+                    data.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(255, 17, 26, 42);
                     data.ColumnHeadersDefaultCellStyle.ForeColor = SecondaryText;
-                    data.DefaultCellStyle.BackColor = Color.FromArgb(255, 17, 20, 24);
+                    data.DefaultCellStyle.BackColor = Color.FromArgb(255, 12, 18, 29);
                     data.DefaultCellStyle.ForeColor = Text;
-                    data.DefaultCellStyle.SelectionBackColor = Color.FromArgb(255, 42, 51, 62);
+                    data.DefaultCellStyle.SelectionBackColor = Color.FromArgb(255, 34, 52, 82);
                     data.DefaultCellStyle.SelectionForeColor = Text;
-                    data.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(255, 22, 25, 29);
+                    data.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(255, 15, 22, 35);
                     data.RowHeadersDefaultCellStyle.BackColor = WindowRaised;
                     data.RowHeadersDefaultCellStyle.ForeColor = MutedText;
                 }
@@ -1632,8 +1632,8 @@ namespace NetworkMonitorApp
             int radius = cornerRadius > 0 ? Math.Min(cornerRadius, bounds.Height / 2) : Math.Min(15, Math.Max(8, bounds.Height / 2));
             using (GraphicsPath path = RoundedPath(bounds, radius))
             using (LinearGradientBrush fill = new LinearGradientBrush(bounds,
-                Enabled ? (pressed ? Darken(BackColor, 12) : (hovering ? Lighten(BackColor, 12) : BackColor)) : Color.FromArgb(255, 38, 42, 48),
-                Enabled ? (hovering && !pressed ? BackColor : Darken(BackColor, 8)) : Color.FromArgb(255, 22, 25, 30), 90F))
+                Enabled ? (pressed ? Darken(BackColor, 12) : (hovering ? Lighten(BackColor, 12) : BackColor)) : Color.FromArgb(255, 28, 39, 57),
+                Enabled ? (hovering && !pressed ? BackColor : Darken(BackColor, 8)) : Color.FromArgb(255, 14, 21, 34), 90F))
             using (Pen glow = new Pen(Color.FromArgb(30, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B), 4F))
             using (Pen edge = new Pen(Enabled ? (BackColor == LiquidGlassTheme.Sapphire || BackColor == LiquidGlassTheme.SapphireHover ? Color.FromArgb(190, 198, 216, 255) : (BackColor == LiquidGlassTheme.NavigationActive ? Color.FromArgb(175, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B) : LiquidGlassTheme.Stroke)) : Color.FromArgb(50, 160, 170, 185), isDefault ? 1.5F : 1F))
             using (Pen sheen = new Pen(Color.FromArgb(34, 255, 255, 255)))
@@ -2416,10 +2416,10 @@ namespace NetworkMonitorApp
             if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
             e.Graphics.SmoothingMode = SmoothingMode.HighQuality;
             Rectangle bounds = ClientRectangle;
-            using (LinearGradientBrush baseLayer = new LinearGradientBrush(bounds, Color.FromArgb(8, 9, 10), Color.FromArgb(12, 14, 17), 25F))
+            using (LinearGradientBrush baseLayer = new LinearGradientBrush(bounds, Color.FromArgb(7, 9, 15), Color.FromArgb(10, 16, 28), 25F))
                 e.Graphics.FillRectangle(baseLayer, bounds);
-            PaintGlow(e.Graphics, new Rectangle((int)(bounds.Width * .48), -(int)(bounds.Height * .18), (int)(bounds.Width * .62), (int)(bounds.Height * .70)), Color.FromArgb(28, 132, 151, 178));
-            PaintGlow(e.Graphics, new Rectangle(-(int)(bounds.Width * .28), (int)(bounds.Height * .52), (int)(bounds.Width * .62), (int)(bounds.Height * .62)), Color.FromArgb(17, 72, 111, 160));
+            PaintGlow(e.Graphics, new Rectangle((int)(bounds.Width * .48), -(int)(bounds.Height * .18), (int)(bounds.Width * .62), (int)(bounds.Height * .70)), Color.FromArgb(40, 75, 111, 190));
+            PaintGlow(e.Graphics, new Rectangle(-(int)(bounds.Width * .28), (int)(bounds.Height * .52), (int)(bounds.Width * .62), (int)(bounds.Height * .62)), Color.FromArgb(28, 40, 116, 198));
         }
 
         private static void PaintGlow(Graphics graphics, Rectangle rect, Color center)
@@ -3685,7 +3685,7 @@ namespace NetworkMonitorApp
             monitorPage.Resize += delegate { monitorStack.Width = Math.Max(500, monitorPage.ClientSize.Width - 48 - (monitorPage.VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0)); };
             monitorStack.Width = ClientSize.Width - 60;
 
-            SoftSurfacePanel hero = new SoftSurfacePanel { Location = new Point(0, 0), Size = new Size(monitorStack.Width, 138), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(24), FillTopColor = Color.FromArgb(255, 42, 47, 54), FillBottomColor = Color.FromArgb(255, 14, 17, 21), HighlightColor = Color.FromArgb(80, 238, 243, 249) };
+            SoftSurfacePanel hero = new SoftSurfacePanel { Location = new Point(0, 0), Size = new Size(monitorStack.Width, 138), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(24), FillTopColor = Color.FromArgb(255, 24, 39, 62), FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(62, 132, 190, 255) };
             monitorStack.Controls.Add(hero);
             connectionGlow = new ConnectionStatusGlow { Location = new Point(27, 16), Size = new Size(106, 106) };
             hero.Controls.Add(connectionGlow);
@@ -4172,7 +4172,7 @@ namespace NetworkMonitorApp
 
         private static Label AddDashboardMetric(TableLayoutPanel layout, int column, string title, out Label value, string secondaryTitle, out Label secondaryValue, out Label secondaryCaption)
         {
-            SoftSurfacePanel card = new SoftSurfacePanel { Dock = DockStyle.Fill, Margin = new Padding(6), CornerRadius = 20, Padding = new Padding(13, 9, 12, 8), FillTopColor = Color.FromArgb(255, 37, 42, 48), FillBottomColor = Color.FromArgb(255, 15, 18, 22), BorderColor = Color.FromArgb(115, 138, 150, 164), HighlightColor = Color.FromArgb(42, 244, 247, 250) };
+            SoftSurfacePanel card = new SoftSurfacePanel { Dock = DockStyle.Fill, Margin = new Padding(6), CornerRadius = 20, Padding = new Padding(13, 9, 12, 8), FillTopColor = Color.FromArgb(255, 26, 39, 59), FillBottomColor = Color.FromArgb(255, 10, 16, 27), BorderColor = Color.FromArgb(105, 122, 154, 195), HighlightColor = Color.FromArgb(34, 157, 189, 255) };
             Label caption = new Label { Text = title, Location = new Point(12, 8), Size = new Size(240, 17), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 8.5F), ForeColor = LiquidGlassTheme.MutedText, AutoEllipsis = true };
             value = new Label { Text = "—", Location = new Point(12, 28), Size = new Size(240, 29), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 18F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, AutoEllipsis = true };
             card.Controls.Add(caption);
@@ -5079,7 +5079,7 @@ namespace NetworkMonitorApp
                     Dock = DockStyle.Fill,
                     BorderStyle = BorderStyle.None,
                     BackgroundColor = LiquidGlassTheme.WindowRaised,
-                    GridColor = Color.FromArgb(54, 64, 74),
+                    GridColor = Color.FromArgb(55, 74, 103),
                     RowHeadersVisible = false,
                     ColumnHeadersVisible = true,
                     EnableHeadersVisualStyles = false,
@@ -5106,9 +5106,9 @@ namespace NetworkMonitorApp
                         SelectionForeColor = LiquidGlassTheme.Text,
                         Padding = new Padding(8, 2, 8, 2)
                     },
-                    AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.FromArgb(255, 22, 25, 29), ForeColor = LiquidGlassTheme.Text, SelectionBackColor = Color.FromArgb(255, 43, 51, 60), SelectionForeColor = LiquidGlassTheme.Text }
+                    AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.FromArgb(255, 15, 22, 35), ForeColor = LiquidGlassTheme.Text, SelectionBackColor = Color.FromArgb(255, 43, 51, 60), SelectionForeColor = LiquidGlassTheme.Text }
                 };
-                grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(255, 29, 33, 39);
+                grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(255, 17, 26, 42);
                 grid.ColumnHeadersDefaultCellStyle.ForeColor = LiquidGlassTheme.SecondaryText;
                 grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold);
                 grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "hop", HeaderText = Localization.Get(language, "RouteTraceColumnHop"), Width = 62, SortMode = DataGridViewColumnSortMode.NotSortable });
@@ -5668,11 +5668,11 @@ namespace NetworkMonitorApp
             int wheelAtBottom = AutoScrollWheelFilter.CalculateNextVerticalOffset(495, 500, -120, 3, 120, ref wheelRemainder);
             bool scrollWheelRouting = partialWheelDown == 115 && partialWheelUp == 100 && wheelAtBottom == 500;
             results.Add((scrollWheelRouting ? "PASS" : "FAIL") + " | scroll wheel routing | " + (scrollWheelRouting ? "partial wheel deltas scroll smoothly and offsets clamp to the content range" : "wheel delta or scroll boundary mismatch"));
-            bool versionAndBranding = AppVersion.Current == "2.3.0" &&
+            bool versionAndBranding = AppVersion.Current == "2.3.1" &&
                 typeof(MainForm).Assembly.GetName().Version.Major == 2 &&
                 Localization.Get(AppLanguage.English, "AppTitle") == "Network & System Monitor" &&
                 Localization.Get(AppLanguage.Romanian, "AppTitle") == "Network & System Monitor";
-            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.3.0 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
+            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.3.1 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
             bool gpuCounterQuery = HardwareUsagePolicy.GpuEngineQuery.IndexOf("Name", StringComparison.OrdinalIgnoreCase) >= 0 && HardwareUsagePolicy.GpuEngineQuery.IndexOf("UtilizationPercentage", StringComparison.OrdinalIgnoreCase) >= 0;
             results.Add((gpuCounterQuery ? "PASS" : "FAIL") + " | GPU counter query fields | " + (gpuCounterQuery ? "reads adapter engine names and utilization values required for aggregation" : "GPU engine names are not selected"));
             bool systemLabels = Localization.Get(AppLanguage.English, "SystemHealthTitle") == "System health" && Localization.Get(AppLanguage.English, "SystemGraphics") == "GRAPHICS" && Localization.Get(AppLanguage.Romanian, "SystemGraphics") == "PLACĂ VIDEO";
