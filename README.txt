@@ -2,7 +2,7 @@ NETWORK & SYSTEM MONITOR
 
 Network diagnostics, latency testing, RAM monitoring, hardware health, and reviewed temporary-file cleanup in one Windows application. Install it per-user with the setup program, or use the portable ZIP. The installer does not require administrator rights. The memory page includes optional optimization and a process list with a guarded close action. Cleanup scans supported temporary and graphics shader-cache categories, previews findings, and deletes only selected categories after confirmation. English is selected by default; Romanian, French, Spanish, Italian, German, and Portuguese are also available.
 
-Version 2.3.5 fixes page sizing after tab changes and keeps the selected module expanded to the full content area. It includes a regression test for the navigation layout.
+Version 2.3.6 reduces UI pauses during tab navigation and memory optimization, refreshes hardware cards from the latest snapshot when returning to the System page, and limits in-memory monitoring history to about 24 hours while keeping the complete rotating CSV log. The elevated memory helper is hash-verified and protected from replacement while it starts. GitHub Actions runs the Windows self-tests and build before publishing the installer and portable ZIP.
 
 Version 2.3.3 improves page switching by swapping only the active view and adds a one-click RAM optimization action to the compact performance widget. The widget uses the existing safe optimization policy and displays the result when clicked.
 
@@ -18,7 +18,7 @@ Browser cleanup covers standard profiles for Chrome, Edge, Brave, Vivaldi, Opera
 
 Version 1.1.21 visually separates browser cleanup categories from system temporary-file categories. Version 1.1.20 replaces the cleanup bulk selector with a native master checkbox and verifies select/deselect behavior. Version 1.1.19 added bulk selection to the cleanup categories. Version 1.1.18 uses the premium application icon in the Windows notification area and RAM notifications. Version 1.1.17 added browser cache and cookie cleanup, separately confirmed Chromium history cleanup, and a premium multi-size application icon. Browser data is scanned only from standard profiles while supported browsers are closed. Cookies may sign you out; Chromium history cleanup also removes its download list. Firefox history is excluded to preserve bookmarks. Portable and nonstandard browser profiles are not scanned. The temporary-file cleaner also scans user temporary files older than 24 hours and graphics shader caches older than 7 days. Documents, Downloads, the Recycle Bin, and Windows system caches are excluded. The RAM page includes optional optimization and a process list with a guarded close action. The application checks for updates at startup and every 30 minutes while it remains open.
 
-Install: Run NetworkSystemMonitor-Setup-2.3.5.exe. It installs for the current Windows user and creates Start menu and desktop shortcuts. Updates are offered by the app and installed after confirmation. No administrator rights are required for installation.
+Install: Run NetworkSystemMonitor-Setup-2.3.6.exe. It installs for the current Windows user and creates Start menu and desktop shortcuts. Updates are offered by the app and installed after confirmation. No administrator rights are required for installation.
 
 Portable: Extract NetworkMonitor-Portable.zip and run NetworkMonitor.exe. No installation is required.
 

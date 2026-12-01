@@ -29,50 +29,86 @@ namespace NetworkMonitorApp
                 if (IsConnected) return;
                 if (pipe != null || helperProcess != null) Dispose();
                 string helperPath = EnsureHelper();
-                string pipeName = "NetworkMonitorMemory-" + Guid.NewGuid().ToString("N");
-                PipeSecurity security = new PipeSecurity();
-                SecurityIdentifier currentUser = WindowsIdentity.GetCurrent().User;
-                security.AddAccessRule(new PipeAccessRule(currentUser, PipeAccessRights.ReadWrite, AccessControlType.Allow));
-                security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
-                security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
-                pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous, 4096, 4096, security);
-
-                ProcessStartInfo start = new ProcessStartInfo
+                // Keep a read-only, non-delete-sharing handle open from the final hash
+                // check through process creation and the helper handshake. The helper
+                // lives in the user's profile, so this closes the replace-after-check
+                // window for ordinary same-user file operations.
+                using (FileStream imageLock = new FileStream(helperPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    FileName = helperPath,
-                    Arguments = "--memory-helper " + pipeName,
-                    UseShellExecute = true,
-                    Verb = "runas",
-                    WorkingDirectory = Path.GetDirectoryName(helperPath)
-                };
-                helperProcess = Process.Start(start);
-                if (helperProcess == null) throw new InvalidOperationException("The elevated helper did not start.");
+                    ValidateLockedHelperImage(helperPath, imageLock);
+                    string pipeName = "NetworkMonitorMemory-" + Guid.NewGuid().ToString("N");
+                    PipeSecurity security = new PipeSecurity();
+                    SecurityIdentifier currentUser = WindowsIdentity.GetCurrent().User;
+                    security.AddAccessRule(new PipeAccessRule(currentUser, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+                    security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
+                    security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
+                    pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                        PipeOptions.Asynchronous, 4096, 4096, security);
 
-                IAsyncResult pending = pipe.BeginWaitForConnection(null, null);
-                DateTime connectionDeadline = DateTime.UtcNow.AddSeconds(30);
-                while (!pending.AsyncWaitHandle.WaitOne(250))
-                {
-                    try
+                    ProcessStartInfo start = new ProcessStartInfo
                     {
-                        if (helperProcess.HasExited)
+                        FileName = helperPath,
+                        Arguments = "--memory-helper " + pipeName,
+                        UseShellExecute = true,
+                        Verb = "runas",
+                        WorkingDirectory = Path.GetDirectoryName(helperPath)
+                    };
+                    helperProcess = Process.Start(start);
+                    if (helperProcess == null) throw new InvalidOperationException("The elevated helper did not start.");
+
+                    IAsyncResult pending = pipe.BeginWaitForConnection(null, null);
+                    DateTime connectionDeadline = DateTime.UtcNow.AddSeconds(30);
+                    while (!pending.AsyncWaitHandle.WaitOne(250))
+                    {
+                        try
                         {
-                            string detail = ReadHelperStartupFailure(pipeName);
-                            throw new InvalidOperationException("The elevated memory helper exited before connecting (exit code " + helperProcess.ExitCode.ToString(CultureInfo.InvariantCulture) + ")" +
-                                (String.IsNullOrWhiteSpace(detail) ? "." : ": " + detail));
+                            if (helperProcess.HasExited)
+                            {
+                                string detail = ReadHelperStartupFailure(pipeName);
+                                throw new InvalidOperationException("The elevated memory helper exited before connecting (exit code " + helperProcess.ExitCode.ToString(CultureInfo.InvariantCulture) + ")" +
+                                    (String.IsNullOrWhiteSpace(detail) ? "." : ": " + detail));
+                            }
                         }
+                        catch (InvalidOperationException) { throw; }
+                        catch { }
+                        if (DateTime.UtcNow >= connectionDeadline)
+                            throw new TimeoutException("The elevated helper did not connect to its private pipe within 30 seconds.");
                     }
-                    catch (InvalidOperationException) { throw; }
-                    catch { }
-                    if (DateTime.UtcNow >= connectionDeadline)
-                        throw new TimeoutException("The elevated helper did not connect to its private pipe within 30 seconds.");
+                    pipe.EndWaitForConnection(pending);
+                    reader = new StreamReader(pipe, new UTF8Encoding(false), false, 1024, true);
+                    writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, true) { AutoFlush = true };
+                    if (!String.Equals(ReadResponseLine(5000), "READY", StringComparison.Ordinal))
+                        throw new InvalidDataException("The elevated helper did not complete its handshake.");
                 }
-                pipe.EndWaitForConnection(pending);
-                reader = new StreamReader(pipe, new UTF8Encoding(false), false, 1024, true);
-                writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, true) { AutoFlush = true };
-                if (!String.Equals(ReadResponseLine(5000), "READY", StringComparison.Ordinal))
-                    throw new InvalidDataException("The elevated helper did not complete its handshake.");
             }
+        }
+
+        private static void ValidateLockedHelperImage(string helperPath, Stream lockedImage)
+        {
+            byte[] expectedBytes;
+            using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("NetworkMonitorApp.MemoryAdminHelper.exe"))
+            {
+                if (resource == null) throw new FileNotFoundException("The embedded memory helper is missing.");
+                using (MemoryStream buffer = new MemoryStream())
+                {
+                    byte[] chunk = new byte[8192];
+                    int read;
+                    while ((read = resource.Read(chunk, 0, chunk.Length)) > 0)
+                    {
+                        if (buffer.Length + read > 8 * 1024 * 1024) throw new InvalidDataException("The embedded memory helper is too large.");
+                        buffer.Write(chunk, 0, read);
+                    }
+                    expectedBytes = buffer.ToArray();
+                }
+            }
+            string expectedHash;
+            using (SHA256 sha = SHA256.Create()) expectedHash = BitConverter.ToString(sha.ComputeHash(expectedBytes)).Replace("-", String.Empty);
+            lockedImage.Position = 0;
+            string actualHash;
+            using (SHA256 sha = SHA256.Create()) actualHash = BitConverter.ToString(sha.ComputeHash(lockedImage)).Replace("-", String.Empty);
+            if (!String.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase) ||
+                AssemblyName.GetAssemblyName(helperPath).Version != new Version(AppVersion.Current + ".0"))
+                throw new InvalidDataException("The elevated memory helper failed final image validation.");
         }
 
         internal MemoryAdminTrimResult Trim(int ownerProcessId, int foregroundProcessId, bool foregroundIsFullScreen, MemoryProcessSnapshot[] candidates)

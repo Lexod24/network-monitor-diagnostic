@@ -67,7 +67,7 @@ namespace NetworkMonitorApp
         }
     }
 
-    internal sealed class TemporaryCleanupPage : Panel
+    internal sealed class TemporaryCleanupPage : LiquidBackdropPanel
     {
         private const int MaximumFilesPerCategory = 50000;
         private readonly List<CleanupCategory> categories = new List<CleanupCategory>();

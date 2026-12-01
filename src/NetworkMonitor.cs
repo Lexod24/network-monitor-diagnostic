@@ -443,7 +443,7 @@ namespace NetworkMonitorApp
         private const int DnsTimeoutMs = 2500;
         private const int LatencySpikeMinimumMs = 150;
         private const int LatencySpikeMinimumSamples = 3;
-        private const int LatencySpikeHistorySamples = 12;
+        internal const int LatencySpikeHistorySamples = 12;
         private const int LatencySpikeDeltaMs = 50;
         private const double LatencySpikeRelativeIncrease = 0.5;
         [DllImport("iphlpapi.dll", ExactSpelling = true)]
@@ -2665,7 +2665,11 @@ namespace NetworkMonitorApp
             }
             finally
             {
-                host.ResumeLayout(true);
+                // Let the parent perform the single layout pass after both the
+                // header and the active page have changed. Recalculating the
+                // host first and its parent immediately afterwards duplicated
+                // the same layout work on every navigation click.
+                host.ResumeLayout(layoutParent == null);
                 if (layoutParent != null) layoutParent.ResumeLayout(true);
             }
             return page;
@@ -3666,6 +3670,8 @@ namespace NetworkMonitorApp
 
     internal sealed class MainForm : Form
     {
+        private const int MaximumRetainedSessionSamples = 24 * 60 * 60 / 5;
+        private const int SessionSamplePruneBatch = 256;
         private readonly GlassButton startStopButton;
         private readonly GlassButton openLogsButton;
         private readonly GlassButton connectionHistoryButton;
@@ -3753,6 +3759,8 @@ namespace NetworkMonitorApp
         private readonly ConnectionAlertTracker connectionAlertTracker = new ConnectionAlertTracker();
         private readonly object samplesGate = new object();
         private readonly List<Sample> samples = new List<Sample>();
+        private bool sessionSamplesTruncated;
+        private DateTimeOffset? lastMonitorSampleRendered;
         private System.Threading.Timer timer;
         private int sampling;
         private long lastStartStopActionTicks;
@@ -4497,7 +4505,16 @@ namespace NetworkMonitorApp
         {
             string report = DiagnosticEngine.Analyze(values, language);
             List<LoadLatencySessionMarker> markers;
-            lock (samplesGate) markers = new List<LoadLatencySessionMarker>(loadLatencyMarkers);
+            bool truncated;
+            lock (samplesGate)
+            {
+                markers = new List<LoadLatencySessionMarker>(loadLatencyMarkers);
+                truncated = sessionSamplesTruncated;
+            }
+            if (truncated)
+                report += Environment.NewLine + Environment.NewLine + Localization.Pair(language,
+                    "Only about the most recent 24 hours are included in this report; the complete CSV log remains available.",
+                    "Raportul include doar ultimele 24 de ore; jurnalul CSV complet rămâne disponibil.");
             string loadTimeline = LoadLatencyTestPolicy.FormatTimeline(markers, language);
             if (!String.IsNullOrEmpty(loadTimeline)) report += Environment.NewLine + Environment.NewLine + loadTimeline;
             return report;
@@ -4648,6 +4665,7 @@ namespace NetworkMonitorApp
         private void ShowMonitorView()
         {
             ActivateWorkspacePage(monitorPage, true);
+            SynchronizeMonitorView();
             StyleNavigationButton(monitorViewButton, true);
             StyleNavigationButton(reportViewButton, false);
             StyleNavigationButton(speedTestViewButton, false);
@@ -4655,6 +4673,24 @@ namespace NetworkMonitorApp
             StyleNavigationButton(memoryViewButton, false);
             StyleNavigationButton(cleanupViewButton, false);
             StyleNavigationButton(settingsViewButton, false);
+        }
+
+        private void SynchronizeMonitorView()
+        {
+            if (!monitorPage.Visible) return;
+            List<Sample> snapshot;
+            lock (samplesGate) snapshot = new List<Sample>(samples);
+            if (snapshot.Count == 0) return;
+
+            Sample latest = snapshot[snapshot.Count - 1];
+            if (lastMonitorSampleRendered.HasValue && lastMonitorSampleRendered.Value == latest.Timestamp) return;
+
+            UpdateMetricValues(latest);
+            statusLabel.Text = ConnectivityLabel(latest.Connectivity, language);
+            overviewSummary.Text = NextStepSummary(latest, language);
+            RebuildSampleGrid(snapshot);
+            latencyChart.SetSamples(snapshot);
+            lastMonitorSampleRendered = latest.Timestamp;
         }
 
         private void ShowReportView()
@@ -4925,7 +4961,8 @@ namespace NetworkMonitorApp
             DialogResult eventConsent = GlassMessageDialog.Show(this, Localization.Get(language, "CollectWindowsEventsPrompt"),
                 Localization.Get(language, "AppTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
             bool collectWindowsEvents = eventConsent == DialogResult.Yes;
-            lock (samplesGate) { samples.Clear(); loadLatencyMarkers.Clear(); }
+            lock (samplesGate) { samples.Clear(); loadLatencyMarkers.Clear(); sessionSamplesTruncated = false; }
+            lastMonitorSampleRendered = null;
             reportPreparing = false;
             reportReady = false;
             reportAiAttempted = false;
@@ -5082,9 +5119,10 @@ namespace NetworkMonitorApp
                 if (checkDns) nextDnsCheck = now.AddSeconds(60);
 
                 List<Sample> previous;
-                lock (samplesGate) previous = new List<Sample>(samples);
+                lock (samplesGate)
+                    previous = samples.Skip(Math.Max(0, samples.Count - NetworkProbe.LatencySpikeHistorySamples)).ToList();
                 sample = NetworkProbe.Capture(previous, now, checkDns);
-                lock (samplesGate) samples.Add(sample);
+                AppendSessionSample(sample);
                 CsvLogger.Write(sample);
             }
             catch
@@ -5098,7 +5136,7 @@ namespace NetworkMonitorApp
                 sample.DnsStatus = "Unavailable";
                 sample.Connectivity = "Degraded";
                 sample.Events = "ProbeError";
-                lock (samplesGate) samples.Add(sample);
+                AppendSessionSample(sample);
                 try { CsvLogger.Write(sample); } catch { }
             }
             finally
@@ -5113,6 +5151,20 @@ namespace NetworkMonitorApp
             }
         }
 
+        private void AppendSessionSample(Sample sample)
+        {
+            lock (samplesGate)
+            {
+                samples.Add(sample);
+                if (samples.Count > MaximumRetainedSessionSamples)
+                {
+                    int remove = Math.Min(SessionSamplePruneBatch, samples.Count);
+                    samples.RemoveRange(0, remove);
+                    sessionSamplesTruncated = true;
+                }
+            }
+        }
+
         private void AddSampleToUi(Sample sample)
         {
             if (awaitingInitialSample && monitoring)
@@ -5123,14 +5175,18 @@ namespace NetworkMonitorApp
                 startStopButton.Enabled = true;
                 UpdateOverviewMonitoringPill();
             }
-            UpdateMetricValues(sample);
-            statusLabel.Text = ConnectivityLabel(sample.Connectivity, language);
-            overviewSummary.Text = NextStepSummary(sample, language);
-            grid.Rows.Insert(0, FormatSampleGridRow(sample, language));
-            if (grid.Rows.Count > 1000) grid.Rows.RemoveAt(grid.Rows.Count - 1);
-            List<Sample> chartSamples;
-            lock (samplesGate) chartSamples = new List<Sample>(samples);
-            latencyChart.SetSamples(chartSamples);
+            if (monitorPage.Visible)
+            {
+                UpdateMetricValues(sample);
+                statusLabel.Text = ConnectivityLabel(sample.Connectivity, language);
+                overviewSummary.Text = NextStepSummary(sample, language);
+                grid.Rows.Insert(0, FormatSampleGridRow(sample, language));
+                if (grid.Rows.Count > 1000) grid.Rows.RemoveAt(grid.Rows.Count - 1);
+                List<Sample> chartSamples;
+                lock (samplesGate) chartSamples = samples.Skip(Math.Max(0, samples.Count - 60)).ToList();
+                latencyChart.SetSamples(chartSamples);
+                lastMonitorSampleRendered = sample.Timestamp;
+            }
             ConnectionAlertKind alert = connectionAlertTracker.Observe(sample.Connectivity, sample.Timestamp, connectionAlertsEnabled);
             if (alert == ConnectionAlertKind.OutageStarted)
                 memoryPage.ShowConnectionAlert(Localization.Get(language, "ConnectionAlertOutageTitle"), Localization.Get(language, "ConnectionAlertOutageBody"));

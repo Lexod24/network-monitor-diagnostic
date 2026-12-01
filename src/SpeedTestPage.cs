@@ -178,7 +178,7 @@ namespace NetworkMonitorApp
         private static extern IntPtr LoadLibrary(string fileName);
     }
 
-    internal sealed class SpeedTestPage : Panel
+    internal sealed class SpeedTestPage : LiquidBackdropPanel
     {
         private readonly GlassComboBox providerSelector;
         private readonly Label heading;

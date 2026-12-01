@@ -259,7 +259,7 @@ namespace NetworkMonitorApp
         }
     }
 
-    internal sealed class ConnectionHistoryPage : Panel
+    internal sealed class ConnectionHistoryPage : LiquidBackdropPanel
     {
         private readonly GlassButton backButton, refreshButton;
         private readonly GlassComboBox periodSelector;
