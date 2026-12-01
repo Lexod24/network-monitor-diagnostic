@@ -1297,9 +1297,9 @@ namespace NetworkMonitorApp
     {
         internal static readonly Color Window = Color.FromArgb(7, 9, 15);
         internal static readonly Color WindowRaised = Color.FromArgb(255, 11, 15, 23);
-        internal static readonly Color GlassTop = Color.FromArgb(255, 30, 43, 64);
-        internal static readonly Color GlassBottom = Color.FromArgb(255, 9, 13, 22);
-        internal static readonly Color GlassInset = Color.FromArgb(255, 14, 21, 34);
+        internal static readonly Color GlassTop = Color.FromArgb(255, 32, 46, 65);
+        internal static readonly Color GlassBottom = Color.FromArgb(255, 11, 16, 25);
+        internal static readonly Color GlassInset = Color.FromArgb(255, 17, 25, 39);
         internal static readonly Color Stroke = Color.FromArgb(116, 135, 165, 205);
         internal static readonly Color Highlight = Color.FromArgb(50, 165, 197, 255);
         internal static readonly Color Text = Color.FromArgb(248, 249, 250);
@@ -1310,7 +1310,7 @@ namespace NetworkMonitorApp
         internal static readonly Color Good = Color.FromArgb(105, 235, 198);
         internal static readonly Color Warning = Color.FromArgb(255, 195, 112);
         internal static readonly Color Danger = Color.FromArgb(255, 139, 158);
-        internal static readonly Color NavigationActive = Color.FromArgb(255, 34, 50, 79);
+        internal static readonly Color NavigationActive = Color.FromArgb(255, 20, 49, 51);
         internal static readonly Color NavigationInactive = Color.FromArgb(255, 12, 18, 29);
         internal static readonly Color ChartViolet = Color.FromArgb(195, 164, 255);
         internal static Color Opaque(Color color) { return Color.FromArgb(255, color.R, color.G, color.B); }
@@ -1630,12 +1630,13 @@ namespace NetworkMonitorApp
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle bounds = new Rectangle(1, 1, ClientSize.Width - 3, ClientSize.Height - 3);
             int radius = cornerRadius > 0 ? Math.Min(cornerRadius, bounds.Height / 2) : Math.Min(15, Math.Max(8, bounds.Height / 2));
+            Color buttonAccent = BackColor == LiquidGlassTheme.NavigationActive ? LiquidGlassTheme.Good : LiquidGlassTheme.Sapphire;
             using (GraphicsPath path = RoundedPath(bounds, radius))
             using (LinearGradientBrush fill = new LinearGradientBrush(bounds,
-                Enabled ? (pressed ? Darken(BackColor, 12) : (hovering ? Lighten(BackColor, 12) : BackColor)) : Color.FromArgb(255, 28, 39, 57),
+                Enabled ? (pressed ? Darken(BackColor, 12) : (hovering ? Lighten(BackColor, 12) : Lighten(BackColor, 4))) : Color.FromArgb(255, 28, 39, 57),
                 Enabled ? (hovering && !pressed ? BackColor : Darken(BackColor, 8)) : Color.FromArgb(255, 14, 21, 34), 90F))
-            using (Pen glow = new Pen(Color.FromArgb(30, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B), 4F))
-            using (Pen edge = new Pen(Enabled ? (BackColor == LiquidGlassTheme.Sapphire || BackColor == LiquidGlassTheme.SapphireHover ? Color.FromArgb(190, 198, 216, 255) : (BackColor == LiquidGlassTheme.NavigationActive ? Color.FromArgb(175, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B) : LiquidGlassTheme.Stroke)) : Color.FromArgb(50, 160, 170, 185), isDefault ? 1.5F : 1F))
+            using (Pen glow = new Pen(Color.FromArgb(48, buttonAccent.R, buttonAccent.G, buttonAccent.B), 7F))
+            using (Pen edge = new Pen(Enabled ? (BackColor == LiquidGlassTheme.Sapphire || BackColor == LiquidGlassTheme.SapphireHover ? Color.FromArgb(190, 198, 216, 255) : (BackColor == LiquidGlassTheme.NavigationActive ? Color.FromArgb(175, LiquidGlassTheme.Good.R, LiquidGlassTheme.Good.G, LiquidGlassTheme.Good.B) : LiquidGlassTheme.Stroke)) : Color.FromArgb(50, 160, 170, 185), isDefault ? 1.5F : 1F))
             using (Pen sheen = new Pen(Color.FromArgb(34, 255, 255, 255)))
             {
                 e.Graphics.FillPath(fill, path);
@@ -1707,8 +1708,14 @@ namespace NetworkMonitorApp
         {
             base.OnPaint(e);
             e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            Rectangle plot = new Rectangle(48, 23, Math.Max(1, ClientSize.Width - 62), Math.Max(1, ClientSize.Height - 49));
-            TextRenderer.DrawText(e.Graphics, Localization.Get(Language, "LatencyChartTitle"), Font, new Point(8, 4), LiquidGlassTheme.SecondaryText);
+            Rectangle plot = new Rectangle(48, 34, Math.Max(1, ClientSize.Width - 62), Math.Max(1, ClientSize.Height - 60));
+            using (Pen pulse = new Pen(LiquidGlassTheme.Sapphire, 1.8F))
+            {
+                PointF[] glyph = { new PointF(8, 14), new PointF(13, 14), new PointF(17, 7), new PointF(22, 21), new PointF(27, 11), new PointF(32, 14) };
+                e.Graphics.DrawLines(pulse, glyph);
+            }
+            using (Font titleFont = new Font("Segoe UI Semibold", 9.5F, FontStyle.Bold))
+                TextRenderer.DrawText(e.Graphics, Localization.Get(Language, "LatencyChartTitle"), titleFont, new Point(39, 3), LiquidGlassTheme.Text);
             double maximum = samples.SelectMany(delegate(Sample s) { return new double?[] { s.GatewayLatencyMs, s.InternetLatencyMs, s.Ipv6LatencyMs }; })
                 .Where(delegate(double? v) { return v.HasValue; }).Select(delegate(double? v) { return v.Value; }).DefaultIfEmpty(50).Max();
             maximum = Math.Max(25, Math.Ceiling(maximum / 25.0) * 25.0);
@@ -1739,18 +1746,148 @@ namespace NetworkMonitorApp
 
         private void DrawSeries(Graphics graphics, Rectangle plot, double maximum, Pen pen, Brush brush, Func<Sample, double?> selector)
         {
-            PointF? previous = null;
-            for (int i = 0; i < samples.Count; i++)
+            List<PointF> segment = new List<PointF>();
+            using (Pen glow = new Pen(Color.FromArgb(42, pen.Color), 6F))
+            using (Pen curve = new Pen(pen.Color, 2.4F))
             {
-                double? value = selector(samples[i]);
-                if (!value.HasValue) { previous = null; continue; }
-                float x = samples.Count == 1 ? plot.Left : plot.Left + plot.Width * i / (float)(samples.Count - 1);
-                float y = plot.Bottom - (float)Math.Min(maximum, value.Value) / (float)maximum * plot.Height;
-                PointF current = new PointF(x, y);
-                if (previous.HasValue) graphics.DrawLine(pen, previous.Value, current);
-                graphics.FillEllipse(brush, x - 2.5F, y - 2.5F, 5F, 5F);
-                previous = current;
+                for (int i = 0; i < samples.Count; i++)
+                {
+                    double? value = selector(samples[i]);
+                    if (!value.HasValue)
+                    {
+                        DrawSmoothSegment(graphics, segment, glow, curve, brush);
+                        segment.Clear();
+                        continue;
+                    }
+                    float x = samples.Count == 1 ? plot.Left : plot.Left + plot.Width * i / (float)(samples.Count - 1);
+                    float y = plot.Bottom - (float)Math.Min(maximum, value.Value) / (float)maximum * plot.Height;
+                    segment.Add(new PointF(x, y));
+                }
+                DrawSmoothSegment(graphics, segment, glow, curve, brush);
             }
+        }
+
+        private static void DrawSmoothSegment(Graphics graphics, IList<PointF> points, Pen glow, Pen curve, Brush markers)
+        {
+            if (points == null || points.Count == 0) return;
+            if (points.Count == 1)
+            {
+                graphics.FillEllipse(markers, points[0].X - 2F, points[0].Y - 2F, 4F, 4F);
+                return;
+            }
+            if (points.Count == 2)
+            {
+                graphics.DrawLine(glow, points[0], points[1]);
+                graphics.DrawLine(curve, points[0], points[1]);
+                foreach (PointF point in points) graphics.FillEllipse(markers, point.X - 2F, point.Y - 2F, 4F, 4F);
+                return;
+            }
+            PointF[] path = points.ToArray();
+            graphics.DrawCurve(glow, path, 0.28F);
+            graphics.DrawCurve(curve, path, 0.28F);
+            foreach (PointF point in points) graphics.FillEllipse(markers, point.X - 2F, point.Y - 2F, 4F, 4F);
+        }
+    }
+
+    internal sealed class DashboardGlyph : Control
+    {
+        private readonly int kind;
+        private readonly Color accent;
+
+        internal DashboardGlyph(int kind, Color accent)
+        {
+            this.kind = kind;
+            this.accent = accent;
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (ClientSize.Width < 4 || ClientSize.Height < 4) return;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            float scale = Math.Min(ClientSize.Width, ClientSize.Height) / 36F;
+            e.Graphics.TranslateTransform((ClientSize.Width - 36F * scale) / 2F, (ClientSize.Height - 36F * scale) / 2F);
+            e.Graphics.ScaleTransform(scale, scale);
+            using (SolidBrush bloom = new SolidBrush(Color.FromArgb(22, accent)))
+            using (SolidBrush glass = new SolidBrush(Color.FromArgb(255, 13, 23, 39)))
+            using (Pen rim = new Pen(Color.FromArgb(115, accent), 1F))
+            using (Pen glyph = new Pen(Color.FromArgb(242, accent), 1.8F))
+            using (Pen softGlyph = new Pen(Color.FromArgb(194, accent), 1.4F))
+            {
+                RectangleF tile = new RectangleF(2, 2, 32, 32);
+                using (GraphicsPath tilePath = RoundedPath(tile, 10))
+                {
+                    e.Graphics.FillPath(bloom, tilePath);
+                    e.Graphics.FillPath(glass, tilePath);
+                    e.Graphics.DrawPath(rim, tilePath);
+                }
+                if (kind == 0) // Gateway/router
+                {
+                    using (GraphicsPath body = RoundedPath(new RectangleF(9, 17, 18, 9), 3)) e.Graphics.DrawPath(glyph, body);
+                    e.Graphics.DrawLine(glyph, 13, 17, 13, 11); e.Graphics.DrawLine(glyph, 23, 17, 23, 11);
+                    e.Graphics.DrawArc(softGlyph, 13, 8, 10, 7, 205, 130);
+                    using (SolidBrush dots = new SolidBrush(accent))
+                    {
+                        e.Graphics.FillEllipse(dots, 12, 21, 2, 2);
+                        e.Graphics.FillEllipse(dots, 17, 21, 2, 2);
+                        e.Graphics.FillEllipse(dots, 22, 21, 2, 2);
+                    }
+                }
+                else if (kind == 1) // Internet/globe
+                {
+                    e.Graphics.DrawEllipse(glyph, 8, 8, 20, 20);
+                    e.Graphics.DrawLine(softGlyph, 8, 18, 28, 18);
+                    e.Graphics.DrawArc(softGlyph, 13, 8, 10, 20, 90, 180);
+                    e.Graphics.DrawArc(softGlyph, 13, 8, 10, 20, 270, 180);
+                    e.Graphics.DrawArc(softGlyph, 9, 12, 18, 7, 180, 180);
+                    e.Graphics.DrawArc(softGlyph, 9, 17, 18, 7, 0, 180);
+                }
+                else if (kind == 2) // DNS/stack
+                {
+                    PointF[] top = { new PointF(18, 9), new PointF(27, 14), new PointF(18, 19), new PointF(9, 14), new PointF(18, 9) };
+                    e.Graphics.DrawLines(glyph, top);
+                    e.Graphics.DrawLines(softGlyph, new[] { new PointF(10, 19), new PointF(18, 24), new PointF(26, 19) });
+                    e.Graphics.DrawLines(softGlyph, new[] { new PointF(10, 23), new PointF(18, 28), new PointF(26, 23) });
+                }
+                else if (kind == 4) // Processor chip
+                {
+                    using (GraphicsPath chip = RoundedPath(new RectangleF(10, 10, 16, 16), 3)) e.Graphics.DrawPath(glyph, chip);
+                    e.Graphics.DrawRectangle(softGlyph, 14, 14, 8, 8);
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float p = 12 + i * 4;
+                        e.Graphics.DrawLine(softGlyph, p, 6, p, 10); e.Graphics.DrawLine(softGlyph, p, 26, p, 30);
+                        e.Graphics.DrawLine(softGlyph, 6, p, 10, p); e.Graphics.DrawLine(softGlyph, 26, p, 30, p);
+                    }
+                }
+                else if (kind == 5) // Graphics adapter
+                {
+                    using (GraphicsPath board = RoundedPath(new RectangleF(7, 11, 22, 14), 3)) e.Graphics.DrawPath(glyph, board);
+                    e.Graphics.DrawEllipse(softGlyph, 11, 13, 9, 9); e.Graphics.DrawEllipse(softGlyph, 13, 15, 5, 5);
+                    e.Graphics.DrawLine(softGlyph, 22, 16, 27, 16); e.Graphics.DrawLine(softGlyph, 22, 20, 27, 20);
+                    e.Graphics.DrawLine(glyph, 13, 25, 13, 29); e.Graphics.DrawLine(glyph, 23, 25, 23, 29);
+                }
+                else // Activity/down and up
+                {
+                    e.Graphics.DrawLine(glyph, 12, 9, 12, 25); e.Graphics.DrawLine(glyph, 8, 21, 12, 25); e.Graphics.DrawLine(glyph, 16, 21, 12, 25);
+                    e.Graphics.DrawLine(softGlyph, 24, 27, 24, 11); e.Graphics.DrawLine(softGlyph, 20, 15, 24, 11); e.Graphics.DrawLine(softGlyph, 28, 15, 24, 11);
+                }
+            }
+        }
+
+        private static GraphicsPath RoundedPath(RectangleF bounds, float radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            float d = radius * 2F;
+            path.AddArc(bounds.Left, bounds.Top, d, d, 180, 90);
+            path.AddArc(bounds.Right - d, bounds.Top, d, d, 270, 90);
+            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+            path.AddArc(bounds.Left, bounds.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
         }
     }
 
@@ -1806,12 +1943,12 @@ namespace NetworkMonitorApp
                 sample != null && sample.InternetLatencyMs.HasValue ? LiquidGlassTheme.Good : LiquidGlassTheme.MutedText,
                 dnsSample != null && String.Equals(dnsSample.DnsStatus, "Success", StringComparison.OrdinalIgnoreCase) ? LiquidGlassTheme.Good : LiquidGlassTheme.MutedText
             };
-            int left = 72;
-            int right = Math.Max(left + 1, ClientSize.Width - 72);
+            int left = 88;
+            int right = Math.Max(left + 1, ClientSize.Width - 88);
             int step = (right - left) / 3;
-            int nodeY = 45;
-            using (Pen route = new Pen(Color.FromArgb(115, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B), 2F))
-            using (Pen halo = new Pen(Color.FromArgb(34, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B), 8F))
+            int nodeY = 39;
+            using (Pen route = new Pen(Color.FromArgb(145, LiquidGlassTheme.Good.R, LiquidGlassTheme.Good.G, LiquidGlassTheme.Good.B), 2F))
+            using (Pen halo = new Pen(Color.FromArgb(38, LiquidGlassTheme.Good.R, LiquidGlassTheme.Good.G, LiquidGlassTheme.Good.B), 9F))
             using (Font nodeFont = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold))
             {
                 e.Graphics.DrawLine(halo, left, nodeY, right, nodeY);
@@ -1819,22 +1956,70 @@ namespace NetworkMonitorApp
                 for (int i = 0; i < names.Length; i++)
                 {
                     int x = left + step * i;
-                    Rectangle nameBounds = new Rectangle(x - 72, 20, 144, 18);
-                    Rectangle valueBounds = new Rectangle(x - 84, 55, 168, 18);
-                    using (Brush outer = new SolidBrush(Color.FromArgb(30, nodeColors[i].R, nodeColors[i].G, nodeColors[i].B)))
-                    using (Brush inner = new SolidBrush(nodeColors[i]))
-                    using (Pen rim = new Pen(LiquidGlassTheme.WindowRaised, 2F))
+                    Rectangle iconBounds = new Rectangle(x - 18, nodeY - 18, 36, 36);
+                    Rectangle nameBounds = new Rectangle(x - 84, 57, 168, 16);
+                    Rectangle valueBounds = new Rectangle(x - 84, 72, 168, 14);
+                    using (GraphicsPath tile = CreateNodeTile(iconBounds, 11))
+                    using (LinearGradientBrush tileFill = new LinearGradientBrush(iconBounds, Color.FromArgb(255, 24, 39, 61), Color.FromArgb(255, 10, 17, 29), 90F))
+                    using (SolidBrush bloom = new SolidBrush(Color.FromArgb(35, nodeColors[i].R, nodeColors[i].G, nodeColors[i].B)))
+                    using (Pen rim = new Pen(Color.FromArgb(150, nodeColors[i].R, nodeColors[i].G, nodeColors[i].B), 1F))
                     {
-                        e.Graphics.FillEllipse(outer, x - 12, nodeY - 12, 24, 24);
-                        e.Graphics.FillEllipse(inner, x - 6, nodeY - 6, 12, 12);
-                        e.Graphics.DrawEllipse(rim, x - 7, nodeY - 7, 14, 14);
+                        e.Graphics.FillPath(bloom, tile);
+                        e.Graphics.FillPath(tileFill, tile);
+                        e.Graphics.DrawPath(rim, tile);
                     }
+                    DrawRouteGlyph(e.Graphics, iconBounds, i, nodeColors[i]);
                     TextRenderer.DrawText(e.Graphics, names[i], nodeFont, nameBounds, LiquidGlassTheme.Text,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
                     TextRenderer.DrawText(e.Graphics, values[i], Font, valueBounds, LiquidGlassTheme.SecondaryText,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
                 }
             }
+        }
+
+        private static GraphicsPath CreateNodeTile(Rectangle bounds, int radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            int d = radius * 2;
+            path.AddArc(bounds.Left, bounds.Top, d, d, 180, 90);
+            path.AddArc(bounds.Right - d, bounds.Top, d, d, 270, 90);
+            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+            path.AddArc(bounds.Left, bounds.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        private static void DrawRouteGlyph(Graphics graphics, Rectangle bounds, int kind, Color color)
+        {
+            float scale = Math.Min(bounds.Width, bounds.Height) / 36F;
+            GraphicsState state = graphics.Save();
+            graphics.TranslateTransform(bounds.Left, bounds.Top);
+            graphics.ScaleTransform(scale, scale);
+            using (Pen line = new Pen(Color.FromArgb(242, color), 1.7F))
+            using (Pen soft = new Pen(Color.FromArgb(204, color), 1.25F))
+            using (SolidBrush dot = new SolidBrush(color))
+            {
+                if (kind == 0)
+                {
+                    using (GraphicsPath body = CreateNodeTile(new Rectangle(8, 17, 20, 10), 3)) graphics.DrawPath(line, body);
+                    graphics.DrawLine(line, 13, 17, 13, 10); graphics.DrawLine(line, 23, 17, 23, 10); graphics.DrawArc(soft, 13, 7, 10, 7, 205, 130);
+                    graphics.FillEllipse(dot, 12, 21, 2, 2); graphics.FillEllipse(dot, 17, 21, 2, 2); graphics.FillEllipse(dot, 22, 21, 2, 2);
+                }
+                else if (kind == 1)
+                {
+                    graphics.DrawRectangle(line, 9, 8, 18, 15); graphics.DrawLine(line, 7, 27, 29, 27); graphics.DrawLine(soft, 11, 24, 25, 24);
+                }
+                else if (kind == 2)
+                {
+                    graphics.DrawEllipse(line, 8, 8, 20, 20); graphics.DrawLine(soft, 8, 18, 28, 18); graphics.DrawArc(soft, 13, 8, 10, 20, 90, 180); graphics.DrawArc(soft, 13, 8, 10, 20, 270, 180);
+                }
+                else
+                {
+                    graphics.DrawRectangle(line, 10, 9, 16, 7); graphics.DrawRectangle(soft, 10, 17, 16, 7); graphics.DrawRectangle(soft, 10, 25, 16, 5);
+                    graphics.FillEllipse(dot, 13, 11, 2, 2); graphics.FillEllipse(dot, 13, 19, 2, 2); graphics.FillEllipse(dot, 13, 26, 2, 2);
+                }
+            }
+            graphics.Restore(state);
         }
     }
 
@@ -2413,28 +2598,25 @@ namespace NetworkMonitorApp
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
-            if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
-            e.Graphics.SmoothingMode = SmoothingMode.HighQuality;
-            Rectangle bounds = ClientRectangle;
-            using (LinearGradientBrush baseLayer = new LinearGradientBrush(bounds, Color.FromArgb(7, 9, 15), Color.FromArgb(10, 16, 28), 25F))
-                e.Graphics.FillRectangle(baseLayer, bounds);
-            PaintGlow(e.Graphics, new Rectangle((int)(bounds.Width * .48), -(int)(bounds.Height * .18), (int)(bounds.Width * .62), (int)(bounds.Height * .70)), Color.FromArgb(40, 75, 111, 190));
-            PaintGlow(e.Graphics, new Rectangle(-(int)(bounds.Width * .28), (int)(bounds.Height * .52), (int)(bounds.Width * .62), (int)(bounds.Height * .62)), Color.FromArgb(28, 40, 116, 198));
+            LiquidBackdropPainter.Paint(e.Graphics, ClientRectangle);
         }
+    }
 
-        private static void PaintGlow(Graphics graphics, Rectangle rect, Color center)
+    internal static class LiquidBackdropPainter
+    {
+        internal static void Paint(Graphics graphics, Rectangle bounds)
         {
-            if (rect.Width < 2 || rect.Height < 2) return;
-            using (GraphicsPath path = new GraphicsPath())
+            if (bounds.Width < 2 || bounds.Height < 2) return;
+            GraphicsState state = graphics.Save();
+            try
             {
-                path.AddEllipse(rect);
-                using (PathGradientBrush glow = new PathGradientBrush(path))
-                {
-                    glow.CenterColor = center;
-                    glow.SurroundColors = new Color[] { Color.FromArgb(0, center.R, center.G, center.B) };
-                    graphics.FillEllipse(glow, rect);
-                }
+                graphics.SmoothingMode = SmoothingMode.HighQuality;
+                using (LinearGradientBrush baseLayer = new LinearGradientBrush(bounds, Color.FromArgb(255, 7, 10, 16), Color.FromArgb(255, 12, 19, 30), 28F))
+                    graphics.FillRectangle(baseLayer, bounds);
+                using (LinearGradientBrush pearlReflection = new LinearGradientBrush(bounds, Color.FromArgb(26, 73, 113, 176), Color.FromArgb(0, 73, 113, 176), 125F))
+                    graphics.FillRectangle(pearlReflection, bounds);
             }
+            finally { graphics.Restore(state); }
         }
     }
 
@@ -2600,6 +2782,15 @@ namespace NetworkMonitorApp
                 graphics.FillPath(fill, path);
                 System.Drawing.Drawing2D.GraphicsState state = graphics.Save();
                 graphics.SetClip(path);
+                Color accent = HighlightColor ?? LiquidGlassTheme.Highlight;
+                using (Pen softGlow = new Pen(Color.FromArgb(34, accent.R, accent.G, accent.B), 11F))
+                using (Pen edgeGlow = new Pen(Color.FromArgb(92, accent.R, accent.G, accent.B), 1.2F))
+                {
+                    float glowLeft = bounds.Left + Math.Min(CornerRadius, bounds.Width / 4);
+                    float glowRight = bounds.Right - Math.Min(CornerRadius, bounds.Width / 4);
+                    graphics.DrawLine(softGlow, glowLeft, bounds.Top + 1, glowRight, bounds.Top + 1);
+                    graphics.DrawLine(edgeGlow, glowLeft, bounds.Top + 1, glowRight, bounds.Top + 1);
+                }
                 graphics.FillRectangle(sheen, bounds.Left, bounds.Top, bounds.Width, Math.Max(2, bounds.Height / 2));
                 graphics.Restore(state);
                 graphics.DrawPath(pen, path);
@@ -3672,13 +3863,42 @@ namespace NetworkMonitorApp
             settingsSurface.Controls.Add(settingsLanguageLabel);
             languageSelector.Location = new Point(18, 40);
             settingsSurface.Controls.Add(languageSelector);
-            settingsActionsTitle = new Label { Text = Localization.Get(language, "SettingsActionsTitle"), AutoSize = true, Font = new Font("Segoe UI Semibold", 11F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, Location = new Point(18, 88) };
+            settingsActionsTitle = new Label { Text = Localization.Get(language, "SettingsActionsTitle"), AutoSize = true, Font = new Font("Segoe UI Semibold", 11F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, Location = new Point(252, 18) };
             settingsSurface.Controls.Add(settingsActionsTitle);
-            FlowLayoutPanel settingsTools = new FlowLayoutPanel { Location = new Point(14, 116), Size = new Size(settingsSurface.Width - 28, 100), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom, WrapContents = true, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(0, 4, 0, 4), BackColor = Color.Transparent };
-            settingsTools.Controls.Add(aiSettingsButton);
-            settingsTools.Controls.Add(appSettingsButton);
-            settingsSurface.Controls.Add(settingsTools);
-            settingsSurface.Resize += delegate { settingsTools.Size = new Size(Math.Max(300, settingsSurface.ClientSize.Width - 28), Math.Max(70, settingsSurface.ClientSize.Height - 130)); };
+            Panel settingsDivider = new Panel { Name = "SettingsLanguageDivider", Location = new Point(230, 18), Size = new Size(1, 190), BackColor = LiquidGlassTheme.Stroke };
+            settingsSurface.Controls.Add(settingsDivider);
+            settingsSurface.Controls.Add(aiSettingsButton);
+            settingsSurface.Controls.Add(appSettingsButton);
+            aiSettingsButton.Location = new Point(252, 50);
+            appSettingsButton.Location = new Point(430, 50);
+            settingsSurface.Resize += delegate
+            {
+                bool compact = settingsSurface.ClientSize.Width < 680;
+                settingsSurface.Height = compact ? 276 : 230;
+                if (compact)
+                {
+                    settingsDivider.Location = new Point(18, 88);
+                    settingsDivider.Size = new Size(Math.Max(250, settingsSurface.ClientSize.Width - 36), 1);
+                    settingsActionsTitle.Location = new Point(18, 102);
+                    aiSettingsButton.Location = new Point(18, 132);
+                    appSettingsButton.Location = new Point(18, 172);
+                }
+                else
+                {
+                    settingsDivider.Location = new Point(230, 18);
+                    settingsDivider.Size = new Size(1, settingsSurface.ClientSize.Height - 36);
+                    settingsActionsTitle.Location = new Point(252, 18);
+                    aiSettingsButton.Location = new Point(252, 50);
+                    appSettingsButton.Location = new Point(430, 50);
+                }
+            };
+            settingsPage.Resize += delegate
+            {
+                int surfaceWidth = Math.Max(360, settingsPage.ClientSize.Width - 44);
+                settingsSurface.Size = new Size(surfaceWidth, surfaceWidth < 680 ? 276 : 230);
+                settingsHeading.MaximumSize = new Size(Math.Max(240, surfaceWidth), 0);
+                settingsSubtitle.MaximumSize = new Size(Math.Max(240, surfaceWidth), 0);
+            };
 
             monitorStack = new Panel { Location = new Point(24, 18), Height = 950, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = Color.Transparent };
             monitorPage.Controls.Add(monitorStack);
@@ -3722,18 +3942,18 @@ namespace NetworkMonitorApp
             metricNote = new Label { Text = Localization.Get(language, "MetricProbeNote"), Location = new Point(20, 126), Size = new Size(metricSurface.ClientSize.Width - 40, 20), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom, TextAlign = ContentAlignment.MiddleLeft, ForeColor = LiquidGlassTheme.MutedText, Font = new Font("Segoe UI", 8F), AutoEllipsis = true };
             metricSurface.Controls.Add(metricNote);
 
-            SoftSurfacePanel routeSurface = new SoftSurfacePanel { Location = new Point(0, 326), Size = new Size(monitorStack.Width, 90), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12, 8, 12, 8), CornerRadius = 18 };
+            SoftSurfacePanel routeSurface = new SoftSurfacePanel { Location = new Point(0, 326), Size = new Size(monitorStack.Width, 112), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12, 8, 12, 8), CornerRadius = 22, FillTopColor = Color.FromArgb(255, 19, 32, 51), FillBottomColor = Color.FromArgb(255, 8, 14, 25), BorderColor = Color.FromArgb(105, 103, 140, 191), HighlightColor = Color.FromArgb(45, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B) };
             monitorStack.Controls.Add(routeSurface);
             routePanel = new ConnectionRoutePanel { Dock = DockStyle.Fill };
             routeSurface.Controls.Add(routePanel);
 
-            SoftSurfacePanel chartSurface = new SoftSurfacePanel { Location = new Point(0, 428), Size = new Size(monitorStack.Width, 248), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12) };
+            SoftSurfacePanel chartSurface = new SoftSurfacePanel { Location = new Point(0, 450), Size = new Size(monitorStack.Width, 248), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12), CornerRadius = 22, FillTopColor = Color.FromArgb(255, 18, 30, 48), FillBottomColor = Color.FromArgb(255, 7, 12, 22), BorderColor = Color.FromArgb(110, 102, 137, 185), HighlightColor = Color.FromArgb(42, LiquidGlassTheme.Sapphire.R, LiquidGlassTheme.Sapphire.G, LiquidGlassTheme.Sapphire.B) };
             monitorStack.Controls.Add(chartSurface);
             latencyChart = new LatencyChartPanel { Location = new Point(10, 10), Size = new Size(chartSurface.Width - 20, 220), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Language = language, BackColor = LiquidGlassTheme.WindowRaised };
             chartSurface.Controls.Add(latencyChart);
             chartSurface.Resize += delegate { latencyChart.Width = Math.Max(300, chartSurface.ClientSize.Width - 20); latencyChart.Height = Math.Max(160, chartSurface.ClientSize.Height - 20); };
 
-            SoftSurfacePanel activitySurface = new SoftSurfacePanel { Location = new Point(0, 688), Size = new Size(monitorStack.Width, 224), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(16) };
+            SoftSurfacePanel activitySurface = new SoftSurfacePanel { Location = new Point(0, 710), Size = new Size(monitorStack.Width, 224), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(16), CornerRadius = 22, FillTopColor = Color.FromArgb(255, 20, 32, 51), FillBottomColor = Color.FromArgb(255, 8, 14, 25), BorderColor = Color.FromArgb(105, 105, 139, 184), HighlightColor = Color.FromArgb(38, LiquidGlassTheme.Good.R, LiquidGlassTheme.Good.G, LiquidGlassTheme.Good.B) };
             monitorStack.Controls.Add(activitySurface);
             activityTitle = new Label { Text = Localization.Get(language, "ActivityTitle"), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = Color.FromArgb(104, 112, 124), Location = new Point(18, 12) };
             activitySurface.Controls.Add(activityTitle);
@@ -3781,28 +4001,30 @@ namespace NetworkMonitorApp
             networkActions.Controls.Add(disconnectAiButton);
             networkActions.Controls.Add(aiStatusLabel);
             reportPage.Controls.Add(networkActions);
-            diagnosisGroup = new SoftSurfacePanel { Name = "LocalDiagnosis", Location = new Point(24, 214), Size = new Size(reportPage.ClientSize.Width - 48, 520), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(20) };
+            diagnosisGroup = new SoftSurfacePanel { Name = "LocalDiagnosis", Location = new Point(24, 214), Size = new Size(reportPage.ClientSize.Width - 48, 260), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(20), HighlightColor = Color.FromArgb(42, LiquidGlassTheme.Good.R, LiquidGlassTheme.Good.G, LiquidGlassTheme.Good.B) };
             reportPage.Controls.Add(diagnosisGroup);
             diagnosisHeading = new Label { Text = language == AppLanguage.Romanian ? "DOVEZI ȘI PAȘI URMĂTORI" : "EVIDENCE & NEXT STEPS", Location = new Point(24, 20), Size = new Size(diagnosisGroup.ClientSize.Width - 132, 22), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold), ForeColor = Color.FromArgb(94, 103, 116), AutoEllipsis = true };
             diagnosisGroup.Controls.Add(diagnosisHeading);
             diagnosisCloseButton = new GlassButton { Text = Localization.Get(language, "Close"), Size = new Size(72, 30), Location = new Point(diagnosisGroup.ClientSize.Width - 82, 12), Anchor = AnchorStyles.Top | AnchorStyles.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 8.5F), Cursor = Cursors.Hand };
             diagnosisCloseButton.Click += delegate { diagnosisGroup.Visible = false; };
             diagnosisGroup.Controls.Add(diagnosisCloseButton);
-            diagnosisBox = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Location = new Point(22, 52), Size = new Size(diagnosisGroup.ClientSize.Width - 44, diagnosisGroup.ClientSize.Height - 74), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 10F), BackColor = Color.FromArgb(255, 17, 19, 23), ForeColor = LiquidGlassTheme.SecondaryText, Text = Localization.Get(language, "InitialDiagnosis") + Environment.NewLine + Environment.NewLine + Localization.Get(language, "AIDataNotice") };
+            diagnosisBox = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Location = new Point(22, 52), Size = new Size(diagnosisGroup.ClientSize.Width - 44, diagnosisGroup.ClientSize.Height - 74), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 9.5F), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.SecondaryText, Text = Localization.Get(language, "InitialDiagnosis") + Environment.NewLine + Environment.NewLine + Localization.Get(language, "AIDataNotice") };
             diagnosisGroup.Controls.Add(diagnosisBox);
-            aiExplanationGroup = new SoftSurfacePanel { Name = "AIExplanation", Location = new Point(24, 754), Size = new Size(reportPage.ClientSize.Width - 48, 330), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(20), Visible = false };
+            aiExplanationGroup = new SoftSurfacePanel { Name = "AIExplanation", Location = new Point(24, diagnosisGroup.Bottom + 18), Size = new Size(reportPage.ClientSize.Width - 48, 330), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(20), Visible = false, HighlightColor = Color.FromArgb(42, LiquidGlassTheme.ChartViolet.R, LiquidGlassTheme.ChartViolet.G, LiquidGlassTheme.ChartViolet.B) };
             reportPage.Controls.Add(aiExplanationGroup);
             aiExplanationHeading = new Label { Location = new Point(24, 18), Size = new Size(aiExplanationGroup.ClientSize.Width - 104, 24), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, AutoEllipsis = true };
             aiExplanationGroup.Controls.Add(aiExplanationHeading);
             aiExplanationCloseButton = new GlassButton { Text = Localization.Get(language, "Close"), Size = new Size(72, 30), Location = new Point(aiExplanationGroup.ClientSize.Width - 82, 12), Anchor = AnchorStyles.Top | AnchorStyles.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI", 8.5F), Cursor = Cursors.Hand };
             aiExplanationCloseButton.Click += delegate { reportAiDismissed = true; UpdateAiExplanationPanel(); };
             aiExplanationGroup.Controls.Add(aiExplanationCloseButton);
-            aiExplanationBox = new TextBox { Multiline = true, ReadOnly = true, WordWrap = true, ScrollBars = ScrollBars.Vertical, Location = new Point(22, 52), Size = new Size(aiExplanationGroup.ClientSize.Width - 44, aiExplanationGroup.ClientSize.Height - 74), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 10F), BackColor = Color.FromArgb(255, 17, 19, 23), ForeColor = LiquidGlassTheme.SecondaryText };
+            aiExplanationBox = new TextBox { Multiline = true, ReadOnly = true, WordWrap = true, ScrollBars = ScrollBars.Vertical, Location = new Point(22, 52), Size = new Size(aiExplanationGroup.ClientSize.Width - 44, aiExplanationGroup.ClientSize.Height - 74), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, BorderStyle = BorderStyle.None, Font = new Font("Segoe UI", 10F), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.SecondaryText };
             aiExplanationGroup.Controls.Add(aiExplanationBox);
             reportPage.Resize += delegate
             {
-                diagnosisGroup.Width = Math.Max(600, reportPage.ClientSize.Width - 48);
-                aiExplanationGroup.Width = Math.Max(600, reportPage.ClientSize.Width - 48);
+                int pageWidth = Math.Max(340, reportPage.ClientSize.Width - 48);
+                diagnosisGroup.Width = pageWidth;
+                aiExplanationGroup.Width = pageWidth;
+                aiExplanationGroup.Top = diagnosisGroup.Bottom + 18;
                 diagnosisHeading.Width = Math.Max(160, diagnosisGroup.ClientSize.Width - 132);
             };
 
@@ -4172,17 +4394,20 @@ namespace NetworkMonitorApp
 
         private static Label AddDashboardMetric(TableLayoutPanel layout, int column, string title, out Label value, string secondaryTitle, out Label secondaryValue, out Label secondaryCaption)
         {
-            SoftSurfacePanel card = new SoftSurfacePanel { Dock = DockStyle.Fill, Margin = new Padding(6), CornerRadius = 20, Padding = new Padding(13, 9, 12, 8), FillTopColor = Color.FromArgb(255, 26, 39, 59), FillBottomColor = Color.FromArgb(255, 10, 16, 27), BorderColor = Color.FromArgb(105, 122, 154, 195), HighlightColor = Color.FromArgb(34, 157, 189, 255) };
-            Label caption = new Label { Text = title, Location = new Point(12, 8), Size = new Size(240, 17), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 8.5F), ForeColor = LiquidGlassTheme.MutedText, AutoEllipsis = true };
-            value = new Label { Text = "—", Location = new Point(12, 28), Size = new Size(240, 29), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 18F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, AutoEllipsis = true };
+            Color[] accents = { LiquidGlassTheme.Good, LiquidGlassTheme.Sapphire, LiquidGlassTheme.ChartViolet, Color.FromArgb(117, 204, 255) };
+            SoftSurfacePanel card = new SoftSurfacePanel { Dock = DockStyle.Fill, Margin = new Padding(6), CornerRadius = 20, Padding = new Padding(12, 8, 10, 7), FillTopColor = Color.FromArgb(255, 25, 39, 62), FillBottomColor = Color.FromArgb(255, 9, 15, 27), BorderColor = Color.FromArgb(125, 111, 143, 191), HighlightColor = Color.FromArgb(58, accents[column % accents.Length].R, accents[column % accents.Length].G, accents[column % accents.Length].B) };
+            DashboardGlyph icon = new DashboardGlyph(column, accents[column % accents.Length]) { Location = new Point(12, 34), Size = new Size(40, 40) };
+            card.Controls.Add(icon);
+            Label caption = new Label { Text = title, Location = new Point(60, 12), Size = new Size(240, 17), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold), ForeColor = LiquidGlassTheme.SecondaryText, AutoEllipsis = true };
+            value = new Label { Text = "—", Location = new Point(60, 28), Size = new Size(240, 30), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 20F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, AutoEllipsis = true };
             card.Controls.Add(caption);
             card.Controls.Add(value);
             secondaryCaption = null;
             secondaryValue = null;
             if (!String.IsNullOrWhiteSpace(secondaryTitle))
             {
-                secondaryCaption = new Label { Text = secondaryTitle, Location = new Point(12, 61), Size = new Size(240, 14), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 7.5F), ForeColor = LiquidGlassTheme.MutedText, AutoEllipsis = true };
-                secondaryValue = new Label { Text = "—", Location = new Point(12, 75), Size = new Size(240, 17), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold), ForeColor = LiquidGlassTheme.SecondaryText, AutoEllipsis = true };
+                secondaryCaption = new Label { Text = secondaryTitle, Location = new Point(60, 67), Size = new Size(240, 13), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 7.8F), ForeColor = LiquidGlassTheme.MutedText, AutoEllipsis = true };
+                secondaryValue = new Label { Text = "—", Location = new Point(60, 78), Size = new Size(240, 16), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), ForeColor = LiquidGlassTheme.SecondaryText, AutoEllipsis = true };
                 card.Controls.Add(secondaryCaption);
                 card.Controls.Add(secondaryValue);
             }
@@ -4190,7 +4415,7 @@ namespace NetworkMonitorApp
             Label primaryValue = value;
             Label subCaption = secondaryCaption;
             Label subValue = secondaryValue;
-            card.Resize += delegate { caption.Width = Math.Max(40, card.ClientSize.Width - 28); primaryValue.Width = caption.Width; if (subCaption != null) { subCaption.Width = caption.Width; subValue.Width = caption.Width; } };
+            card.Resize += delegate { int textWidth = Math.Max(42, card.ClientSize.Width - 78); caption.Width = textWidth; primaryValue.Width = textWidth; if (subCaption != null) { subCaption.Width = textWidth; subValue.Width = textWidth; } };
             return caption;
         }
 
@@ -5668,11 +5893,11 @@ namespace NetworkMonitorApp
             int wheelAtBottom = AutoScrollWheelFilter.CalculateNextVerticalOffset(495, 500, -120, 3, 120, ref wheelRemainder);
             bool scrollWheelRouting = partialWheelDown == 115 && partialWheelUp == 100 && wheelAtBottom == 500;
             results.Add((scrollWheelRouting ? "PASS" : "FAIL") + " | scroll wheel routing | " + (scrollWheelRouting ? "partial wheel deltas scroll smoothly and offsets clamp to the content range" : "wheel delta or scroll boundary mismatch"));
-            bool versionAndBranding = AppVersion.Current == "2.3.1" &&
+            bool versionAndBranding = AppVersion.Current == "2.3.2" &&
                 typeof(MainForm).Assembly.GetName().Version.Major == 2 &&
                 Localization.Get(AppLanguage.English, "AppTitle") == "Network & System Monitor" &&
                 Localization.Get(AppLanguage.Romanian, "AppTitle") == "Network & System Monitor";
-            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.3.1 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
+            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.3.2 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
             bool gpuCounterQuery = HardwareUsagePolicy.GpuEngineQuery.IndexOf("Name", StringComparison.OrdinalIgnoreCase) >= 0 && HardwareUsagePolicy.GpuEngineQuery.IndexOf("UtilizationPercentage", StringComparison.OrdinalIgnoreCase) >= 0;
             results.Add((gpuCounterQuery ? "PASS" : "FAIL") + " | GPU counter query fields | " + (gpuCounterQuery ? "reads adapter engine names and utilization values required for aggregation" : "GPU engine names are not selected"));
             bool systemLabels = Localization.Get(AppLanguage.English, "SystemHealthTitle") == "System health" && Localization.Get(AppLanguage.English, "SystemGraphics") == "GRAPHICS" && Localization.Get(AppLanguage.Romanian, "SystemGraphics") == "PLACĂ VIDEO";
@@ -6543,6 +6768,15 @@ namespace NetworkMonitorApp
                     BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
                     Panel overview = (Panel)typeof(MainForm).GetField("overviewHeader", flags).GetValue(form);
                     Panel settings = (Panel)typeof(MainForm).GetField("settingsPage", flags).GetValue(form);
+                    GlassButton aiSettings = (GlassButton)typeof(MainForm).GetField("aiSettingsButton", flags).GetValue(form);
+                    GlassButton appSettings = (GlassButton)typeof(MainForm).GetField("appSettingsButton", flags).GetValue(form);
+                    SoftSurfacePanel settingsSurface = settings.Controls.Find("SettingsPreferences", true).OfType<SoftSurfacePanel>().FirstOrDefault();
+                    settings.Size = new Size(500, 500);
+                    settings.PerformLayout();
+                    bool compactSettingsFit = settingsSurface != null && settingsSurface.Height >= 260 && aiSettings.Bottom <= settingsSurface.ClientSize.Height && appSettings.Bottom <= settingsSurface.ClientSize.Height;
+                    settings.Size = new Size(1200, 700);
+                    settings.PerformLayout();
+                    bool wideSettingsFit = settingsSurface != null && settingsSurface.Right <= settings.ClientSize.Width && aiSettings.Right <= settingsSurface.ClientSize.Width && appSettings.Right <= settingsSurface.ClientSize.Width;
                     Panel report = (Panel)typeof(MainForm).GetField("reportPage", flags).GetValue(form);
                     ConnectionHistoryPage connectionHistory = (ConnectionHistoryPage)typeof(MainForm).GetField("connectionHistoryPage", flags).GetValue(form);
                     Panel system = (Panel)typeof(MainForm).GetField("systemPage", flags).GetValue(form);
@@ -6550,8 +6784,6 @@ namespace NetworkMonitorApp
                     GlassButton routeAction = (GlassButton)typeof(MainForm).GetField("routeTraceButton", flags).GetValue(form);
                     GlassButton loadLatencyAction = (GlassButton)typeof(MainForm).GetField("loadLatencyButton", flags).GetValue(form);
                     GlassButton systemAction = (GlassButton)typeof(MainForm).GetField("systemViewButton", flags).GetValue(form);
-                    GlassButton aiSettings = (GlassButton)typeof(MainForm).GetField("aiSettingsButton", flags).GetValue(form);
-                    GlassButton appSettings = (GlassButton)typeof(MainForm).GetField("appSettingsButton", flags).GetValue(form);
                     GlassComboBox languagePicker = (GlassComboBox)typeof(MainForm).GetField("languageSelector", flags).GetValue(form);
                     Label languageLabel = (Label)typeof(MainForm).GetField("settingsLanguageLabel", flags).GetValue(form);
                     Label internetCardValue = (Label)typeof(MainForm).GetField("internetLabel", flags).GetValue(form);
@@ -6564,7 +6796,7 @@ namespace NetworkMonitorApp
                     GlassButton disconnectAi = (GlassButton)typeof(MainForm).GetField("disconnectAiButton", flags).GetValue(form);
                     Label aiStatus = (Label)typeof(MainForm).GetField("aiStatusLabel", flags).GetValue(form);
                     bool networkActionsPlaced = networkActions != null && routeAction.Parent == networkActions && loadLatencyAction.Parent == networkActions && openLogs.Parent == networkActions && openHistory.Parent == networkActions && copyDiagnosis.Parent == networkActions && continueAi.Parent == networkActions && disconnectAi.Parent == networkActions && aiStatus.Parent == networkActions;
-                    bool preferencesPlaced = aiSettings.Parent is FlowLayoutPanel && aiSettings.Parent == appSettings.Parent && aiSettings.Parent.Parent.Parent == settings;
+                    bool preferencesPlaced = aiSettings.Parent == appSettings.Parent && aiSettings.Parent != null && aiSettings.Parent.Name == "SettingsPreferences" && aiSettings.Parent.Parent == settings && compactSettingsFit && wideSettingsFit;
                     bool languagePlacedInSettings = languagePicker.Parent != overview && languagePicker.Parent.Name == "SettingsPreferences" && languageLabel.Parent == languagePicker.Parent;
                     Panel sidebarMenu = form.Controls.Find("AppNavigationSidebar", true).OfType<Panel>().FirstOrDefault();
                     Panel scrollableSidebarMenu = form.Controls.Find("AppNavigationMenu", true).OfType<Panel>().FirstOrDefault();
@@ -6597,7 +6829,7 @@ namespace NetworkMonitorApp
                 }
             }
             catch (Exception ex) { dashboardRedesignDetails = ex.GetType().Name + ": " + ex.Message; }
-            results.Add((dashboardRedesign ? "PASS" : "FAIL") + " | module placement and metric card content | " + (dashboardRedesign ? "Network tools and System have their own tabs; language selector and app preferences are in Settings; metric labels fit and Internet summary is concise" : dashboardRedesignDetails));
+            results.Add((dashboardRedesign ? "PASS" : "FAIL") + " | module placement and metric card content | " + (dashboardRedesign ? "Network tools and System have their own tabs; Settings reflows at compact and wide widths; metric labels fit and Internet summary is concise" : dashboardRedesignDetails));
 
             bool chartRenders = false;
             try

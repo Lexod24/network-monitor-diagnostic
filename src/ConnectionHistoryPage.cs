@@ -266,8 +266,14 @@ namespace NetworkMonitorApp
         private readonly DataGridView grid;
         private readonly Label titleLabel, subtitleLabel, summaryLabel, detailLabel, coverageLabel;
         private readonly TextBox detailsBox;
+        private readonly SoftSurfacePanel detailsSurface;
         private readonly Action backAction;
         private AppLanguage language;
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            LiquidBackdropPainter.Paint(e.Graphics, ClientRectangle);
+        }
         private List<ConnectionIncident> incidents = new List<ConnectionIncident>();
         private int loadGeneration;
         private int loadInProgress;
@@ -296,13 +302,13 @@ namespace NetworkMonitorApp
             coverageLabel = new Label { Location = new Point(30, 162), Size = new Size(950, 42), Font = new Font("Segoe UI", 8.5F), ForeColor = LiquidGlassTheme.MutedText, AutoEllipsis = true };
             Controls.Add(summaryLabel); Controls.Add(coverageLabel);
             SoftSurfacePanel tableSurface = new SoftSurfacePanel { Name = "ConnectionHistoryTable", Location = new Point(24, 208), Size = new Size(900, 360), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(12), CornerRadius = 18 };
-            grid = new DataGridView { Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = LiquidGlassTheme.WindowRaised, BorderStyle = BorderStyle.None, CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal, GridColor = Color.FromArgb(55, 74, 103), EnableHeadersVisualStyles = false };
-            grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(29, 33, 39);
+            grid = new DataGridView { Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = LiquidGlassTheme.WindowRaised, BorderStyle = BorderStyle.None, CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal, ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None, GridColor = Color.FromArgb(36, 57, 78), EnableHeadersVisualStyles = false };
+            grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(255, 18, 30, 48);
             grid.ColumnHeadersDefaultCellStyle.ForeColor = LiquidGlassTheme.MutedText;
             grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold);
-            grid.DefaultCellStyle.BackColor = Color.FromArgb(17, 20, 24);
+            grid.DefaultCellStyle.BackColor = LiquidGlassTheme.WindowRaised;
             grid.DefaultCellStyle.ForeColor = LiquidGlassTheme.Text;
-            grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(42, 51, 62);
+            grid.DefaultCellStyle.SelectionBackColor = LiquidGlassTheme.NavigationActive;
             grid.DefaultCellStyle.SelectionForeColor = Color.White;
             grid.RowTemplate.Height = 30;
             grid.Columns.Add("start", "Start"); grid.Columns.Add("duration", "Duration"); grid.Columns.Add("state", "Type"); grid.Columns.Add("status", "Status"); grid.Columns.Add("samples", "Samples");
@@ -310,8 +316,10 @@ namespace NetworkMonitorApp
             grid.SelectionChanged += delegate { ShowSelectedDetails(); };
             tableSurface.Controls.Add(grid); Controls.Add(tableSurface);
             detailLabel = new Label { Location = new Point(30, 584), Size = new Size(600, 23), Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text };
-            detailsBox = new TextBox { Location = new Point(24, 612), Size = new Size(900, 132), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, WordWrap = true, BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(255, 17, 19, 23), ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 9F) };
-            Controls.Add(detailLabel); Controls.Add(detailsBox);
+            detailsSurface = new SoftSurfacePanel { Name = "ConnectionHistoryDetails", Location = new Point(24, 612), Size = new Size(900, 148), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 16, Padding = new Padding(10), HighlightColor = Color.FromArgb(34, LiquidGlassTheme.ChartViolet.R, LiquidGlassTheme.ChartViolet.G, LiquidGlassTheme.ChartViolet.B) };
+            detailsBox = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, WordWrap = true, BorderStyle = BorderStyle.None, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 9F) };
+            detailsSurface.Controls.Add(detailsBox);
+            Controls.Add(detailLabel); Controls.Add(detailsSurface);
             Resize += delegate { ArrangeLayout(); };
             Language = language;
             ArrangeLayout();
@@ -393,8 +401,8 @@ namespace NetworkMonitorApp
             {
                 if (control.Name == "ConnectionHistoryTable") control.Width = width;
             }
-            detailsBox.Width = width;
-            AutoScrollMinSize = new Size(0, Math.Max(770, detailsBox.Bottom + 24));
+            detailsSurface.Width = width;
+            AutoScrollMinSize = new Size(0, Math.Max(770, detailsSurface.Bottom + 24));
         }
 
         private void RenderRows()

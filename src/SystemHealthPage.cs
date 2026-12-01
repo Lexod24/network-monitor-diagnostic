@@ -84,6 +84,11 @@ namespace NetworkMonitorApp
         private double? currentCpuUsage, currentGpuUsage;
         private PerformanceWidgetForm performanceWidget;
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            LiquidBackdropPainter.Paint(e.Graphics, ClientRectangle);
+        }
+
         internal event Action<double?, double?> UsageUpdated;
 
         internal SystemHealthPage(NotifyIcon sharedNotifications, MemoryManagementPage memoryPage)
@@ -143,11 +148,16 @@ namespace NetworkMonitorApp
 
         private Control MakeCard(string caption, Color accent, out Label heading, out Label usage, out HardwareUsageBar usageBar)
         {
-            SoftSurfacePanel card = new SoftSurfacePanel { CornerRadius = 22, BorderColor = Color.FromArgb(112, 121, 151, 188), FillTopColor = Color.FromArgb(255, 27, 40, 60), FillBottomColor = Color.FromArgb(255, 9, 13, 22), HighlightColor = Color.FromArgb(118, accent.R, accent.G, accent.B), Padding = new Padding(16) };
-            heading = new Label { Text = caption, Location = new Point(18, 12), Size = new Size(280, 19), ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), AutoEllipsis = true };
-            usage = new Label { Text = "—", Location = new Point(18, 34), Size = new Size(190, 49), ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 25F, FontStyle.Bold), AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
-            usageBar = new HardwareUsageBar(accent) { Location = new Point(18, 85), Size = new Size(300, 9), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
-            card.Controls.Add(heading); card.Controls.Add(usage); card.Controls.Add(usageBar); Controls.Add(card);
+            SoftSurfacePanel card = new SoftSurfacePanel { CornerRadius = 24, BorderColor = Color.FromArgb(125, 112, 146, 198), FillTopColor = Color.FromArgb(255, 26, 42, 67), FillBottomColor = Color.FromArgb(255, 8, 14, 25), HighlightColor = Color.FromArgb(62, accent.R, accent.G, accent.B), Padding = new Padding(14) };
+            DashboardGlyph symbol = new DashboardGlyph(String.Equals(caption, "PROCESSOR", StringComparison.OrdinalIgnoreCase) ? 4 : 5, accent) { Location = new Point(16, 40), Size = new Size(44, 44) };
+            Label headingLabel = new Label { Text = caption, Location = new Point(72, 12), Size = new Size(280, 19), ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold), AutoEllipsis = true, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            Label usageLabel = new Label { Text = "—", Location = new Point(72, 32), Size = new Size(190, 49), ForeColor = LiquidGlassTheme.Text, Font = new Font("Segoe UI Semibold", 27F, FontStyle.Bold), AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            HardwareUsageBar bar = new HardwareUsageBar(accent) { Location = new Point(72, 85), Size = new Size(300, 9), Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
+            heading = headingLabel;
+            usage = usageLabel;
+            usageBar = bar;
+            card.Controls.Add(symbol); card.Controls.Add(headingLabel); card.Controls.Add(usageLabel); card.Controls.Add(bar); Controls.Add(card);
+            card.Resize += delegate { int textWidth = Math.Max(84, card.ClientSize.Width - 100); headingLabel.Width = textWidth; usageLabel.Width = textWidth; bar.Width = Math.Max(96, card.ClientSize.Width - 92); };
             return card;
         }
 

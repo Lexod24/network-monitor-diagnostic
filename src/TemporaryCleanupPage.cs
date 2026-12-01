@@ -92,6 +92,11 @@ namespace NetworkMonitorApp
         private bool hasScanned;
         private static readonly string[] SupportedBrowserProcesses = { "chrome", "msedge", "brave", "vivaldi", "opera", "opera_gx", "chromium", "firefox", "browser" };
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            LiquidBackdropPainter.Paint(e.Graphics, ClientRectangle);
+        }
+
         internal TemporaryCleanupPage()
         {
             Dock = DockStyle.Fill;

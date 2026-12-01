@@ -125,6 +125,11 @@ namespace NetworkMonitorApp
         private readonly NotifyIcon notificationIcon;
         private readonly Icon notificationApplicationIcon;
         private AppLanguage language = AppLanguage.English;
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            LiquidBackdropPainter.Paint(e.Graphics, ClientRectangle);
+        }
         private DateTime? lowMemorySince;
         private DateTime? lastOptimization;
         private DateTime lastProcessRefresh = DateTime.MinValue;
@@ -320,7 +325,12 @@ namespace NetworkMonitorApp
             showNotifications.CheckedChanged += delegate { UpdateNotificationIconVisibility(); };
             refreshTimer = new System.Windows.Forms.Timer { Interval = 2000 };
             refreshTimer.Tick += delegate { RefreshSnapshot(); };
-            SizeChanged += delegate { content.Width = Math.Max(600, ClientSize.Width - 48); };
+            SizeChanged += delegate
+            {
+                content.Width = Math.Max(600, ClientSize.Width - 48);
+                optimizeButton.Location = new Point(Math.Max(0, content.ClientSize.Width - optimizeButton.Width - 4), 0);
+            };
+            optimizeButton.Location = new Point(Math.Max(0, content.ClientSize.Width - optimizeButton.Width - 4), 0);
             Disposed += delegate { refreshTimer.Stop(); refreshTimer.Dispose(); notificationIcon.Visible = false; notificationIcon.Dispose(); notificationApplicationIcon.Dispose(); closeApplicationTip.Dispose(); adminHelper.Dispose(); };
             RefreshLanguage();
             RefreshSnapshot();

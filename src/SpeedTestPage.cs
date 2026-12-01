@@ -197,6 +197,11 @@ namespace NetworkMonitorApp
         private SpeedTestProvider activeProvider;
         private AppLanguage language = AppLanguage.English;
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            LiquidBackdropPainter.Paint(e.Graphics, ClientRectangle);
+        }
+
         internal SpeedTestPage()
         {
             Dock = DockStyle.Fill;
@@ -212,7 +217,7 @@ namespace NetworkMonitorApp
             Controls.Add(controls);
             providerLabel = new Label { AutoSize = true, Location = new Point(18, 16), Font = new Font("Segoe UI", 8.5F), ForeColor = LiquidGlassTheme.SecondaryText };
             controls.Controls.Add(providerLabel);
-            providerSelector = new GlassComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(18, 38), Size = new Size(174, 32), Font = new Font("Segoe UI", 9F), BackColor = Color.FromArgb(255, 17, 19, 23), ForeColor = LiquidGlassTheme.Text, AccessibleName = "Speed test provider" };
+            providerSelector = new GlassComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(18, 38), Size = new Size(174, 32), Font = new Font("Segoe UI", 9F), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text, AccessibleName = "Speed test provider" };
             foreach (SpeedTestProvider provider in SpeedTestProviderCatalog.All) providerSelector.Items.Add(provider.Name);
             providerSelector.SelectedIndex = 0;
             providerSelector.SelectedIndexChanged += delegate { UpdateDisclosure(); if (webView != null) SetStatus("SpeedProviderSelected"); };
@@ -248,7 +253,7 @@ namespace NetworkMonitorApp
             Controls.Add(disclosure);
             SoftSurfacePanel browserSurface = new SoftSurfacePanel { Location = new Point(24, 314), Size = new Size(1188, 508), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Padding = new Padding(8) };
             Controls.Add(browserSurface);
-            browserHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(255, 9, 10, 12) };
+            browserHost = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.WindowRaised };
             browserSurface.Controls.Add(browserHost);
             Label empty = new Label { TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill, Font = new Font("Segoe UI", 10F), ForeColor = LiquidGlassTheme.SecondaryText };
             empty.Name = "emptyState";
