@@ -764,6 +764,38 @@ namespace NetworkMonitorApp
             return "Other";
         }
 
+        internal static bool TryGetPrimaryTrafficCounters(out long bytesReceived, out long bytesSent, out string interfaceId)
+        {
+            bytesReceived = 0;
+            bytesSent = 0;
+            interfaceId = null;
+            try
+            {
+                int? ipv4Index = GetBestInterfaceIndex("1.1.1.1");
+                bool ipv6Route = !ipv4Index.HasValue;
+                int? routeIndex = ipv4Index ?? GetBestInterfaceIndex("2606:4700:4700::1111");
+                if (!routeIndex.HasValue) return false;
+                foreach (NetworkInterface networkInterface in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (networkInterface.OperationalStatus != OperationalStatus.Up) continue;
+                    try
+                    {
+                        IPInterfaceProperties properties = networkInterface.GetIPProperties();
+                        int index = ipv6Route ? properties.GetIPv6Properties().Index : properties.GetIPv4Properties().Index;
+                        if (index != routeIndex.Value) continue;
+                        IPv4InterfaceStatistics counters = networkInterface.GetIPv4Statistics();
+                        bytesReceived = counters.BytesReceived;
+                        bytesSent = counters.BytesSent;
+                        interfaceId = networkInterface.Id;
+                        return true;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         private static void GetTrafficCounters(string gateway, out long? bytesReceived, out long? bytesSent, out string interfaceId)
         {
             bytesReceived = null;
@@ -3242,9 +3274,7 @@ namespace NetworkMonitorApp
         private readonly Size referenceClientSize;
         private readonly Dictionary<Control, Font> referenceFonts = new Dictionary<Control, Font>();
         private readonly Dictionary<Control, Font> appliedFonts = new Dictionary<Control, Font>();
-        private readonly Dictionary<Control, Rectangle> referenceBounds = new Dictionary<Control, Rectangle>();
-        private readonly Dictionary<Control, Padding> referencePadding = new Dictionary<Control, Padding>();
-        private readonly Dictionary<Control, Padding> referenceMargins = new Dictionary<Control, Padding>();
+        private readonly System.Windows.Forms.Timer resizeDebounce;
         private bool disposed;
 
         internal ResponsiveFontScaleController(Form form)
@@ -3253,8 +3283,9 @@ namespace NetworkMonitorApp
             this.form = form;
             referenceClientSize = form.ClientSize;
             CaptureFonts(form);
+            resizeDebounce = new System.Windows.Forms.Timer { Interval = 140 };
+            resizeDebounce.Tick += delegate { resizeDebounce.Stop(); ApplyScale(); };
             form.Resize += FormResized;
-            ApplyScale();
         }
 
         private void CaptureFonts(Control parent)
@@ -3262,16 +3293,15 @@ namespace NetworkMonitorApp
             foreach (Control control in parent.Controls)
             {
                 referenceFonts[control] = control.Font;
-                referenceBounds[control] = control.Bounds;
-                referencePadding[control] = control.Padding;
-                referenceMargins[control] = control.Margin;
                 CaptureFonts(control);
             }
         }
 
         private void FormResized(object sender, EventArgs e)
         {
-            ApplyScale();
+            if (disposed || form.IsDisposed) return;
+            resizeDebounce.Stop();
+            resizeDebounce.Start();
         }
 
         private void ApplyScale()
@@ -3280,70 +3310,20 @@ namespace NetworkMonitorApp
             double widthRatio = (double)form.ClientSize.Width / referenceClientSize.Width;
             double heightRatio = (double)form.ClientSize.Height / referenceClientSize.Height;
             float scale = (float)Math.Sqrt(Math.Max(0.01, widthRatio * heightRatio));
-            scale = Math.Max(0.65F, Math.Min(1.75F, scale));
+            scale = Math.Max(0.85F, Math.Min(1.12F, scale));
 
-            form.SuspendLayout();
-            try
+            foreach (KeyValuePair<Control, Font> entry in referenceFonts)
             {
-                ScaleChildren(form, widthRatio, heightRatio, scale);
-                foreach (KeyValuePair<Control, Font> entry in referenceFonts)
-                {
-                    Control control = entry.Key;
-                    if (control.IsDisposed || entry.Value == null) continue;
-                    float size = Math.Max(7.5F, Math.Min(28F, entry.Value.Size * scale));
-                    Font current;
-                    if (appliedFonts.TryGetValue(control, out current) && Math.Abs(current.Size - size) < 0.05F) continue;
-                    Font scaled = new Font(entry.Value.FontFamily, size, entry.Value.Style, entry.Value.Unit, entry.Value.GdiCharSet, entry.Value.GdiVerticalFont);
-                    control.Font = scaled;
-                    if (appliedFonts.TryGetValue(control, out current)) current.Dispose();
-                    appliedFonts[control] = scaled;
-                }
+                Control control = entry.Key;
+                if (control.IsDisposed || entry.Value == null) continue;
+                float size = Math.Max(7.5F, Math.Min(24F, entry.Value.Size * scale));
+                Font current;
+                if (appliedFonts.TryGetValue(control, out current) && Math.Abs(current.Size - size) < 0.05F) continue;
+                Font scaled = new Font(entry.Value.FontFamily, size, entry.Value.Style, entry.Value.Unit, entry.Value.GdiCharSet, entry.Value.GdiVerticalFont);
+                control.Font = scaled;
+                if (appliedFonts.TryGetValue(control, out current)) current.Dispose();
+                appliedFonts[control] = scaled;
             }
-            finally { form.ResumeLayout(true); }
-        }
-
-        private void ScaleChildren(Control parent, double parentScaleX, double parentScaleY, float fontScale)
-        {
-            foreach (Control control in parent.Controls)
-            {
-                if (control.IsDisposed) continue;
-                Rectangle original;
-                if (control.Dock == DockStyle.None && referenceBounds.TryGetValue(control, out original))
-                {
-                    int x = (int)Math.Round(original.X * parentScaleX);
-                    int y = (int)Math.Round(original.Y * parentScaleY);
-                    int width = Math.Max(1, (int)Math.Round(original.Width * parentScaleX));
-                    int height = Math.Max(1, (int)Math.Round(original.Height * parentScaleY));
-                    control.Bounds = new Rectangle(x, y, width, height);
-                }
-
-                Padding padding;
-                if (referencePadding.TryGetValue(control, out padding))
-                    control.Padding = ScalePadding(padding, parentScaleX, parentScaleY);
-                if (!(control.Parent is TableLayoutPanel) && !(control.Parent is FlowLayoutPanel))
-                {
-                    Padding margin;
-                    if (referenceMargins.TryGetValue(control, out margin)) control.Margin = ScalePadding(margin, parentScaleX, parentScaleY);
-                }
-
-                Size referenceParent = GetReferenceParentSize(control);
-                double childScaleX = referenceParent.Width < 1 ? parentScaleX : (double)parent.ClientSize.Width / referenceParent.Width;
-                double childScaleY = referenceParent.Height < 1 ? parentScaleY : (double)parent.ClientSize.Height / referenceParent.Height;
-                ScaleChildren(control, childScaleX, childScaleY, fontScale);
-            }
-        }
-
-        private Size GetReferenceParentSize(Control control)
-        {
-            if (control == null || control.Parent == null || control.Parent == form) return referenceClientSize;
-            Rectangle bounds;
-            return referenceBounds.TryGetValue(control.Parent, out bounds) ? bounds.Size : control.Parent.ClientSize;
-        }
-
-        private static Padding ScalePadding(Padding value, double scaleX, double scaleY)
-        {
-            return new Padding((int)Math.Round(value.Left * scaleX), (int)Math.Round(value.Top * scaleY),
-                (int)Math.Round(value.Right * scaleX), (int)Math.Round(value.Bottom * scaleY));
         }
 
         public void Dispose()
@@ -3351,6 +3331,8 @@ namespace NetworkMonitorApp
             if (disposed) return;
             disposed = true;
             form.Resize -= FormResized;
+            resizeDebounce.Stop();
+            resizeDebounce.Dispose();
             foreach (KeyValuePair<Control, Font> entry in appliedFonts)
             {
                 if (!entry.Key.IsDisposed && referenceFonts.ContainsKey(entry.Key)) entry.Key.Font = referenceFonts[entry.Key];
@@ -3358,9 +3340,6 @@ namespace NetworkMonitorApp
             }
             appliedFonts.Clear();
             referenceFonts.Clear();
-            referenceBounds.Clear();
-            referencePadding.Clear();
-            referenceMargins.Clear();
         }
     }
 
@@ -3408,6 +3387,7 @@ namespace NetworkMonitorApp
         private readonly GlassButton aiExplanationCloseButton;
         private readonly Label overviewSummary;
         private readonly Label viewTitle;
+        private readonly Label sidebarBrandTitle;
         private readonly GlassButton monitorViewButton;
         private readonly GlassButton reportViewButton;
         private readonly GlassButton speedTestViewButton;
@@ -3506,9 +3486,11 @@ namespace NetworkMonitorApp
             Panel workspace = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window };
             appShell.Controls.Add(workspace, 1, 0);
 
-            PictureBox brandLogo = new PictureBox { Name = "AppBrandLogo", Location = new Point(0, 0), Size = new Size(206, 180), SizeMode = PictureBoxSizeMode.Zoom, BackColor = LiquidGlassTheme.WindowRaised, Image = LoadEmbeddedBrandLogo() };
+            PictureBox brandLogo = new PictureBox { Name = "AppBrandLogo", Location = new Point(0, 10), Size = new Size(84, 84), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Transparent, Image = LoadEmbeddedBrandLogo() };
             navigation.Controls.Add(brandLogo);
-            Panel brandRule = new Panel { Name = "AppSidebarDivider", Location = new Point(20, 192), Size = new Size(Math.Max(120, navigation.ClientSize.Width - 40), 1), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = LiquidGlassTheme.Stroke };
+            sidebarBrandTitle = new Label { Name = "AppBrandTitle", Text = "Network & System\nMonitor", Location = new Point(12, 96), Size = new Size(Math.Max(120, navigation.ClientSize.Width - 24), 42), Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), TextAlign = ContentAlignment.MiddleCenter, ForeColor = LiquidGlassTheme.Text, BackColor = Color.Transparent, AutoEllipsis = true };
+            navigation.Controls.Add(sidebarBrandTitle);
+            Panel brandRule = new Panel { Name = "AppSidebarDivider", Location = new Point(20, 151), Size = new Size(Math.Max(120, navigation.ClientSize.Width - 40), 1), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, BackColor = LiquidGlassTheme.Stroke };
             navigation.Controls.Add(brandRule);
             Label versionLabel = new Label { Name = "AppVersion", Text = "v" + AppVersion.Current, AutoSize = true, Anchor = AnchorStyles.Bottom | AnchorStyles.Left, Location = new Point(28, navigation.ClientSize.Height - 42), ForeColor = LiquidGlassTheme.MutedText, Font = new Font("Segoe UI", 9F) };
             navigation.Controls.Add(versionLabel);
@@ -3573,62 +3555,66 @@ namespace NetworkMonitorApp
             disconnectAiButton.Click += DisconnectAiClicked;
             aiStatusLabel = new Label { AutoSize = false, Size = new Size(240, 30), TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI", 8.5F), ForeColor = Color.FromArgb(111, 118, 128), Margin = new Padding(6, 4, 0, 0), AutoEllipsis = true };
 
-            viewTitle = new Label { Text = Localization.Pair(language, "WORKSPACE", "PAGINI"), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = LiquidGlassTheme.MutedText, Location = new Point(22, 222) };
+            viewTitle = new Label { Text = Localization.Pair(language, "WORKSPACE", "PAGINI"), AutoSize = true, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold), ForeColor = LiquidGlassTheme.MutedText, Location = new Point(22, 175) };
             navigation.Controls.Add(viewTitle);
             monitorViewButton = CreateNavigationButton("⌂   " + Localization.Get(language, "MonitorOverview"));
-            monitorViewButton.Location = new Point(12, 258);
-            monitorViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 60);
+            monitorViewButton.Location = new Point(12, 207);
+            monitorViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 54);
             monitorViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             monitorViewButton.Click += delegate { ShowMonitorView(); };
             navigation.Controls.Add(monitorViewButton);
             reportViewButton = CreateNavigationButton("◎   " + Localization.Get(language, "NetworkTab"));
-            reportViewButton.Location = new Point(12, 329);
-            reportViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 58);
+            reportViewButton.Location = new Point(12, 268);
+            reportViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 54);
             reportViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             reportViewButton.Click += delegate { ShowReportView(); };
             navigation.Controls.Add(reportViewButton);
             systemViewButton = CreateNavigationButton("▣   " + Localization.Get(language, "SystemTab"));
-            systemViewButton.Location = new Point(12, 380);
+            systemViewButton.Location = new Point(12, 329);
             systemViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 54);
             systemViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             systemViewButton.Click += delegate { ShowSystemView(); };
             navigation.Controls.Add(systemViewButton);
             speedTestViewButton = CreateNavigationButton("∿   " + Localization.Get(language, "LatencyTab"));
-            speedTestViewButton.Location = new Point(12, 441);
+            speedTestViewButton.Location = new Point(12, 390);
             speedTestViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 54);
             speedTestViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             speedTestViewButton.Click += delegate { ShowSpeedTestView(); };
             navigation.Controls.Add(speedTestViewButton);
             memoryViewButton = CreateNavigationButton("▦   " + Localization.Get(language, "MemoryTab"));
-            memoryViewButton.Location = new Point(12, 502);
+            memoryViewButton.Location = new Point(12, 451);
             memoryViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 54);
             memoryViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             memoryViewButton.Click += delegate { ShowMemoryView(); };
             navigation.Controls.Add(memoryViewButton);
             cleanupViewButton = CreateNavigationButton("♲   " + Localization.Get(language, "CleanupTab"));
-            cleanupViewButton.Location = new Point(12, 563);
+            cleanupViewButton.Location = new Point(12, 512);
             cleanupViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 54);
             cleanupViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             cleanupViewButton.Click += delegate { ShowCleanupView(); };
             navigation.Controls.Add(cleanupViewButton);
             settingsViewButton = CreateNavigationButton("⚙   " + Localization.Get(language, "SettingsTab"));
-            settingsViewButton.Location = new Point(12, 624);
+            settingsViewButton.Location = new Point(12, 573);
             settingsViewButton.Size = new Size(Math.Max(130, navigation.ClientSize.Width - 24), 54);
             settingsViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             settingsViewButton.Click += delegate { ShowSettingsView(); };
             navigation.Controls.Add(settingsViewButton);
             navigation.Resize += delegate
             {
-                brandLogo.Width = Math.Min(206, Math.Max(80, navigation.ClientSize.Width - 24));
-                brandLogo.Height = Math.Max(70, (int)Math.Round(brandLogo.Width * 180.0 / 206.0));
+                brandLogo.Width = 84;
+                brandLogo.Height = 84;
                 brandLogo.Left = (navigation.ClientSize.Width - brandLogo.Width) / 2;
+                sidebarBrandTitle.Width = Math.Max(120, navigation.ClientSize.Width - 24);
+                sidebarBrandTitle.Left = (navigation.ClientSize.Width - sidebarBrandTitle.Width) / 2;
                 brandRule.Width = Math.Max(120, navigation.ClientSize.Width - 40);
                 sidebarWave.Width = navigation.ClientSize.Width;
                 foreach (GlassButton button in new[] { monitorViewButton, reportViewButton, systemViewButton, speedTestViewButton, memoryViewButton, cleanupViewButton, settingsViewButton }) button.Width = Math.Max(130, navigation.ClientSize.Width - 24);
             };
-            brandLogo.Width = Math.Min(206, Math.Max(80, navigation.ClientSize.Width - 24));
-            brandLogo.Height = Math.Max(70, (int)Math.Round(brandLogo.Width * 180.0 / 206.0));
+            brandLogo.Width = 84;
+            brandLogo.Height = 84;
             brandLogo.Left = (navigation.ClientSize.Width - brandLogo.Width) / 2;
+            sidebarBrandTitle.Width = Math.Max(120, navigation.ClientSize.Width - 24);
+            sidebarBrandTitle.Left = (navigation.ClientSize.Width - sidebarBrandTitle.Width) / 2;
 
             footerLabel = new Label { Text = Localization.Get(language, "Footer") + " · v" + AppVersion.Current, Dock = DockStyle.Bottom, Height = 28, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(26, 0, 0, 0), ForeColor = LiquidGlassTheme.MutedText, BackColor = LiquidGlassTheme.WindowRaised, Font = new Font("Segoe UI", 8F) };
             workspace.Controls.Add(footerLabel);
@@ -3971,6 +3957,7 @@ namespace NetworkMonitorApp
             SetMetricTitle(downloadTitle, Localization.Get(language, "MetricDownload"));
             SetMetricTitle(uploadTitle, Localization.Get(language, "MetricUpload"));
             viewTitle.Text = Localization.Pair(language, "WORKSPACE", "PAGINI");
+            sidebarBrandTitle.Text = "Network & System\nMonitor";
             monitorViewButton.Text = "⌂   " + Localization.Get(language, "MonitorOverview");
             reportViewButton.Text = "◎   " + Localization.Get(language, "NetworkTab");
             speedTestViewButton.Text = "∿   " + Localization.Get(language, "LatencyTab");
@@ -5665,11 +5652,11 @@ namespace NetworkMonitorApp
             int wheelAtBottom = AutoScrollWheelFilter.CalculateNextVerticalOffset(495, 500, -120, 3, 120, ref wheelRemainder);
             bool scrollWheelRouting = partialWheelDown == 115 && partialWheelUp == 100 && wheelAtBottom == 500;
             results.Add((scrollWheelRouting ? "PASS" : "FAIL") + " | scroll wheel routing | " + (scrollWheelRouting ? "partial wheel deltas scroll smoothly and offsets clamp to the content range" : "wheel delta or scroll boundary mismatch"));
-            bool versionAndBranding = AppVersion.Current == "2.2.8" &&
+            bool versionAndBranding = AppVersion.Current == "2.2.9" &&
                 typeof(MainForm).Assembly.GetName().Version.Major == 2 &&
                 Localization.Get(AppLanguage.English, "AppTitle") == "Network & System Monitor" &&
                 Localization.Get(AppLanguage.Romanian, "AppTitle") == "Network & System Monitor";
-            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.2.8 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
+            results.Add((versionAndBranding ? "PASS" : "FAIL") + " | v2.2.9 product identity | " + (versionAndBranding ? "application version and localized product title match the CPU/GPU usage and expanded system details" : "version or product title mismatch"));
             bool gpuCounterQuery = HardwareUsagePolicy.GpuEngineQuery.IndexOf("Name", StringComparison.OrdinalIgnoreCase) >= 0 && HardwareUsagePolicy.GpuEngineQuery.IndexOf("UtilizationPercentage", StringComparison.OrdinalIgnoreCase) >= 0;
             results.Add((gpuCounterQuery ? "PASS" : "FAIL") + " | GPU counter query fields | " + (gpuCounterQuery ? "reads adapter engine names and utilization values required for aggregation" : "GPU engine names are not selected"));
             bool systemLabels = Localization.Get(AppLanguage.English, "SystemHealthTitle") == "System health" && Localization.Get(AppLanguage.English, "SystemGraphics") == "GRAPHICS" && Localization.Get(AppLanguage.Romanian, "SystemGraphics") == "PLACĂ VIDEO";
@@ -5731,6 +5718,27 @@ namespace NetworkMonitorApp
             });
             cleanupTranslations = cleanupTranslationDetails == "True,True,True,True,True,True,True";
             results.Add((cleanupTranslations ? "PASS" : "FAIL") + " | cleanup safety translations | " + (cleanupTranslations ? "translated" : cleanupTranslationDetails));
+            bool widgetFormatting = PerformanceWidgetFormatting.FormatPercent(118.0) == "100%" &&
+                PerformanceWidgetFormatting.FormatPercent(null) == "—" &&
+                PerformanceWidgetFormatting.FormatRate(125.0) == "1Kbps" &&
+                PerformanceWidgetFormatting.FormatRate(125000.0) == "1Mbps" &&
+                PerformanceWidgetFormatting.FormatRate(-1.0) == "—";
+            results.Add((widgetFormatting ? "PASS" : "FAIL") + " | compact performance widget values | " + (widgetFormatting ? "CPU/GPU/RAM percentages and network bit rates are formatted safely" : "widget values or rate units are incorrect"));
+            bool widgetUsesOpaqueSurface = typeof(PerformanceWidgetForm).GetNestedType("WidgetUsageBar", BindingFlags.Instance | BindingFlags.NonPublic) == null;
+            try
+            {
+                using (CompactPerformanceWidgetSurface widgetSurface = new CompactPerformanceWidgetSurface())
+                {
+                    MethodInfo getStyle = typeof(Control).GetMethod("GetStyle", BindingFlags.Instance | BindingFlags.NonPublic);
+                    bool supportsTransparentBackColor = getStyle != null && (bool)getStyle.Invoke(widgetSurface, new object[] { ControlStyles.SupportsTransparentBackColor });
+                    widgetUsesOpaqueSurface = widgetUsesOpaqueSurface && !supportsTransparentBackColor && widgetSurface.BackColor.A == 255;
+                }
+            }
+            catch { widgetUsesOpaqueSurface = false; }
+            results.Add((widgetUsesOpaqueSurface ? "PASS" : "FAIL") + " | widget opens without transparency exception | " + (widgetUsesOpaqueSurface ? "the compact widget paints on an opaque custom surface" : "the widget surface enables unsupported transparent backgrounds"));
+            bool resizeScalingIsDebounced = typeof(ResponsiveFontScaleController).GetField("resizeDebounce", BindingFlags.Instance | BindingFlags.NonPublic) != null &&
+                typeof(ResponsiveFontScaleController).GetMethod("ScaleChildren", BindingFlags.Instance | BindingFlags.NonPublic) == null;
+            results.Add((resizeScalingIsDebounced ? "PASS" : "FAIL") + " | responsive resize workload | " + (resizeScalingIsDebounced ? "font scaling is debounced and anchored control geometry is left to WinForms" : "resize path still recursively scales every child"));
             bool overviewMetricValuesVisible = false;
             try
             {

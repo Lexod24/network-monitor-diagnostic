@@ -7,7 +7,7 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
 if (-not (Test-Path $csc)) { throw 'The .NET Framework C# compiler was not found.' }
 $webview = Join-Path $root 'vendor\WebView2'
-$brandLogo = Join-Path $root 'assets\NetworkSystemMonitor-Brand.png'
+$brandLogo = Join-Path $root 'assets\NetworkSystemMonitor.png'
 if (-not (Test-Path -LiteralPath $brandLogo)) { throw 'The application brand image is missing.' }
 foreach ($required in @('Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.x86.dll', 'WebView2Loader.x64.dll', 'LICENSE.txt', 'NOTICE.txt')) {
     if (-not (Test-Path (Join-Path $webview $required))) { throw "Missing bundled WebView2 component: $required" }

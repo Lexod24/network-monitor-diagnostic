@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Management;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -587,17 +588,56 @@ namespace NetworkMonitorApp
         private sealed class HardwareAlert { internal string Key; internal int Severity; internal string Message; }
     }
 
+    internal static class PerformanceWidgetFormatting
+    {
+        internal static string FormatPercent(double? value)
+        {
+            if (!value.HasValue || Double.IsNaN(value.Value) || Double.IsInfinity(value.Value)) return "—";
+            return Math.Max(0, Math.Min(100, value.Value)).ToString("0", CultureInfo.CurrentCulture) + "%";
+        }
+
+        internal static string FormatRate(double bytesPerSecond)
+        {
+            if (Double.IsNaN(bytesPerSecond) || Double.IsInfinity(bytesPerSecond) || bytesPerSecond < 0) return "—";
+            double bitsPerSecond = bytesPerSecond * 8.0;
+            if (bitsPerSecond >= 1000000.0) return (bitsPerSecond / 1000000.0).ToString("0.#", CultureInfo.CurrentCulture) + "Mbps";
+            if (bitsPerSecond >= 1000.0) return (bitsPerSecond / 1000.0).ToString("0", CultureInfo.CurrentCulture) + "Kbps";
+            return bitsPerSecond.ToString("0", CultureInfo.CurrentCulture) + "bps";
+        }
+    }
+
     internal sealed class PerformanceWidgetForm : Form
     {
+        private const int CompactWidth = 298;
+        private const int CompactWidthWithoutBattery = 252;
         private readonly SystemHealthPage systemPage;
         private readonly MemoryManagementPage memoryPage;
-        private readonly Label titleLabel;
-        private readonly Label cpuValue, gpuValue, ramValue;
-        private readonly Label cpuHeading, gpuHeading, ramHeading;
-        private readonly GlassButton pinButton;
-        private readonly ToolTip pinToolTip;
-        private readonly System.Windows.Forms.Timer memoryTimer;
+        private readonly CompactPerformanceWidgetSurface surface;
+        private readonly System.Windows.Forms.Timer refreshTimer;
+        private readonly ContextMenuStrip contextMenu;
+        private readonly ToolStripMenuItem pinItem;
         private AppLanguage language;
+        private long previousReceived;
+        private long previousSent;
+        private string previousInterface;
+        private DateTime previousTrafficTime;
+        private bool hasTrafficBaseline;
+        private bool batteryAvailable;
+        private int trafficSampleInProgress;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SystemPowerStatus
+        {
+            internal byte AcLineStatus;
+            internal byte BatteryFlag;
+            internal byte BatteryLifePercent;
+            internal byte Reserved;
+            internal uint BatteryLifeTime;
+            internal uint BatteryFullLifeTime;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetSystemPowerStatus(out SystemPowerStatus status);
 
         internal PerformanceWidgetForm(SystemHealthPage systemPage, MemoryManagementPage memoryPage, AppLanguage language)
         {
@@ -607,46 +647,42 @@ namespace NetworkMonitorApp
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            ClientSize = new Size(366, 170);
-            MinimumSize = MaximumSize = Size;
-            BackColor = LiquidGlassTheme.Window;
+            ClientSize = new Size(CompactWidth, 58);
+            MinimumSize = new Size(CompactWidthWithoutBattery, 58);
+            MaximumSize = new Size(CompactWidth, 58);
+            BackColor = Color.FromArgb(14, 15, 17);
             TopMost = true;
 
-            SoftSurfacePanel surface = new SoftSurfacePanel { Dock = DockStyle.Fill, CornerRadius = 20, Padding = new Padding(12), FillTopColor = LiquidGlassTheme.GlassTop, FillBottomColor = LiquidGlassTheme.GlassBottom, HighlightColor = LiquidGlassTheme.Highlight };
+            surface = new CompactPerformanceWidgetSurface { Dock = DockStyle.Fill };
             Controls.Add(surface);
-            Panel header = new Panel { Location = new Point(12, 9), Size = new Size(342, 32), BackColor = Color.Transparent };
-            surface.Controls.Add(header);
-            titleLabel = new Label { Location = new Point(6, 0), Size = new Size(216, 30), Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, TextAlign = ContentAlignment.MiddleLeft, BackColor = Color.Transparent };
-            header.Controls.Add(titleLabel);
-            pinToolTip = new ToolTip();
-            pinButton = new GlassButton { Size = new Size(56, 28), Location = new Point(224, 1), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 8F), Cursor = Cursors.Hand };
-            pinButton.Click += delegate
-            {
-                TopMost = !TopMost;
-                UpdatePinButton();
-            };
-            header.Controls.Add(pinButton);
-            GlassButton closeButton = new GlassButton { Text = "×", Size = new Size(34, 28), Location = new Point(286, 1), BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 13F), Cursor = Cursors.Hand, AccessibleName = Localization.Get(language, "Close") };
-            closeButton.Click += delegate { Close(); };
-            header.Controls.Add(closeButton);
-            header.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(this); };
-            titleLabel.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(this); };
-
-            FlowLayoutPanel cards = new FlowLayoutPanel { Location = new Point(12, 45), Size = new Size(342, 106), WrapContents = false, FlowDirection = FlowDirection.LeftToRight, BackColor = Color.Transparent, Padding = Padding.Empty };
-            surface.Controls.Add(cards);
-            CreateMetricCard(cards, "CPU", Color.FromArgb(114, 204, 255), out cpuHeading, out cpuValue);
-            CreateMetricCard(cards, "GPU", Color.FromArgb(157, 177, 255), out gpuHeading, out gpuValue);
-            CreateMetricCard(cards, "RAM", LiquidGlassTheme.Good, out ramHeading, out ramValue);
+            contextMenu = new ContextMenuStrip();
+            pinItem = new ToolStripMenuItem();
+            pinItem.Click += delegate { TopMost = !TopMost; UpdatePinItem(); };
+            ToolStripMenuItem closeItem = new ToolStripMenuItem(Localization.Get(language, "Close"));
+            closeItem.Click += delegate { Close(); };
+            contextMenu.Items.Add(pinItem);
+            contextMenu.Items.Add(new ToolStripSeparator());
+            contextMenu.Items.Add(closeItem);
+            contextMenu.Opening += delegate { UpdatePinItem(); closeItem.Text = Localization.Get(this.language, "Close"); };
+            surface.ContextMenuStrip = contextMenu;
+            surface.MouseDown += WidgetMouseDown;
+            MouseDown += WidgetMouseDown;
+            SizeChanged += delegate { UpdatePillRegion(); };
 
             systemPage.UsageUpdated += SystemUsageUpdated;
-            memoryTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-            memoryTimer.Tick += delegate { UpdateRam(); };
-            memoryTimer.Start();
-            FormClosed += delegate { memoryTimer.Stop(); memoryTimer.Dispose(); pinToolTip.Dispose(); systemPage.UsageUpdated -= SystemUsageUpdated; };
-            Language = language;
-            UpdateValues(systemPage.CurrentCpuUsage, systemPage.CurrentGpuUsage);
-            UpdateRam();
-            GlassWindowEffects.Attach(this, true);
+            refreshTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+            refreshTimer.Tick += delegate { RefreshValues(); };
+            FormClosed += delegate
+            {
+                refreshTimer.Stop();
+                refreshTimer.Dispose();
+                contextMenu.Dispose();
+                systemPage.UsageUpdated -= SystemUsageUpdated;
+            };
+            RefreshValues();
+            UpdatePinItem();
+            UpdatePillRegion();
+            refreshTimer.Start();
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -654,102 +690,217 @@ namespace NetworkMonitorApp
         internal AppLanguage Language
         {
             get { return language; }
-            set
-            {
-                language = value;
-                titleLabel.Text = Localization.Get(language, "PerformanceWidgetTitle");
-                cpuHeading.Text = Localization.Get(language, "SystemProcessor");
-                gpuHeading.Text = Localization.Get(language, "SystemGraphics");
-                ramHeading.Text = "RAM";
-                UpdatePinButton();
-            }
+            set { language = value; UpdatePinItem(); }
         }
 
-        private void UpdatePinButton()
+        private void WidgetMouseDown(object sender, MouseEventArgs e)
         {
-            string key = TopMost ? "PerformanceWidgetPinned" : "PerformanceWidgetPin";
-            string description = Localization.Get(language, key);
-            pinButton.Text = TopMost ? "◆" : "◇";
-            pinButton.AccessibleName = description;
-            pinToolTip.SetToolTip(pinButton, description);
+            if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(this);
         }
 
-        private void CreateMetricCard(FlowLayoutPanel host, string caption, Color accent, out Label heading, out Label value)
+        private void UpdatePinItem()
         {
-            SoftSurfacePanel card = new SoftSurfacePanel { Size = new Size(106, 98), Margin = new Padding(0, 0, 8, 0), CornerRadius = 14, Padding = new Padding(8), FillTopColor = Color.FromArgb(39, 55, 80), FillBottomColor = Color.FromArgb(21, 31, 48), HighlightColor = Color.FromArgb(60, accent.R, accent.G, accent.B) };
-            heading = new Label { Location = new Point(9, 8), Size = new Size(88, 18), Font = new Font("Segoe UI Semibold", 7.5F, FontStyle.Bold), ForeColor = LiquidGlassTheme.SecondaryText, AutoEllipsis = true, BackColor = Color.Transparent, Text = caption };
-            value = new Label { Location = new Point(8, 30), Size = new Size(90, 38), Font = new Font("Segoe UI Semibold", 20F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, BackColor = Color.Transparent, Text = "—" };
-            WidgetUsageBar bar = new WidgetUsageBar(accent) { Location = new Point(9, 78), Size = new Size(88, 7) };
-            card.Controls.Add(heading); card.Controls.Add(value); card.Controls.Add(bar); host.Controls.Add(card);
-            value.Tag = bar;
+            pinItem.Text = Localization.Get(language, TopMost ? "PerformanceWidgetPinned" : "PerformanceWidgetPin");
+            pinItem.Checked = TopMost;
         }
 
         private void SystemUsageUpdated(double? cpu, double? gpu)
         {
-            if (IsDisposed) return;
-            UpdateValues(cpu, gpu);
+            if (IsDisposed || surface.IsDisposed) return;
+            surface.SetUsage(cpu, gpu);
         }
 
-        private void UpdateValues(double? cpu, double? gpu)
+        private void RefreshValues()
         {
-            SetValue(cpuValue, cpu);
-            SetValue(gpuValue, gpu);
+            if (IsDisposed || surface.IsDisposed) return;
+            surface.SetUsage(systemPage.CurrentCpuUsage, systemPage.CurrentGpuUsage);
+            surface.SetMemory(memoryPage == null ? null : memoryPage.CurrentUsagePercent);
+            RefreshTraffic();
+            RefreshBattery();
         }
 
-        private static void SetValue(Label value, double? reading)
+        private void RefreshTraffic()
         {
-            value.Text = reading.HasValue && !Double.IsNaN(reading.Value) ? reading.Value.ToString("0", CultureInfo.CurrentCulture) + "%" : "—";
-            WidgetUsageBar bar = value.Tag as WidgetUsageBar;
-            if (bar != null) bar.SetValue(reading);
-        }
-
-        private void UpdateRam()
-        {
-            if (IsDisposed || memoryPage == null) return;
-            int? reading = memoryPage.CurrentUsagePercent;
-            ramValue.Text = reading.HasValue ? reading.Value.ToString(CultureInfo.CurrentCulture) + "%" : "—";
-            WidgetUsageBar bar = ramValue.Tag as WidgetUsageBar;
-            if (bar != null) bar.SetValue(reading.HasValue ? (double?)reading.Value : null);
-        }
-
-        private sealed class WidgetUsageBar : Control
-        {
-            private readonly Color accent;
-            private double? value;
-
-            internal WidgetUsageBar(Color accent)
+            if (System.Threading.Interlocked.Exchange(ref trafficSampleInProgress, 1) != 0) return;
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                this.accent = accent;
-                SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-                BackColor = Color.Transparent;
+                long received, sent;
+                string interfaceId;
+                bool available = NetworkProbe.TryGetPrimaryTrafficCounters(out received, out sent, out interfaceId);
+                DateTime now = DateTime.UtcNow;
+                try
+                {
+                    if (IsDisposed || !IsHandleCreated) return;
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (IsDisposed || surface.IsDisposed) return;
+                        UpdateTrafficValues(available, received, sent, interfaceId, now);
+                    });
+                }
+                catch { }
+                finally { System.Threading.Interlocked.Exchange(ref trafficSampleInProgress, 0); }
+            });
+        }
+
+        private void UpdateTrafficValues(bool available, long received, long sent, string interfaceId, DateTime now)
+        {
+            if (!available)
+            {
+                hasTrafficBaseline = false;
+                surface.SetRates("—", "—");
+                return;
+            }
+            if (hasTrafficBaseline && String.Equals(interfaceId, previousInterface, StringComparison.Ordinal) && received >= previousReceived && sent >= previousSent)
+            {
+                double seconds = Math.Max(0.1, (now - previousTrafficTime).TotalSeconds);
+                surface.SetRates(PerformanceWidgetFormatting.FormatRate((received - previousReceived) / seconds), PerformanceWidgetFormatting.FormatRate((sent - previousSent) / seconds));
+            }
+            else surface.SetRates("—", "—");
+            previousReceived = received;
+            previousSent = sent;
+            previousInterface = interfaceId;
+            previousTrafficTime = now;
+            hasTrafficBaseline = true;
+        }
+
+        private void RefreshBattery()
+        {
+            SystemPowerStatus status;
+            int? percent = null;
+            bool available = false;
+            try
+            {
+                if (GetSystemPowerStatus(out status) && status.BatteryFlag != 128 && status.BatteryLifePercent != 255 && status.BatteryLifePercent <= 100)
+                {
+                    available = true;
+                    percent = status.BatteryLifePercent;
+                }
+            }
+            catch { }
+            if (available != batteryAvailable || Width != (available ? CompactWidth : CompactWidthWithoutBattery))
+            {
+                batteryAvailable = available;
+                Width = batteryAvailable ? CompactWidth : CompactWidthWithoutBattery;
+                Rectangle work = Screen.FromControl(this).WorkingArea;
+                Left = Math.Max(work.Left + 8, Math.Min(Left, work.Right - Width - 8));
+            }
+            surface.SetBattery(percent);
+        }
+
+        private void UpdatePillRegion()
+        {
+            if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
+            try
+            {
+                int diameter = ClientSize.Height;
+                using (System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath())
+                {
+                    path.AddArc(0, 0, diameter, diameter, 90, 180);
+                    path.AddArc(ClientSize.Width - diameter, 0, diameter, diameter, 270, 180);
+                    path.CloseFigure();
+                    Region old = Region;
+                    Region = new Region(path);
+                    if (old != null) old.Dispose();
+                }
+            }
+            catch { }
+        }
+    }
+
+    internal sealed class CompactPerformanceWidgetSurface : Control
+    {
+        private double? cpu, gpu;
+        private int? ram, battery;
+        private string download = "—", upload = "—";
+
+        internal CompactPerformanceWidgetSurface()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Color.FromArgb(14, 15, 17);
+        }
+
+        internal void SetUsage(double? cpuUsage, double? gpuUsage) { cpu = cpuUsage; gpu = gpuUsage; Invalidate(); }
+        internal void SetMemory(int? percent) { ram = percent; Invalidate(); }
+        internal void SetRates(string down, string up) { download = down ?? "—"; upload = up ?? "—"; Invalidate(); }
+        internal void SetBattery(int? percent) { battery = percent; Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            Rectangle bounds = new Rectangle(1, 1, Math.Max(1, Width - 3), Math.Max(1, Height - 3));
+            using (System.Drawing.Drawing2D.GraphicsPath pill = Rounded(bounds, bounds.Height / 2))
+            using (System.Drawing.Drawing2D.LinearGradientBrush fill = new System.Drawing.Drawing2D.LinearGradientBrush(bounds, Color.FromArgb(245, 24, 26, 29), Color.FromArgb(252, 5, 6, 8), 90F))
+            using (Pen edge = new Pen(Color.FromArgb(180, 86, 91, 98)))
+            using (Pen shine = new Pen(Color.FromArgb(42, 255, 255, 255)))
+            {
+                g.FillPath(fill, pill);
+                g.DrawPath(edge, pill);
+                g.DrawLine(shine, bounds.Left + bounds.Height / 2, bounds.Top + 1, bounds.Right - bounds.Height / 2, bounds.Top + 1);
             }
 
-            internal void SetValue(double? next) { value = next; Invalidate(); }
-
-            protected override void OnPaint(PaintEventArgs e)
+            using (Font heading = new Font("Segoe UI", 7.1F, FontStyle.Regular))
+            using (Font valueFont = new Font("Segoe UI Semibold", 8.2F, FontStyle.Bold))
+            using (Font arrowFont = new Font("Segoe UI Semibold", 10F, FontStyle.Bold))
+            using (SolidBrush headingBrush = new SolidBrush(Color.FromArgb(201, 211, 219)))
+            using (SolidBrush valueBrush = new SolidBrush(Color.FromArgb(247, 248, 250)))
+            using (SolidBrush downBrush = new SolidBrush(Color.FromArgb(126, 181, 255)))
+            using (SolidBrush upBrush = new SolidBrush(Color.FromArgb(109, 224, 194)))
+            using (Pen divider = new Pen(Color.FromArgb(65, 165, 174, 184)))
             {
-                base.OnPaint(e);
-                Rectangle track = new Rectangle(0, 0, Math.Max(1, ClientSize.Width - 1), Math.Max(4, ClientSize.Height - 1));
-                using (System.Drawing.Drawing2D.GraphicsPath path = Rounded(track, track.Height / 2))
-                using (SolidBrush background = new SolidBrush(Color.FromArgb(78, 89, 107))) e.Graphics.FillPath(background, path);
-                if (!value.HasValue) return;
-                int width = Math.Max(3, (int)Math.Round(track.Width * Math.Max(0, Math.Min(100, value.Value)) / 100.0));
-                Rectangle fill = new Rectangle(track.Left, track.Top, Math.Min(track.Width, width), track.Height);
-                using (System.Drawing.Drawing2D.GraphicsPath path = Rounded(fill, track.Height / 2))
-                using (SolidBrush foreground = new SolidBrush(accent)) e.Graphics.FillPath(foreground, path);
+                int x = 7;
+                DrawMetric(g, ref x, 40, "CPU", PerformanceWidgetFormatting.FormatPercent(cpu), heading, valueFont, headingBrush, valueBrush, divider);
+                DrawMetric(g, ref x, 40, "GPU", PerformanceWidgetFormatting.FormatPercent(gpu), heading, valueFont, headingBrush, valueBrush, divider);
+                DrawMetric(g, ref x, 40, "RAM", ram.HasValue ? PerformanceWidgetFormatting.FormatPercent(ram.Value) : "—", heading, valueFont, headingBrush, valueBrush, divider);
+                DrawRate(g, ref x, 55, "↓", download, arrowFont, valueFont, downBrush, divider);
+                DrawRate(g, ref x, 55, "↑", upload, arrowFont, valueFont, upBrush, divider);
+                if (battery.HasValue) DrawBattery(g, x, battery.Value, heading, valueFont, headingBrush, valueBrush);
             }
+        }
 
-            private static System.Drawing.Drawing2D.GraphicsPath Rounded(Rectangle rectangle, int radius)
+        private void DrawMetric(Graphics g, ref int x, int width, string label, string value, Font heading, Font valueFont, Brush headingBrush, Brush valueBrush, Pen divider)
+        {
+            TextRenderer.DrawText(g, label, heading, new Rectangle(x + 2, 8, width - 4, 14), ((SolidBrush)headingBrush).Color, TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, value, valueFont, new Rectangle(x + 2, 28, width - 4, 17), ((SolidBrush)valueBrush).Color, TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            x += width + 3;
+            g.DrawLine(divider, x - 2, 15, x - 2, Height - 15);
+        }
+
+        private void DrawRate(Graphics g, ref int x, int width, string arrow, string value, Font arrowFont, Font valueFont, Brush accent, Pen divider)
+        {
+            TextRenderer.DrawText(g, arrow, arrowFont, new Rectangle(x + 1, 6, 15, 18), ((SolidBrush)accent).Color, TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            TextRenderer.DrawText(g, value, valueFont, new Rectangle(x + 1, 29, width - 2, 17), Color.FromArgb(247, 248, 250), TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            x += width + 3;
+            g.DrawLine(divider, x - 2, 15, x - 2, Height - 15);
+        }
+
+        private void DrawBattery(Graphics g, int x, int percent, Font heading, Font valueFont, Brush headingBrush, Brush valueBrush)
+        {
+            TextRenderer.DrawText(g, "BAT", heading, new Rectangle(x + 2, 8, 42, 14), ((SolidBrush)headingBrush).Color, TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            Rectangle body = new Rectangle(x + 2, 31, 12, 9);
+            using (Pen outline = new Pen(Color.FromArgb(210, 216, 222), 1F))
+            using (SolidBrush fill = new SolidBrush(percent <= 15 ? Color.FromArgb(255, 111, 121) : Color.FromArgb(107, 218, 183)))
+            using (SolidBrush terminal = new SolidBrush(Color.FromArgb(210, 216, 222)))
             {
-                System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath();
-                int diameter = Math.Max(1, Math.Min(radius * 2, Math.Min(rectangle.Width, rectangle.Height)));
-                path.AddArc(rectangle.Left, rectangle.Top, diameter, diameter, 180, 90);
-                path.AddArc(rectangle.Right - diameter, rectangle.Top, diameter, diameter, 270, 90);
-                path.AddArc(rectangle.Right - diameter, rectangle.Bottom - diameter, diameter, diameter, 0, 90);
-                path.AddArc(rectangle.Left, rectangle.Bottom - diameter, diameter, diameter, 90, 90);
-                path.CloseFigure();
-                return path;
+                g.DrawRectangle(outline, body);
+                g.FillRectangle(fill, body.X + 2, body.Y + 2, Math.Max(1, (body.Width - 4) * Math.Max(0, Math.Min(100, percent)) / 100), body.Height - 4);
+                g.FillRectangle(terminal, body.Right + 1, body.Y + 2, 2, body.Height - 4);
             }
+            TextRenderer.DrawText(g, percent.ToString(CultureInfo.CurrentCulture) + "%", valueFont, new Rectangle(x + 17, 29, 26, 17), ((SolidBrush)valueBrush).Color, TextFormatFlags.Left | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        }
+
+        private static System.Drawing.Drawing2D.GraphicsPath Rounded(Rectangle rectangle, int radius)
+        {
+            System.Drawing.Drawing2D.GraphicsPath path = new System.Drawing.Drawing2D.GraphicsPath();
+            int diameter = Math.Max(1, Math.Min(radius * 2, Math.Min(rectangle.Width, rectangle.Height)));
+            path.AddArc(rectangle.Left, rectangle.Top, diameter, diameter, 180, 90);
+            path.AddArc(rectangle.Right - diameter, rectangle.Top, diameter, diameter, 270, 90);
+            path.AddArc(rectangle.Right - diameter, rectangle.Bottom - diameter, diameter, diameter, 0, 90);
+            path.AddArc(rectangle.Left, rectangle.Bottom - diameter, diameter, diameter, 90, 90);
+            path.CloseFigure();
+            return path;
         }
     }
 }
