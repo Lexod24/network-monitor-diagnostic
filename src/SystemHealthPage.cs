@@ -93,6 +93,14 @@ namespace NetworkMonitorApp
         private bool gameBoosterActive;
 
         internal event Action<double?, double?> UsageUpdated;
+        internal event Action CleanupRequested;
+        private readonly GlassButton analyzeDisk = new GlassButton { BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text };
+
+        private void OpenDiskAnalysis(string root)
+        {
+            using (var dialog = new DiskUsageForm(language, root))
+                if (dialog.ShowDialog(FindForm()) == DialogResult.OK && CleanupRequested != null) CleanupRequested();
+        }
 
         internal SystemHealthPage(NotifyIcon sharedNotifications, MemoryManagementPage memoryPage)
         {
@@ -110,6 +118,15 @@ namespace NetworkMonitorApp
             metricCards.Add(MakeCard("GRAPHICS", Color.FromArgb(157, 177, 255), out gpuHeading, out gpuValue, out gpuUsageBar));
             diskHeading = MakeHeading("Storage");
             diskValue = MakeDriveSurface(out diskSurface);
+            Controls.Add(analyzeDisk);
+            analyzeDisk.Click += delegate { OpenDiskAnalysis(Path.GetPathRoot(Environment.SystemDirectory)); };
+            diskValue.Cursor = Cursors.Hand;
+            diskValue.MouseClick += delegate(object sender, MouseEventArgs e)
+            {
+                int row = (e.Y - 5) / 52;
+                if (e.Button == MouseButtons.Left && e.Y >= 5 && row < latestDrives.Count)
+                    OpenDiskAnalysis(latestDrives[row].Name + Path.DirectorySeparatorChar);
+            };
             configHeading = MakeHeading("Computer configuration");
             configValue = MakeConfigurationSurface(out configSurface);
             statusValue = new Label { ForeColor = Color.FromArgb(158, 171, 170), Font = new Font("Segoe UI", 8.5F), AutoEllipsis = true };
@@ -236,6 +253,8 @@ namespace NetworkMonitorApp
             }
             int storageY = cardsY + (stacked ? 2 * cardHeight + 12 : cardHeight) + 22;
             diskHeading.Location = new Point(24, storageY);
+            analyzeDisk.SetBounds(24 + width - 146, storageY - 5, 146, 30);
+            analyzeDisk.BringToFront();
             diskSurface.Location = new Point(24, storageY + 31);
             int driveCount = Math.Max(1, diskValue.DriveCount);
             int driveHeight = Math.Min(190, Math.Max(88, 23 + driveCount * 52));
@@ -254,6 +273,7 @@ namespace NetworkMonitorApp
             cpuHeading.Text = Localization.Get(language, "SystemProcessor");
             gpuHeading.Text = Localization.Get(language, "SystemGraphics");
             diskHeading.Text = Localization.Get(language, "SystemStorage");
+            analyzeDisk.Text = new[] { "Analyze disk", "Analizează discul", "Analyser le disque", "Analizar disco", "Analizza disco", "Speicher analysieren", "Analisar disco" }[(int)language];
             configHeading.Text = Localization.Get(language, "SystemConfiguration");
             diskValue.Language = language;
         }

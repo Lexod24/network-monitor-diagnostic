@@ -167,6 +167,7 @@ namespace NetworkMonitorApp
         private void CreateCategories()
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            categories.Add(new CleanupCategory { Id = "stremio-cache", NameEnglish = "Stremio streaming cache", NameRomanian = "Cache de redare Stremio", DescriptionEnglish = "Cached streams · close Stremio first", DescriptionRomanian = "Fișiere de redare memorate temporar · închide Stremio înainte", Roots = new[] { Path.Combine(local, "Stremio", "stremio-cache") }, MinimumAge = TimeSpan.Zero });
             categories.Add(new CleanupCategory { Id = "user-temp", NameEnglish = "User temporary files", NameRomanian = "Fișiere temporare ale utilizatorului", DescriptionEnglish = "%TEMP% · older than 24 hours", DescriptionRomanian = "%TEMP% · mai vechi de 24 de ore", Roots = new[] { Path.Combine(local, "Temp") }, MinimumAge = TimeSpan.FromHours(24) });
             categories.Add(new CleanupCategory { Id = "directx", NameEnglish = "DirectX shader cache", NameRomanian = "Cache de shadere DirectX", DescriptionEnglish = "Windows Direct3D cache · older than 7 days", DescriptionRomanian = "Cache Direct3D Windows · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "D3DSCache") }, MinimumAge = TimeSpan.FromDays(7) });
             categories.Add(new CleanupCategory { Id = "nvidia-dx", NameEnglish = "NVIDIA DirectX shader cache", NameRomanian = "Cache DirectX NVIDIA", DescriptionEnglish = "NVIDIA DXCache · older than 7 days", DescriptionRomanian = "NVIDIA DXCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "NVIDIA", "DXCache") }, MinimumAge = TimeSpan.FromDays(7) });
@@ -261,6 +262,17 @@ namespace NetworkMonitorApp
                 catch { }
             }
             return running.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+
+        private static bool StremioRunning()
+        {
+            foreach (string name in new[] { "stremio", "stremio-runtime", "stremio-service", "stremio-server" })
+            {
+                Process[] processes = Process.GetProcessesByName(name);
+                foreach (Process process in processes) process.Dispose();
+                if (processes.Length > 0) return true;
+            }
+            return false;
         }
 
         private void CreateCategoryCards()
@@ -412,6 +424,7 @@ namespace NetworkMonitorApp
                     foreach (string root in category.Roots)
                     {
                         if (files.Count >= MaximumFilesPerCategory) break;
+                        if (category.Id == "stremio-cache" && !IsSafeNonReparsePath(root, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))) continue;
                         ScanDirectory(root, root, cutoff, files);
                     }
                     results[category.Id] = files;
@@ -500,6 +513,11 @@ namespace NetworkMonitorApp
             List<CleanupCategory> selected = categories.Where(delegate(CleanupCategory item) { return item.Selected.Checked && item.Files.Count > 0; }).ToList();
             List<CleanupFileCandidate> files = selected.SelectMany(delegate(CleanupCategory item) { return item.Files; }).ToList();
             if (files.Count == 0) return;
+            if (selected.Any(item => item.Id == "stremio-cache") && StremioRunning())
+            {
+                GlassMessageDialog.Show(this, Localization.Pair(language, "Close Stremio before cleaning its cache.", "Închide Stremio înainte de a-i curăța cache-ul."), Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
             if (selected.Any(delegate(CleanupCategory item) { return item.IsBrowserCategory; }))
             {
                 string[] runningBrowsers = GetRunningSupportedBrowsers();
@@ -535,6 +553,9 @@ namespace NetworkMonitorApp
                 int deleted = 0;
                 long freed = 0;
                 int skipped = 0;
+                var stremioPaths = new HashSet<string>(selected.Where(c => c.Id == "stremio-cache").SelectMany(c => c.Files).Select(f => f.Path), StringComparer.OrdinalIgnoreCase);
+                var stremioCheck = new Stopwatch();
+                bool stremioOpen = false;
                 HashSet<string> deletedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 HashSet<string> browserPaths = new HashSet<string>(selected.Where(delegate(CleanupCategory item) { return item.IsBrowserCategory; }).SelectMany(delegate(CleanupCategory item) { return item.Files; }).Select(delegate(CleanupFileCandidate file) { return file.Path; }), StringComparer.OrdinalIgnoreCase);
                 Stopwatch browserProcessCheck = Stopwatch.StartNew();
@@ -543,6 +564,15 @@ namespace NetworkMonitorApp
                 {
                     try
                     {
+                        if (stremioPaths.Contains(file.Path))
+                        {
+                            if (!stremioCheck.IsRunning || stremioCheck.ElapsedMilliseconds >= 250)
+                            {
+                                stremioOpen = StremioRunning();
+                                stremioCheck.Restart();
+                            }
+                            if (stremioOpen || !IsSafeNonReparsePath(file.Path, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))) { skipped++; continue; }
+                        }
                         if (browserPaths.Contains(file.Path))
                         {
                             if (browserProcessCheck.ElapsedMilliseconds >= 250)
@@ -552,13 +582,9 @@ namespace NetworkMonitorApp
                             }
                             if (browserProcessRunning) { skipped++; continue; }
                         }
-                        if (!File.Exists(file.Path) || !IsWithinRoot(file.Path, file.Root) || !IsSafeNonReparsePath(file.Path, file.Root)) { skipped++; continue; }
-                        FileAttributes attributes = File.GetAttributes(file.Path);
-                        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || File.GetLastWriteTimeUtc(file.Path) >= file.CutoffUtc) { skipped++; continue; }
-                        long currentLength = new FileInfo(file.Path).Length;
-                        File.Delete(file.Path);
+                        if (!DeleteReviewedFile(file)) { skipped++; continue; }
                         deleted++;
-                        freed += currentLength;
+                        freed += file.Length;
                         deletedPaths.Add(file.Path);
                     }
                     catch { skipped++; }
@@ -631,6 +657,16 @@ namespace NetworkMonitorApp
                     fullPath.StartsWith(fullRoot + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
             }
             catch { return false; }
+        }
+
+        internal static bool DeleteReviewedFile(CleanupFileCandidate file)
+        {
+            if (!IsWithinRoot(file.Path, file.Root) || !IsSafeNonReparsePath(file.Path, file.Root)) return false;
+            var current = new FileInfo(file.Path);
+            if (!current.Exists || (current.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                current.Length != file.Length || current.LastWriteTimeUtc != file.LastWriteUtc || current.LastWriteTimeUtc >= file.CutoffUtc) return false;
+            current.Delete();
+            return true;
         }
 
         private static bool IsSafeNonReparsePath(string path, string root)

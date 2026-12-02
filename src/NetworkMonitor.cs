@@ -4194,6 +4194,7 @@ namespace NetworkMonitorApp
             systemPage = new SystemHealthPage(memoryPage.NotificationIcon, memoryPage) { Visible = false };
             memoryPage.NotificationIcon.DoubleClick += delegate { systemPage.ShowPerformanceWidget(); };
             cleanupPage = new TemporaryCleanupPage() { Visible = false };
+            systemPage.CleanupRequested += ShowCleanupView;
             gameBoosterPage = new GameBoosterPage(enableGameBoosterMonitoring) { Visible = false };
             systemPage.UsageUpdated += delegate(double? cpu, double? gpu) { gameBoosterPage.ObserveHardware(cpu, gpu, memoryPage.CurrentUsagePercent); };
             gameBoosterPage.GameSessionChanged += OnGameBoosterSessionChanged;
@@ -6693,6 +6694,29 @@ namespace NetworkMonitorApp
         public static int Run(string outputPath)
         {
             List<string> results = new List<string>();
+            string diskFixture = Path.Combine(Path.GetTempPath(), "NSM-DiskTest-" + Guid.NewGuid().ToString("N"));
+            string cache = Path.Combine(diskFixture, "stremio-cache");
+            string video = Path.Combine(cache, "chunk");
+            string keep = Path.Combine(diskFixture, "keep.txt");
+            Directory.CreateDirectory(cache);
+            try
+            {
+                File.WriteAllBytes(video, new byte[512]);
+                File.WriteAllBytes(keep, new byte[16]);
+                var usage = new DiskUsageScan();
+                usage.Read(diskFixture, CancellationToken.None);
+                bool ranked = usage.Entries.Count == 2 && usage.Entries[0].Path == cache && usage.Entries[0].Bytes == 512 && usage.Entries[1].Bytes == 16;
+                var entry = new CleanupFileCandidate { Root = cache, Path = keep, Length = 16, LastWriteUtc = File.GetLastWriteTimeUtc(keep), CutoffUtc = DateTime.UtcNow.AddMinutes(1) };
+                bool outsideKept = !TemporaryCleanupPage.DeleteReviewedFile(entry);
+                entry.Path = video;
+                entry.LastWriteUtc = File.GetLastWriteTimeUtc(video);
+                bool changedKept = !TemporaryCleanupPage.DeleteReviewedFile(entry);
+                entry.Length = 512;
+                bool deleted = TemporaryCleanupPage.DeleteReviewedFile(entry);
+                results.Add((ranked && outsideKept && changedKept && deleted && File.Exists(keep) && !File.Exists(video) &&
+                    !AutomaticCleanupPolicy.IsCategoryEligible("stremio-cache", false) ? "PASS" : "FAIL") + " | disk usage ranking and reviewed manual cache cleanup");
+            }
+            finally { File.Delete(video); File.Delete(keep); Directory.Delete(cache); Directory.Delete(diskFixture); }
             bool cleanupBulkSelection = false;
             try
             {
