@@ -4194,7 +4194,7 @@ namespace NetworkMonitorApp
             systemPage = new SystemHealthPage(memoryPage.NotificationIcon, memoryPage) { Visible = false };
             memoryPage.NotificationIcon.DoubleClick += delegate { systemPage.ShowPerformanceWidget(); };
             cleanupPage = new TemporaryCleanupPage() { Visible = false };
-            systemPage.CleanupRequested += ShowCleanupView;
+            systemPage.CleanupRequested += delegate(CleanupCategory category) { ShowCleanupView(); cleanupPage.ReviewDiskCategory(category); };
             gameBoosterPage = new GameBoosterPage(enableGameBoosterMonitoring) { Visible = false };
             systemPage.UsageUpdated += delegate(double? cpu, double? gpu) { gameBoosterPage.ObserveHardware(cpu, gpu, memoryPage.CurrentUsagePercent); };
             gameBoosterPage.GameSessionChanged += OnGameBoosterSessionChanged;
@@ -6703,9 +6703,25 @@ namespace NetworkMonitorApp
             {
                 File.WriteAllBytes(video, new byte[512]);
                 File.WriteAllBytes(keep, new byte[16]);
-                var usage = new DiskUsageScan();
-                usage.Read(diskFixture, CancellationToken.None);
-                bool ranked = usage.Entries.Count == 2 && usage.Entries[0].Path == cache && usage.Entries[0].Bytes == 512 && usage.Entries[1].Bytes == 16;
+                string copyDir = Path.Combine(diskFixture, "second");
+                string copy = Path.Combine(copyDir, "chunk");
+                Directory.CreateDirectory(copyDir);
+                bool ranked;
+                try
+                {
+                    File.Copy(video, copy);
+                    var inventory = new DuplicateInventory();
+                    inventory.Read(diskFixture, CancellationToken.None, null);
+                    results.Add((inventory.FilesHashed == 2 ? "PASS" : "FAIL") + " | duplicate scan skips payload with unique length");
+                    ranked = inventory.Groups.Count == 2 && inventory.Groups.All(g => g.Count == 2 && g[0].Bytes == 512);
+                    var changed = new byte[512];
+                    changed[0] = 1;
+                    File.WriteAllBytes(copy, changed);
+                    var different = new DuplicateInventory();
+                    different.Read(diskFixture, CancellationToken.None, null);
+                    ranked &= different.Groups.Count == 0;
+                }
+                finally { File.Delete(copy); Directory.Delete(copyDir); }
                 var entry = new CleanupFileCandidate { Root = cache, Path = keep, Length = 16, LastWriteUtc = File.GetLastWriteTimeUtc(keep), CutoffUtc = DateTime.UtcNow.AddMinutes(1) };
                 bool outsideKept = !TemporaryCleanupPage.DeleteReviewedFile(entry);
                 entry.Path = video;
@@ -6714,9 +6730,68 @@ namespace NetworkMonitorApp
                 entry.Length = 512;
                 bool deleted = TemporaryCleanupPage.DeleteReviewedFile(entry);
                 results.Add((ranked && outsideKept && changedKept && deleted && File.Exists(keep) && !File.Exists(video) &&
-                    !AutomaticCleanupPolicy.IsCategoryEligible("stremio-cache", false) ? "PASS" : "FAIL") + " | disk usage ranking and reviewed manual cache cleanup");
+                    !AutomaticCleanupPolicy.IsCategoryEligible("stremio-cache", false) ? "PASS" : "FAIL") + " | duplicate files, complete folder contents and reviewed manual cache cleanup");
             }
             finally { File.Delete(video); File.Delete(keep); Directory.Delete(cache); Directory.Delete(diskFixture); }
+            string discoveryFixture = Path.Combine(Path.GetTempPath(), "NSM-Discovery-" + Guid.NewGuid().ToString("N"));
+            string mockLocal = Path.Combine(discoveryFixture, "Profil Élodie", "Local");
+            string redirected = Path.Combine(discoveryFixture, "Redirected", "Tmp");
+            string firefoxCache = Path.Combine(mockLocal, "Mozilla", "Firefox", "Profiles", "random.default", "cache2");
+            string shaderCache = Path.Combine(mockLocal, "D3DSCache");
+            try
+            {
+                foreach (string directory in new[] { redirected, firefoxCache, shaderCache })
+                {
+                    Directory.CreateDirectory(directory);
+                    string file = Path.Combine(directory, "old-cache");
+                    File.WriteAllText(file, "cache");
+                    File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-10));
+                }
+                File.WriteAllText(Path.Combine(redirected, "recent"), "keep");
+                string root = Path.GetPathRoot(discoveryFixture);
+                var detected = TemporaryCleanupPage.FindDiskCandidates(root, mockLocal, redirected, false, false, CancellationToken.None, null);
+                var closed = detected.Select(c => c.Id).OrderBy(id => id).SequenceEqual(new[] { "browser-cache", "directx", "user-temp" }) &&
+                    detected.All(c => c.Files.Count == 1 && c.Files[0].Length == 5);
+                var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments, Environment.SpecialFolderOption.DoNotVerify);
+                if (!String.IsNullOrEmpty(docs))
+                    results.Add((TemporaryCleanupPage.ProtectedTempLocation(Path.Combine(docs, "Temp")) ? "PASS" : "FAIL") +
+                        " | redirected TEMP inside personal documents excluded");
+                using (var page = new TemporaryCleanupPage())
+                {
+                    var snapshot = detected.First(c => c.Id == "user-temp");
+                    page.ReviewDiskCategory(snapshot);
+                    var field = typeof(TemporaryCleanupPage).GetField("categories", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    var selected = ((List<CleanupCategory>)field.GetValue(page)).Where(c => c.Selected.Checked).ToList();
+                    results.Add((selected.Count == 1 && selected[0].Files.SequenceEqual(snapshot.Files) ? "PASS" : "FAIL") +
+                        " | disk review selects exactly the scanned file set");
+                }
+                string downloads = TemporaryCleanupPage.DownloadsPath();
+                results.Add((!String.IsNullOrEmpty(downloads) && TemporaryCleanupPage.ProtectedTempLocation(Path.Combine(downloads, "Temp"))
+                    ? "PASS" : "FAIL") + " | redirected TEMP inside Windows Downloads excluded");
+
+                string nested = Path.Combine(redirected, "Temp");
+                Directory.CreateDirectory(nested);
+                string single = Path.Combine(nested, "one.tmp");
+                File.WriteAllText(single, "test");
+                File.SetLastWriteTimeUtc(single, DateTime.UtcNow.AddDays(-3));
+                // The default temp directory is nested inside the redirected root.
+                var overlap = TemporaryCleanupPage.FindDiskCandidates(root, redirected, redirected, true, true, CancellationToken.None, null);
+                var once = overlap.SelectMany(c => c.Files).Where(f => f.Path == single).ToList();
+                results.Add((once.Count == 1 && once.Sum(f => f.Length) == 4 ? "PASS" : "FAIL") + " | nested temp roots counted once");
+                var stopped = new AutomaticCleanupResult();
+                TemporaryCleanupPage.DeleteAutomaticFiles(true, once, CancellationToken.None, stopped, delegate { return true; });
+                results.Add((stopped.DeletedFiles == 0 && stopped.SkippedBrowserCategories == 1 && File.Exists(single) ? "PASS" : "FAIL") +
+                    " | browser opened after scan preserves cache");
+                results.Add((TemporaryCleanupPage.LimitNotice(49999, AppLanguage.Romanian).Length == 0 &&
+                    TemporaryCleanupPage.LimitNotice(50000, AppLanguage.Romanian).Contains("Limită") ? "PASS" : "FAIL") + " | scan limit visible at threshold");
+                var open = TemporaryCleanupPage.FindDiskCandidates(root, mockLocal, redirected, true, false, CancellationToken.None, null);
+                var unsafeTemp = TemporaryCleanupPage.FindDiskCandidates(root, mockLocal, discoveryFixture, false, false, CancellationToken.None, null);
+                string otherDrive = String.Equals(root, @"D:\", StringComparison.OrdinalIgnoreCase) ? @"C:\" : @"D:\";
+                var other = TemporaryCleanupPage.FindDiskCandidates(otherDrive, mockLocal, redirected, false, false, CancellationToken.None, null);
+                results.Add((closed && open.All(c => !c.IsBrowserCategory) && unsafeTemp.All(c => c.Id != "user-temp") && other.Count == 0 ? "PASS" : "FAIL") +
+                    " | disk cleanup discovery with relocated profile, redirected temp, Firefox, missing optional software, and volume selection");
+            }
+            finally { if (Directory.Exists(discoveryFixture)) Directory.Delete(discoveryFixture, true); }
             bool cleanupBulkSelection = false;
             try
             {

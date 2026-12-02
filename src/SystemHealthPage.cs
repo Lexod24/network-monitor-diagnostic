@@ -93,13 +93,13 @@ namespace NetworkMonitorApp
         private bool gameBoosterActive;
 
         internal event Action<double?, double?> UsageUpdated;
-        internal event Action CleanupRequested;
+        internal event Action<CleanupCategory> CleanupRequested;
         private readonly GlassButton analyzeDisk = new GlassButton { BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.Text };
 
         private void OpenDiskAnalysis(string root)
         {
             using (var dialog = new DiskUsageForm(language, root))
-                if (dialog.ShowDialog(FindForm()) == DialogResult.OK && CleanupRequested != null) CleanupRequested();
+                if (dialog.ShowDialog(FindForm()) == DialogResult.OK && CleanupRequested != null) CleanupRequested(dialog.ReviewCategory);
         }
 
         internal SystemHealthPage(NotifyIcon sharedNotifications, MemoryManagementPage memoryPage)
