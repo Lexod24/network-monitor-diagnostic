@@ -2475,6 +2475,55 @@ namespace NetworkMonitorApp
         }
     }
 
+    internal sealed class UpdateOfferForm : Form
+    {
+        private readonly Image logo = MainForm.LoadEmbeddedBrandLogo();
+        private readonly Font headingFont = new Font("Segoe UI Semibold", 19F);
+        private readonly Font bodyFont = new Font("Segoe UI", 10.5F);
+
+        internal UpdateOfferForm(AppLanguage language, Version version)
+        {
+            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.CenterParent;
+            ShowInTaskbar = false;
+            BackColor = LiquidGlassTheme.WindowRaised;
+            Text = Localization.Get(language, "UpdateAvailableTitle");
+            ClientSize = new Size(484, 228);
+
+            var brand = new PictureBox { Image = logo, SizeMode = PictureBoxSizeMode.Zoom, Bounds = new Rectangle(24, 22, 52, 52) };
+            var product = new Label { Text = "Network & System Monitor", UseMnemonic = false, AutoSize = true, Location = new Point(90, 19), ForeColor = LiquidGlassTheme.SecondaryText };
+            var heading = new Label { Text = Localization.Format(language, "UpdateOfferVersion", version), Font = headingFont, AutoSize = true, Location = new Point(86, 38), ForeColor = LiquidGlassTheme.Text };
+            var body = new Label { Text = Localization.Get(language, "UpdateAvailablePrompt"), Font = bodyFont, UseMnemonic = false, ForeColor = LiquidGlassTheme.Text, MaximumSize = new Size(ClientSize.Width - 48, 0), AutoSize = true, Location = new Point(24, 96) };
+            Controls.AddRange(new Control[] { brand, product, heading, body });
+            int actionTop = body.Bottom + 24;
+            var install = new GlassButton { Text = Localization.Get(language, "UpdateInstall"), DialogResult = DialogResult.Yes, BackColor = LiquidGlassTheme.Sapphire, ForeColor = LiquidGlassTheme.Window, CornerRadius = 11 };
+            var later = new GlassButton { Text = Localization.Get(language, "UpdateLater"), DialogResult = DialogResult.No, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.SecondaryText, CornerRadius = 11 };
+            int right = ClientSize.Width - 24;
+            foreach (GlassButton button in new[] { install, later })
+            {
+                int width = Math.Max(106, TextRenderer.MeasureText(button.Text, button.Font).Width + 34);
+                button.SetBounds(right - width, actionTop, width, 40);
+                right = button.Left - 10;
+                Controls.Add(button);
+            }
+            ClientSize = new Size(ClientSize.Width, install.Bottom + 22);
+            AcceptButton = install;
+            CancelButton = later;
+            ActiveControl = later;
+            MouseEventHandler drag = delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) GlassWindowEffects.BeginWindowDrag(this); };
+            foreach (Control surface in new Control[] { this, product, heading, brand }) surface.MouseDown += drag;
+            GlassWindowEffects.Attach(this, true);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing) { logo.Dispose(); headingFont.Dispose(); bodyFont.Dispose(); }
+        }
+    }
+
     internal static class GlassMessageDialog
     {
         private static AppLanguage language = AppLanguage.English;
@@ -4072,18 +4121,18 @@ namespace NetworkMonitorApp
             reportViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             reportViewButton.Click += delegate { ShowReportView(); };
             navigationMenu.Controls.Add(reportViewButton);
-            systemViewButton = CreateNavigationButton("▣   " + Localization.Get(language, "SystemTab"));
-            systemViewButton.Location = new Point(12, 162);
-            systemViewButton.Size = new Size(Math.Max(130, navigationMenu.ClientSize.Width - 24), 54);
-            systemViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            systemViewButton.Click += delegate { ShowSystemView(); };
-            navigationMenu.Controls.Add(systemViewButton);
             speedTestViewButton = CreateNavigationButton("∿   " + Localization.Get(language, "LatencyTab"));
-            speedTestViewButton.Location = new Point(12, 223);
+            speedTestViewButton.Location = new Point(12, 162);
             speedTestViewButton.Size = new Size(Math.Max(130, navigationMenu.ClientSize.Width - 24), 54);
             speedTestViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             speedTestViewButton.Click += delegate { ShowSpeedTestView(); };
             navigationMenu.Controls.Add(speedTestViewButton);
+            systemViewButton = CreateNavigationButton("▣   " + Localization.Get(language, "SystemTab"));
+            systemViewButton.Location = new Point(12, 223);
+            systemViewButton.Size = new Size(Math.Max(130, navigationMenu.ClientSize.Width - 24), 54);
+            systemViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            systemViewButton.Click += delegate { ShowSystemView(); };
+            navigationMenu.Controls.Add(systemViewButton);
             memoryViewButton = CreateNavigationButton("▦   " + Localization.Get(language, "MemoryTab"));
             memoryViewButton.Location = new Point(12, 284);
             memoryViewButton.Size = new Size(Math.Max(130, navigationMenu.ClientSize.Width - 24), 54);
@@ -4116,7 +4165,7 @@ namespace NetworkMonitorApp
                 sidebarBrandTitle.Width = Math.Max(120, navigationHeader.ClientSize.Width - 24);
                 sidebarBrandTitle.Left = (navigationHeader.ClientSize.Width - sidebarBrandTitle.Width) / 2;
                 brandRule.Width = Math.Max(120, navigationHeader.ClientSize.Width - 40);
-                foreach (GlassButton button in new[] { monitorViewButton, reportViewButton, systemViewButton, speedTestViewButton, memoryViewButton, cleanupViewButton, gameBoosterViewButton, settingsViewButton }) button.Width = Math.Max(130, navigationMenu.ClientSize.Width - 24);
+                foreach (GlassButton button in new[] { monitorViewButton, reportViewButton, speedTestViewButton, systemViewButton, memoryViewButton, cleanupViewButton, gameBoosterViewButton, settingsViewButton }) button.Width = Math.Max(130, navigationMenu.ClientSize.Width - 24);
             };
             brandLogo.Width = 84;
             brandLogo.Height = 84;
@@ -4409,8 +4458,8 @@ namespace NetworkMonitorApp
                 return;
             }
 
-            string prompt = Localization.Format(language, "UpdateAvailablePrompt", update.Version.ToString());
-            if (GlassMessageDialog.Show(this, prompt, Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
+            using (var offer = new UpdateOfferForm(language, update.Version))
+                if (offer.ShowDialog(this) != DialogResult.Yes) return;
             if (updateInstallStarted) return;
             updateInstallStarted = true;
             startStopButton.Enabled = loadLatencyButton.Enabled = false;
@@ -4739,7 +4788,7 @@ namespace NetworkMonitorApp
             return new GlassButton { Text = text, Size = new Size(width, 34), Margin = new Padding(0, 0, 8, 0), BackColor = LiquidGlassTheme.GlassInset, ForeColor = Color.FromArgb(255, 244, 246, 250), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), Cursor = Cursors.Hand };
         }
 
-        private static Image LoadEmbeddedBrandLogo()
+        internal static Image LoadEmbeddedBrandLogo()
         {
             using (Stream stream = typeof(MainForm).Assembly.GetManifestResourceStream("NetworkMonitorApp.BrandLogo.png"))
             {
@@ -7726,6 +7775,11 @@ namespace NetworkMonitorApp
                     Panel sidebarMenu = form.Controls.Find("AppNavigationSidebar", true).OfType<Panel>().FirstOrDefault();
                     Panel scrollableSidebarMenu = form.Controls.Find("AppNavigationMenu", true).OfType<Panel>().FirstOrDefault();
                     bool systemHasSidebarTab = systemAction.Parent != null && systemAction.Parent.Name == "AppNavigationMenu" && sidebarMenu != null && scrollableSidebarMenu != null && scrollableSidebarMenu.AutoScroll;
+                    GlassButton networkTab = (GlassButton)typeof(MainForm).GetField("reportViewButton", flags).GetValue(form);
+                    GlassButton latencyTab = (GlassButton)typeof(MainForm).GetField("speedTestViewButton", flags).GetValue(form);
+                    bool latencyFollowsNetwork = networkTab.Bottom <= latencyTab.Top && latencyTab.Bottom <= systemAction.Top &&
+                        networkTab.Parent.GetNextControl(networkTab, true) == latencyTab && latencyTab.Parent.GetNextControl(latencyTab, true) == systemAction;
+                    results.Add((latencyFollowsNetwork ? "PASS" : "FAIL") + " | sidebar navigation | Network, Latency, System in visual and keyboard order");
                     bool metricTextFits = internetCardValue.Bottom <= 60 && internetCardDetail.Bottom <= 95;
                     Sample metricSample = new Sample { InternetTargetSucceeded = 3, InternetTargetAttempted = 3, InternetLatencyMs = 13, InternetPingStatus = "Success" };
                     bool internetMetricIsConcise = MainForm.FormatInternetCardValue(metricSample, AppLanguage.English) == "3/3 targets" && MainForm.FormatInternetCardDetail(metricSample, AppLanguage.English).Contains("13.0 ms");
