@@ -27,6 +27,17 @@ namespace NetworkMonitorApp
         internal int SkippedBrowserCategories;
     }
 
+    internal sealed class ReviewedCleanupResult
+    {
+        internal readonly HashSet<string> DeletedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal long Freed;
+        internal int Skipped;
+        internal string Summary(AppLanguage language)
+        {
+            return String.Format(Localization.CultureFor(language), Localization.Text(language, "Cleanup complete: {0} deleted · {1} freed · {2} kept."),
+                DeletedPaths.Count, MemoryOptimizerPolicy.FormatBytes(Freed, language), Skipped);
+        }
+    }
     internal sealed class CleanupCategory
     {
         internal string Id;
@@ -278,25 +289,21 @@ namespace NetworkMonitorApp
             catch (UnauthorizedAccessException) { return false; }
             catch (System.Security.SecurityException) { return false; }
         }
-        internal void ReviewDiskCategory(CleanupCategory snapshot)
+        internal bool IsBusy { get { return busy; } }
+
+        internal void ApplyCleanupResult(IList<CleanupCategory> cleaned, ReviewedCleanupResult result)
         {
-            if (snapshot == null) return;
-            if (busy)
+            foreach (var category in categories)
             {
-                GlassMessageDialog.Show(this, Localization.Pair(language, "A cleanup operation is in progress. Review this category after it finishes.", "O operațiune de curățare este în curs. Verifică această categorie după finalizare."), Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
+                category.Files.RemoveAll(f => result.DeletedPaths.Contains(f.Path));
+                if (cleaned.Any(c => c.Id == category.Id)) category.Selected.Checked = false;
+                category.SizeLabel.Text = GetCategoryCountText(category);
+                category.PreviewButton.Enabled = category.Files.Count > 0;
             }
-            var target = categories.First(c => c.Id == snapshot.Id);
-            foreach (var category in categories) category.Selected.Checked = false;
-            target.Files.Clear();
-            target.Files.AddRange(snapshot.Files);
-            hasScanned = true;
-            target.Selected.Checked = true;
-            target.SizeLabel.Text = GetCategoryCountText(target);
-            target.PreviewButton.Enabled = true;
-            ShowPreview(target);
+            previewHeading.Text = Localization.Pair(language, "File preview", "Previzualizare fișiere");
+            previewText.Text = result.Summary(language);
+            status.Text = previewText.Text;
             UpdateSelectionSummary();
-            ScrollControlIntoView(previewText);
         }
         private void CreateCategories()
         {
@@ -480,7 +487,7 @@ namespace NetworkMonitorApp
 
         private string GetCategoryCountText(CleanupCategory category)
         {
-            if (category.Files.Count == 0) return language == AppLanguage.Romanian ? "—" : "—";
+            if (category.Files.Count == 0) return hasScanned ? "0" : "—";
             return category.Files.Count.ToString("N0", CultureInfo.CurrentCulture) + " · " + MemoryOptimizerPolicy.FormatBytes(category.Files.Sum(delegate(CleanupFileCandidate file) { return (double)file.Length; }), language) + LimitNotice(category.Files.Count, language);
         }
 
@@ -624,6 +631,11 @@ namespace NetworkMonitorApp
         private void ShowPreview(CleanupCategory category)
         {
             previewHeading.Text = Localization.Pair(language, "Found files · ", "Fișiere găsite · ") + Localization.Pair(language, category.NameEnglish, category.NameRomanian);
+            previewText.Text = PreviewFiles(category, language);
+        }
+
+        internal static string PreviewFiles(CleanupCategory category, AppLanguage language)
+        {
             IEnumerable<CleanupFileCandidate> files = category.Files.OrderByDescending(delegate(CleanupFileCandidate file) { return file.Length; });
             StringBuilder builder = new StringBuilder();
             int shown = 0;
@@ -636,7 +648,7 @@ namespace NetworkMonitorApp
                 builder.AppendLine(file.Path);
             }
             if (category.Files.Count > shown) builder.AppendLine(String.Format(Localization.CultureFor(language), Localization.Text(language, "… {0} more files"), (category.Files.Count - shown).ToString(Localization.CultureFor(language))));
-            previewText.Text = builder.ToString();
+            return builder.ToString();
         }
 
         private void CleanSelected(object sender, EventArgs e)
@@ -682,59 +694,58 @@ namespace NetworkMonitorApp
             status.Text = Localization.Pair(language, "Deleting the selected temporary files...", "Șterg fișierele temporare selectate...");
             ThreadPool.QueueUserWorkItem(delegate
             {
-                int deleted = 0;
-                long freed = 0;
-                int skipped = 0;
-                var stremioPaths = new HashSet<string>(selected.Where(c => c.Id == "stremio-cache").SelectMany(c => c.Files).Select(f => f.Path), StringComparer.OrdinalIgnoreCase);
-                var stremioCheck = new Stopwatch();
-                bool stremioOpen = false;
-                HashSet<string> deletedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                HashSet<string> browserPaths = new HashSet<string>(selected.Where(delegate(CleanupCategory item) { return item.IsBrowserCategory; }).SelectMany(delegate(CleanupCategory item) { return item.Files; }).Select(delegate(CleanupFileCandidate file) { return file.Path; }), StringComparer.OrdinalIgnoreCase);
-                Stopwatch browserProcessCheck = Stopwatch.StartNew();
-                bool browserProcessRunning = browserPaths.Count > 0 && GetRunningSupportedBrowsers().Length > 0;
-                foreach (CleanupFileCandidate file in files)
-                {
-                    try
-                    {
-                        if (stremioPaths.Contains(file.Path))
-                        {
-                            if (!stremioCheck.IsRunning || stremioCheck.ElapsedMilliseconds >= 250)
-                            {
-                                stremioOpen = StremioRunning();
-                                stremioCheck.Restart();
-                            }
-                            if (stremioOpen || !IsSafeNonReparsePath(file.Path, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))) { skipped++; continue; }
-                        }
-                        if (browserPaths.Contains(file.Path))
-                        {
-                            if (browserProcessCheck.ElapsedMilliseconds >= 250)
-                            {
-                                browserProcessRunning = GetRunningSupportedBrowsers().Length > 0;
-                                browserProcessCheck.Restart();
-                            }
-                            if (browserProcessRunning) { skipped++; continue; }
-                        }
-                        if (!DeleteReviewedFile(file)) { skipped++; continue; }
-                        deleted++;
-                        freed += file.Length;
-                        deletedPaths.Add(file.Path);
-                    }
-                    catch { skipped++; }
-                }
+                var result = DeleteCategoryFiles(selected, files);
                 PostToUi(delegate
                 {
                     busy = false;
-                    foreach (CleanupCategory category in categories)
-                    {
-                        category.Files.RemoveAll(delegate(CleanupFileCandidate file) { return deletedPaths.Contains(file.Path); });
-                        category.SizeLabel.Text = GetCategoryCountText(category);
-                        category.PreviewButton.Enabled = category.Files.Count > 0;
-                    }
                     scanButton.Enabled = true;
-                    status.Text = String.Format(Localization.CultureFor(language), Localization.Text(language, "Cleanup complete: {0} deleted · {1} freed · {2} kept."), deleted.ToString("N0", Localization.CultureFor(language)), MemoryOptimizerPolicy.FormatBytes(freed, language), skipped.ToString("N0", Localization.CultureFor(language)));
-                    UpdateSelectionSummary();
+                    ApplyCleanupResult(selected, result);
                 });
             });
+        }
+
+        internal static ReviewedCleanupResult DeleteCategoryFiles(IList<CleanupCategory> selected, IList<CleanupFileCandidate> files)
+        {
+            var result = new ReviewedCleanupResult();
+
+
+            var stremioPaths = new HashSet<string>(selected.Where(c => c.Id == "stremio-cache").SelectMany(c => c.Files).Select(f => f.Path), StringComparer.OrdinalIgnoreCase);
+            var stremioCheck = new Stopwatch();
+            bool stremioOpen = false;
+
+            HashSet<string> browserPaths = new HashSet<string>(selected.Where(delegate(CleanupCategory item) { return item.IsBrowserCategory; }).SelectMany(delegate(CleanupCategory item) { return item.Files; }).Select(delegate(CleanupFileCandidate file) { return file.Path; }), StringComparer.OrdinalIgnoreCase);
+            Stopwatch browserProcessCheck = Stopwatch.StartNew();
+            bool browserProcessRunning = browserPaths.Count > 0 && GetRunningSupportedBrowsers().Length > 0;
+            foreach (CleanupFileCandidate file in files)
+            {
+                try
+                {
+                    if (stremioPaths.Contains(file.Path))
+                    {
+                        if (!stremioCheck.IsRunning || stremioCheck.ElapsedMilliseconds >= 250)
+                        {
+                            stremioOpen = StremioRunning();
+                            stremioCheck.Restart();
+                        }
+                        if (stremioOpen || !IsSafeNonReparsePath(file.Path, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))) { result.Skipped++; continue; }
+                    }
+                    if (browserPaths.Contains(file.Path))
+                    {
+                        if (browserProcessCheck.ElapsedMilliseconds >= 250)
+                        {
+                            browserProcessRunning = GetRunningSupportedBrowsers().Length > 0;
+                            browserProcessCheck.Restart();
+                        }
+                        if (browserProcessRunning) { result.Skipped++; continue; }
+                    }
+                    if (!DeleteReviewedFile(file)) { result.Skipped++; continue; }
+
+                    result.Freed += file.Length;
+                    result.DeletedPaths.Add(file.Path);
+                }
+                catch { result.Skipped++; }
+            }
+            return result;
         }
 
         internal AutomaticCleanupResult CleanAutomaticOnExit(CancellationToken cancellationToken, Action<string> reportProgress)

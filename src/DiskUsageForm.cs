@@ -166,7 +166,11 @@ namespace NetworkMonitorApp
         private readonly ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false };
         private CancellationTokenSource scan;
         private bool duplicateMode;
-        internal CleanupCategory ReviewCategory { get; private set; }
+        internal Func<bool> CleanupBusy;
+        internal event Action<CleanupCategory, ReviewedCleanupResult> Cleaned;
+        private bool deleting;
+        private readonly GlassButton closeView = new GlassButton { Text = "×", Dock = DockStyle.Right, Width = 44, Name = "CloseDiskAnalysis" };
+        private readonly TextBox preview = new TextBox { ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Both, WordWrap = false, Dock = DockStyle.Bottom, Height = 96, Visible = false, BorderStyle = BorderStyle.None, BackColor = LiquidGlassTheme.WindowRaised, ForeColor = LiquidGlassTheme.Text };
         private readonly GlassButton review = new GlassButton { Enabled = false };
         private string T(params string[] values) { return values[(int)language]; }
 
@@ -203,13 +207,15 @@ namespace NetworkMonitorApp
             var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 0, 0, 8) };
             up.Enabled = true;
             up.Text = SearchText;
-            review.Text = T("Review files", "Verifică fișierele", "Examiner les fichiers", "Revisar archivos", "Esamina i file", "Dateien prüfen", "Rever ficheiros");
-            review.Click += delegate {
-                if (list.SelectedItems.Count != 1) return;
-                ReviewCategory = list.SelectedItems[0].Tag as CleanupCategory;
-                if (ReviewCategory != null) DialogResult = DialogResult.OK;
+            review.Text = T("Clean category", "Curăță categoria", "Nettoyer la catégorie", "Limpiar categoría", "Pulisci categoria", "Kategorie bereinigen", "Limpar categoria");
+            review.Click += delegate { CleanSelection(); };
+            list.SelectedIndexChanged += delegate
+            {
+                var category = list.SelectedItems.Count == 1 ? list.SelectedItems[0].Tag as CleanupCategory : null;
+                review.Enabled = category != null && !deleting;
+                preview.Visible = category != null;
+                preview.Text = category == null ? "" : TemporaryCleanupPage.PreviewFiles(category, language);
             };
-            list.SelectedIndexChanged += delegate { review.Enabled = list.SelectedItems.Count == 1 && list.SelectedItems[0].Tag is CleanupCategory; };
             foreach (GlassButton button in new[] { up, review, bin })
             {
                 button.ForeColor = ForeColor;
@@ -219,9 +225,18 @@ namespace NetworkMonitorApp
             }
             bar.Controls.AddRange(new Control[] { drives, up, review, bin });
             var surface = new SoftSurfacePanel { Dock = DockStyle.Fill, Padding = new Padding(12), CornerRadius = 16 };
-            surface.Controls.Add(list);
+            surface.Controls.Add(list); surface.Controls.Add(preview);
             var heading = new Label { Dock = DockStyle.Top, Height = 42, Font = new Font("Segoe UI", 16, FontStyle.Bold), Text = T("Free up disk space", "Eliberează spațiu pe disc", "Utilisation du disque", "Uso del disco", "Spazio occupato", "Speicherbelegung", "Utilização do disco") };
-            Controls.Add(surface); Controls.Add(status); Controls.Add(location); Controls.Add(bar); Controls.Add(heading);
+            var header = new Panel { Dock = DockStyle.Top, Height = 44, Padding = new Padding(0, 0, 0, 6) };
+            heading.Dock = DockStyle.Fill;
+            closeView.AccessibleName = T("Close and return to System", "Închide și revino la Sistem", "Fermer et revenir au système", "Cerrar y volver a Sistema", "Chiudi e torna a Sistema", "Schließen und zurück zu System", "Fechar e voltar ao Sistema");
+            closeView.ForeColor = ForeColor;
+            closeView.BackColor = LiquidGlassTheme.GlassInset;
+            closeView.Click += delegate { Close(); };
+            CancelButton = closeView;
+            header.Controls.Add(heading);
+            header.Controls.Add(closeView);
+            Controls.Add(surface); Controls.Add(status); Controls.Add(location); Controls.Add(bar); Controls.Add(header);
             foreach (DriveInfo drive in DriveInfo.GetDrives().Where(d => (d.DriveType == DriveType.Fixed || d.DriveType == DriveType.Removable) && d.IsReady)) drives.Items.Add(drive.Name);
             drives.SelectedIndex = drives.Items.IndexOf(selectedDrive ?? String.Empty);
             if (drives.SelectedIndex < 0 && drives.Items.Count > 0) drives.SelectedIndex = 0;
@@ -244,9 +259,54 @@ namespace NetworkMonitorApp
                 if (result < 0 && result != unchecked((int)0x800704C7)) GlassMessageDialog.Show(this, Marshal.GetExceptionForHR(result).Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 OpenDrive();
             };
+            FormClosing += delegate(object sender, FormClosingEventArgs e) { if (deleting && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
             FormClosed += delegate { if (scan != null) scan.Cancel(); };
         }
 
+        private async void CleanSelection()
+        {
+            if (deleting || list.SelectedItems.Count != 1) return;
+            var row = list.SelectedItems[0];
+            var category = row.Tag as CleanupCategory;
+            if (category == null || category.Files.Count == 0) return;
+            if (CleanupBusy != null && CleanupBusy())
+            {
+                status.Text = Localization.Pair(language, "A cleanup operation is in progress. Review this category after it finishes.", "O operațiune de curățare este în curs. Verifică această categorie după finalizare.");
+                return;
+            }
+            var files = category.Files.ToList();
+            string name = Localization.Pair(language, category.NameEnglish, category.NameRomanian);
+            string prompt = String.Format(Localization.CultureFor(language), Localization.Text(language,
+                "Delete {0} temporary files from {1} categories (about {2})? Locked, recent, or out-of-scope files will be kept."),
+                files.Count, 1, FormatSize(files.Sum(f => f.Length)));
+            if (GlassMessageDialog.Show(this, name + Environment.NewLine + prompt, review.Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+            deleting = true;
+            bool binEnabled = bin.Enabled;
+            closeView.Enabled = drives.Enabled = up.Enabled = review.Enabled = bin.Enabled = list.Enabled = false;
+            status.Text = Localization.Pair(language, "Deleting the selected temporary files...", "Șterg fișierele temporare selectate...");
+            try
+            {
+                var result = await Task.Run(() => TemporaryCleanupPage.DeleteCategoryFiles(new[] { category }, files));
+                if (IsDisposed) return;
+                category.Files.RemoveAll(f => result.DeletedPaths.Contains(f.Path));
+                row.Selected = false;
+                if (category.Files.Count == 0) list.Items.Remove(row);
+                else row.SubItems[2].Text = FormatSize(category.Files.Sum(f => f.Length));
+                preview.Visible = false;
+                preview.Clear();
+                status.Text = name + " · " + result.Summary(language);
+                if (Cleaned != null) Cleaned(category, result);
+            }
+            finally
+            {
+                deleting = false;
+                if (!IsDisposed)
+                {
+                    closeView.Enabled = drives.Enabled = up.Enabled = list.Enabled = true;
+                    bin.Enabled = binEnabled;
+                }
+            }
+        }
         private void OpenDrive()
         {
 

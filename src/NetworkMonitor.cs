@@ -4194,7 +4194,8 @@ namespace NetworkMonitorApp
             systemPage = new SystemHealthPage(memoryPage.NotificationIcon, memoryPage) { Visible = false };
             memoryPage.NotificationIcon.DoubleClick += delegate { systemPage.ShowPerformanceWidget(); };
             cleanupPage = new TemporaryCleanupPage() { Visible = false };
-            systemPage.CleanupRequested += delegate(CleanupCategory category) { ShowCleanupView(); cleanupPage.ReviewDiskCategory(category); };
+            systemPage.CleanupBusy = delegate { return cleanupPage.IsBusy; };
+            systemPage.DiskCleaned += delegate(CleanupCategory category, ReviewedCleanupResult result) { cleanupPage.ApplyCleanupResult(new[] { category }, result); };
             gameBoosterPage = new GameBoosterPage(enableGameBoosterMonitoring) { Visible = false };
             systemPage.UsageUpdated += delegate(double? cpu, double? gpu) { gameBoosterPage.ObserveHardware(cpu, gpu, memoryPage.CurrentUsagePercent); };
             gameBoosterPage.GameSessionChanged += OnGameBoosterSessionChanged;
@@ -6759,11 +6760,17 @@ namespace NetworkMonitorApp
                 using (var page = new TemporaryCleanupPage())
                 {
                     var snapshot = detected.First(c => c.Id == "user-temp");
-                    page.ReviewDiskCategory(snapshot);
-                    var field = typeof(TemporaryCleanupPage).GetField("categories", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                    var selected = ((List<CleanupCategory>)field.GetValue(page)).Where(c => c.Selected.Checked).ToList();
-                    results.Add((selected.Count == 1 && selected[0].Files.SequenceEqual(snapshot.Files) ? "PASS" : "FAIL") +
-                        " | disk review selects exactly the scanned file set");
+                    var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    var catalog = (List<CleanupCategory>)typeof(TemporaryCleanupPage).GetField("categories", flags).GetValue(page);
+                    var target = catalog.First(c => c.Id == snapshot.Id);
+                    target.Files.AddRange(snapshot.Files);
+                    target.Selected.Checked = true;
+                    var result = TemporaryCleanupPage.DeleteCategoryFiles(new[] { snapshot }, snapshot.Files);
+                    page.ApplyCleanupResult(new[] { snapshot }, result);
+                    var preview = (TextBox)typeof(TemporaryCleanupPage).GetField("previewText", flags).GetValue(page);
+                    results.Add((result.DeletedPaths.Count == snapshot.Files.Count && result.Freed == 5 && !target.Selected.Checked &&
+                        target.Files.Count == 0 && !target.PreviewButton.Enabled && preview.Text == result.Summary(page.Language)
+                        ? "PASS" : "FAIL") + " | one-step cleanup reconciles selection, result and stale preview");
                 }
                 string downloads = TemporaryCleanupPage.DownloadsPath();
                 results.Add((!String.IsNullOrEmpty(downloads) && TemporaryCleanupPage.ProtectedTempLocation(Path.Combine(downloads, "Temp"))
