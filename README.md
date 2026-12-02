@@ -1,10 +1,10 @@
 # Network & System Monitor
 
-Windows 10/11 application for network diagnostics, latency testing, RAM monitoring, hardware usage and storage health, reviewed temporary-file cleanup, and a safe game-session booster. The current source version is **2.3.10**.
+Windows 10/11 application for network diagnostics, latency testing, RAM monitoring, hardware usage and storage health, reviewed temporary-file cleanup, and a safe game-session booster. The current source version is **2.3.11**.
 
 ## Downloads
 
-- **Installable:** [NetworkSystemMonitor-Setup-2.3.10.exe](https://github.com/Lexod24/network-monitor-diagnostic/releases/latest) installs for the current Windows user and creates Start menu and desktop shortcuts. It does not require administrator rights.
+- **Installable:** [NetworkSystemMonitor-Setup-2.3.11.exe](https://github.com/Lexod24/network-monitor-diagnostic/releases/latest) installs for the current Windows user and creates Start menu and desktop shortcuts. It does not require administrator rights.
 - **Portable:** [NetworkMonitor-Portable.zip](https://github.com/Lexod24/network-monitor-diagnostic/releases/latest) contains `NetworkMonitor.exe`; extract it and run it without installing.
 
 Both editions check for updates while the application is open. The app asks before downloading and installing an update. The portable edition still uses the current Windows user's AppData for settings and logs. WebView2 Runtime is required for embedded provider speed tests and latency-under-load tests.

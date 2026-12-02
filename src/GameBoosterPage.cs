@@ -22,9 +22,12 @@ namespace NetworkMonitorApp
         private readonly GlassButton choose = new GlassButton();
         private readonly GlassButton launch = new GlassButton();
         private readonly GlassButton remove = new GlassButton();
-        private readonly GlassButton benchmarkButton = new GlassButton();
-        private readonly GlassButton resetBenchmark = new GlassButton();
+        private readonly GlassButton benchmarkButton = new GlassButton { Name = "MeasureCurrentGame" };
+        private readonly GlassButton comparisonToggle = new GlassButton { Name = "ShowGameComparison" };
+        private readonly GlassButton comparisonBenchmark = new GlassButton { Name = "MeasureComparison", Visible = false };
+        private readonly GlassButton resetBenchmark = new GlassButton { Visible = false };
         private readonly GlassComboBox gameSelector = new GlassComboBox();
+        private readonly GlassComboBox benchmarkModeSelector = new GlassComboBox { Name = "BenchmarkMode", Visible = false };
         private readonly CheckBox boostPriority = new CheckBox();
         private readonly CheckBox boostPowerPlan = new CheckBox();
         private readonly ToolTip boostPriorityTip = new ToolTip();
@@ -49,6 +52,8 @@ namespace NetworkMonitorApp
         private PresentMonCapture frameCapture;
         private PresentMonCapture benchmarkCapture;
         private BenchmarkConfiguration benchmarkConfiguration;
+        private BenchmarkMode? benchmarkModeOverride;
+        private bool resumePriorityBoost, resumePowerBoost, comparisonExpanded;
         private string benchmarkPath;
         private string benchmarkFeedback;
         private readonly List<GameBenchmarkRun> benchmarkRuns = new List<GameBenchmarkRun>();
@@ -66,7 +71,7 @@ namespace NetworkMonitorApp
         {
             Dock = DockStyle.Fill;
             AutoScroll = true;
-            var content = new Panel { Name = "GameBoosterContent", Dock = DockStyle.Top, Height = 950, BackColor = LiquidGlassTheme.Window };
+            var content = new Panel { Name = "GameBoosterContent", Dock = DockStyle.Top, BackColor = LiquidGlassTheme.Window };
             title.Location = new Point(24, 20); title.Size = new Size(760, 40); title.ForeColor = LiquidGlassTheme.Text; title.Font = new Font("Segoe UI Semibold", 23F, FontStyle.Bold);
             subtitle.Location = new Point(26, 62); subtitle.Size = new Size(900, 28); subtitle.ForeColor = LiquidGlassTheme.SecondaryText; subtitle.Font = new Font("Segoe UI", 9.5F);
             content.Controls.Add(title); content.Controls.Add(subtitle);
@@ -74,10 +79,12 @@ namespace NetworkMonitorApp
             SoftSurfacePanel profileCard = new SoftSurfacePanel { Name = "GameBoosterProfiles", Location = new Point(20, 108), Size = new Size(900, 210), CornerRadius = 20, Padding = new Padding(16), BorderColor = Color.FromArgb(100, 117, 146, 184), FillTopColor = Color.FromArgb(255, 25, 38, 57), FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(35, 122, 172, 255) };
             profile.Location = new Point(20, 14); profile.Size = new Size(600, 24); profile.AutoSize = false; profile.ForeColor = LiquidGlassTheme.Text; profile.Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold); profile.BackColor = Color.Transparent;
             gameSelector.Location = new Point(20, 46); gameSelector.Size = new Size(600, 38); gameSelector.DropDownStyle = ComboBoxStyle.DropDownList;
-            foreach (GlassButton button in new[] { choose, launch, remove, benchmarkButton, resetBenchmark })
+            foreach (GlassButton button in new[] { choose, launch, remove, benchmarkButton, comparisonToggle, comparisonBenchmark, resetBenchmark })
             {
                 button.Size = new Size(160, 38); button.BackColor = LiquidGlassTheme.GlassInset; button.ForeColor = LiquidGlassTheme.Text; button.Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold); button.Cursor = Cursors.Hand;
             }
+            benchmarkButton.BackColor = LiquidGlassTheme.Sapphire;
+            benchmarkButton.ForeColor = Color.FromArgb(9, 15, 24);
             profileCard.Controls.Add(profile); profileCard.Controls.Add(gameSelector); profileCard.Controls.Add(choose); profileCard.Controls.Add(launch); profileCard.Controls.Add(remove);
             remove.Name = "RemoveGameProfile";
             boostPriority.Location = new Point(20, 143); boostPriority.Size = new Size(600, 24); boostPriority.AutoSize = false; boostPriority.Checked = ReadPriorityBoostSetting(); boostPriority.Font = new Font("Segoe UI", 8.5F); boostPriority.ForeColor = LiquidGlassTheme.Text; boostPriority.BackColor = Color.FromArgb(255, 25, 38, 57); boostPriority.Cursor = Cursors.Hand;
@@ -116,7 +123,7 @@ namespace NetworkMonitorApp
             sessionCard.Controls.Add(status); sessionCard.Controls.Add(report); content.Controls.Add(sessionCard);
             SoftSurfacePanel benchmarkCard = new SoftSurfacePanel
             {
-                Name = "GameBoosterBenchmark", Location = new Point(20, 634), Size = new Size(900, 240), CornerRadius = 20,
+                Name = "GameBoosterBenchmark", Location = new Point(20, 634), Size = new Size(900, 232), CornerRadius = 20,
                 BorderColor = Color.FromArgb(100, 117, 146, 184), FillTopColor = Color.FromArgb(255, 25, 38, 57),
                 FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(35, 83, 220, 183)
             };
@@ -124,25 +131,23 @@ namespace NetworkMonitorApp
             benchmarkTitle.Font = new Font("Segoe UI Semibold", 13F);
             benchmarkTitle.ForeColor = LiquidGlassTheme.Text;
             benchmarkHelp.SetBounds(20, 47, 840, 56);
-            benchmarkSummary.SetBounds(20, 153, 840, 77);
+            benchmarkSummary.SetBounds(20, 153, 840, 68);
             foreach (Label label in new[] { benchmarkTitle, benchmarkHelp, benchmarkSummary })
             {
                 label.BackColor = Color.Transparent;
                 if (label != benchmarkTitle) label.ForeColor = LiquidGlassTheme.SecondaryText;
                 benchmarkCard.Controls.Add(label);
             }
-            benchmarkButton.SetBounds(20, 106, 176, 38);
-            resetBenchmark.SetBounds(203, 106, 154, 38);
-            benchmarkCard.Controls.Add(benchmarkButton);
-            benchmarkCard.Controls.Add(resetBenchmark);
+            benchmarkCard.Controls.AddRange(new Control[] { benchmarkButton, comparisonToggle, benchmarkModeSelector, comparisonBenchmark, resetBenchmark });
             content.Controls.Add(benchmarkCard);
             benchmarkButton.Click += delegate
             {
                 if (benchmarkCapture != null) FinishBenchmark(null);
-                else BeginBenchmark();
+                else BeginBenchmark(BenchmarkMode.Current);
             };
+            comparisonBenchmark.Click += delegate { BeginBenchmark((BenchmarkMode)Math.Max(0, benchmarkModeSelector.SelectedIndex)); };
             resetBenchmark.Click += delegate { ResetBenchmarkRuns(); };
-            note.Location = new Point(26, 890); note.Size = new Size(888, 44); note.ForeColor = LiquidGlassTheme.MutedText; note.Font = new Font("Segoe UI", 8.5F); note.BackColor = Color.Transparent;
+            note.Location = new Point(26, 936); note.Size = new Size(888, 44); note.ForeColor = LiquidGlassTheme.MutedText; note.Font = new Font("Segoe UI", 8.5F); note.BackColor = Color.Transparent;
             content.Controls.Add(note);
             int layoutWidth = -1;
             Action fitContent = delegate
@@ -157,8 +162,10 @@ namespace NetworkMonitorApp
                 title.Width = subtitle.Width = note.Width = Math.Max(0, width - 52);
                 profileCard.SetBounds(20, 108, cardWidth, 210 + extraHeight);
                 sessionCard.SetBounds(20, 338 + extraHeight, cardWidth, 280);
-                benchmarkCard.SetBounds(20, 634 + extraHeight, cardWidth, 240);
-                note.Top = 890 + extraHeight;
+                int summaryHeight = comparisonExpanded ? (compact ? 152 : 108) : 68;
+                int summaryTop = comparisonExpanded ? 248 : 153;
+                benchmarkCard.SetBounds(20, 634 + extraHeight, cardWidth, summaryTop + summaryHeight + 10);
+                note.Top = benchmarkCard.Bottom + 16;
 
                 gameSelector.Width = innerWidth; profile.Width = innerWidth; boostPriority.Width = innerWidth; boostPowerPlan.Width = innerWidth;
                 boostPriority.Top = 143 + extraHeight;
@@ -172,9 +179,22 @@ namespace NetworkMonitorApp
                 launch.SetBounds(20 + buttonWidth + gap, 98, buttonWidth, 38);
                 remove.SetBounds(compact ? 20 : 20 + (buttonWidth + gap) * 2, compact ? 144 : 98, buttonWidth, 38);
                 int benchmarkWidth = Math.Min(176, Math.Max(0, (innerWidth - gap) / 2));
+                int secondColumn = 20 + benchmarkWidth + gap;
                 benchmarkButton.SetBounds(20, 106, benchmarkWidth, 38);
-                resetBenchmark.SetBounds(20 + benchmarkWidth + gap, 106, Math.Min(154, benchmarkWidth), 38);
-                content.Height = 950 + extraHeight;
+                comparisonToggle.SetBounds(secondColumn, 106, benchmarkWidth, 38);
+                benchmarkModeSelector.SetBounds(20, 156, Math.Min(380, innerWidth), 36);
+                comparisonBenchmark.SetBounds(20, 200, benchmarkWidth, 38);
+                resetBenchmark.SetBounds(secondColumn, 200, benchmarkWidth, 38);
+                benchmarkSummary.SetBounds(20, summaryTop, innerWidth, summaryHeight);
+                content.Height = note.Bottom + 16;
+            };
+            comparisonToggle.Click += delegate
+            {
+                comparisonExpanded = !comparisonExpanded;
+                benchmarkModeSelector.Visible = comparisonBenchmark.Visible = resetBenchmark.Visible = comparisonExpanded;
+                layoutWidth = -1;
+                fitContent();
+                RenderBenchmark();
             };
             content.ClientSizeChanged += delegate { fitContent(); };
             Controls.Add(content);
@@ -257,8 +277,13 @@ namespace NetworkMonitorApp
         internal void Localize(AppLanguage value)
         {
             language = value;
+            int previousMode = Math.Max(0, benchmarkModeSelector.SelectedIndex);
+            benchmarkModeSelector.AccessibleName = T("Benchmark mode", "Mod de măsurare", "Mode de mesure", "Modo de medición", "Modalità di misurazione", "Messmodus", "Modo de medição");
+            benchmarkModeSelector.Items.Clear();
+            benchmarkModeSelector.Items.AddRange(new[] { BenchmarkLabel(BenchmarkMode.Reference), BenchmarkLabel(BenchmarkMode.Priority), BenchmarkLabel(BenchmarkMode.PowerPlan) });
+            benchmarkModeSelector.SelectedIndex = previousMode;
             title.Text = T("Game Booster", "Amplificator jocuri", "Optimisation des jeux", "Optimizador de juegos", "Ottimizzazione giochi", "Spieleoptimierung", "Otimização de jogos");
-            subtitle.Text = T("Game profiles, a safe low-overhead session mode, and frame-pacing telemetry.", "Profiluri de joc, un mod sigur cu impact redus și măsurarea timpilor cadrelor.", "Profils de jeu, mode sûr à faible impact et mesure des temps d'image.", "Perfiles de juego, modo seguro de bajo impacto y medición de tiempos de fotograma.", "Profili di gioco, modalità sicura a basso impatto e misurazione dei tempi dei fotogrammi.", "Spielprofile, ein sicherer Modus mit geringer Last und Frame-Pacing-Messung.", "Perfis de jogo, modo seguro de baixo impacto e medição dos tempos dos fotogramas.");
+            subtitle.Text = T("Open a saved game as usual. Game Booster starts automatically.", "Deschide un joc salvat ca de obicei. Game Booster pornește automat.", "Lancez un jeu enregistré comme d’habitude. L’optimisation démarre automatiquement.", "Abre un juego guardado como de costumbre. La optimización se activa automáticamente.", "Avvia un gioco salvato come al solito. L’ottimizzazione si attiva automaticamente.", "Starte ein gespeichertes Spiel wie gewohnt. Die Optimierung startet automatisch.", "Abra um jogo guardado como de costume. A otimização inicia automaticamente.");
             boostPriority.Text = T("Temporary game priority: Above normal", "Prioritate temporară joc: Peste normal", "Priorité temporaire du jeu : supérieure", "Prioridad temporal del juego: superior", "Priorità temporanea gioco: superiore", "Spielpriorität temporär: Über normal", "Prioridade temporária do jogo: acima do normal");
             boostPowerPlan.Text = T("High performance on AC power", "Performanță ridicată la priză", "Haute performance sur secteur", "Alto rendimiento conectado a la red", "Prestazioni elevate con alimentazione di rete", "Höchstleistung im Netzbetrieb", "Alto desempenho ligado à rede");
             boostPriorityTip.SetToolTip(boostPriority, T("Optional CPU scheduling preference. The original priority is restored when the game session ends. It does not guarantee higher FPS and may be denied by Windows or anti-cheat software.", "Preferință opțională de planificare CPU. Prioritatea inițială este restaurată la sfârșitul sesiunii. Nu garantează mai mult FPS și poate fi refuzată de Windows sau anti-cheat.", "Préférence facultative d'ordonnancement CPU. La priorité d'origine est restaurée à la fin de la session. Aucun gain FPS n'est garanti ; Windows ou l'anti-triche peuvent refuser.", "Preferencia opcional de planificación de CPU. Se restaura la prioridad original al terminar la sesión. No garantiza más FPS y Windows o el anti-trampas pueden denegarla.", "Preferenza facoltativa di pianificazione CPU. La priorità originale viene ripristinata al termine della sessione. Nessun aumento FPS garantito; Windows o l'anti-cheat possono negarla.", "Optionale CPU-Planungseinstellung. Die ursprüngliche Priorität wird nach der Spielsitzung wiederhergestellt. Kein FPS-Zuwachs garantiert; Windows oder Anti-Cheat können dies ablehnen.", "Preferência opcional de agendamento da CPU. A prioridade original é restaurada no fim da sessão. Não garante mais FPS e pode ser recusada pelo Windows ou anti-cheat."));
@@ -453,12 +478,12 @@ namespace NetworkMonitorApp
 
         private void Poll(bool allowPowerBoost = true)
         {
-            if (priorityBoostHandle != null && (!Active || !boostPriority.Checked))
+            if (priorityBoostHandle != null && (!Active || !WantsGamePriority))
                 RestoreGamePriority();
             bool recoveringPowerPlan = powerRestorePending;
             if (originalPowerScheme.HasValue)
             {
-                if (!Active || !boostPowerPlan.Checked || powerRestorePending || !HasExternalPower())
+                if (!Active || !WantsGamePowerPlan || powerRestorePending || !HasExternalPower())
                     RestoreGamePowerPlan();
                 else
                 {
@@ -544,6 +569,7 @@ namespace NetworkMonitorApp
             if (!Active) return;
             if (benchmarkCapture != null) SetBenchmarkIncomplete();
             DisposeBenchmark();
+            benchmarkModeOverride = null;
             RestoreGamePowerPlan();
             RestoreGamePriority();
             if (frameCapture != null) { frameCapture.Dispose(); frameCapture = null; }
@@ -616,7 +642,7 @@ namespace NetworkMonitorApp
 
         private void ApplyGamePowerPlan()
         {
-            if (!boostPowerPlan.Checked || originalPowerScheme.HasValue) return;
+            if (!WantsGamePowerPlan || originalPowerScheme.HasValue) return;
             if (!HasExternalPower())
             {
                 powerPlanBoostStatus = T("High performance requires AC power", "Planul Performanță ridicată necesită alimentare la priză", "Le mode Haute performance nécessite une alimentation secteur", "Alto rendimiento requiere alimentación de red", "Prestazioni elevate richiede l'alimentazione di rete", "Höchstleistung erfordert Netzbetrieb", "Alto desempenho requer alimentação da rede");
@@ -695,7 +721,7 @@ namespace NetworkMonitorApp
 
         private void ApplyGamePriority(int processId)
         {
-            if (processId <= 0 || !boostPriority.Checked || priorityBoostHandle != null) return;
+            if (processId <= 0 || !WantsGamePriority || priorityBoostHandle != null) return;
             SafeProcessHandle game = null;
             try
             {
@@ -792,31 +818,39 @@ namespace NetworkMonitorApp
             internal string Context;
         }
 
+        internal static bool IsBoostRequested(BenchmarkMode? benchmarkMode, BenchmarkMode boost, bool savedPreference)
+        {
+            return benchmarkMode.HasValue ? benchmarkMode.Value == boost : savedPreference;
+        }
+
+        private bool WantsGamePriority { get { return IsBoostRequested(benchmarkModeOverride, BenchmarkMode.Priority, boostPriority.Checked); } }
+        private bool WantsGamePowerPlan { get { return IsBoostRequested(benchmarkModeOverride, BenchmarkMode.PowerPlan, boostPowerPlan.Checked); } }
+
         private BenchmarkConfiguration ReadBenchmarkConfiguration()
         {
-            if (!Active || (boostPriority.Checked && boostPowerPlan.Checked)) return null;
+            if (!Active) return null;
+            if (!benchmarkModeOverride.HasValue)
+                return new BenchmarkConfiguration { Mode = BenchmarkMode.Current, Context = "current" };
             Guid? currentScheme = ReadActivePowerScheme();
             ProcessPriorityClass currentPriority = ProcessPath.ReadPriority(trackedProcessId, sessionExecutable);
             PowerLineStatus power = SystemInformation.PowerStatus.PowerLineStatus;
             if (!currentScheme.HasValue || currentPriority == 0 || power == PowerLineStatus.Unknown) return null;
+            if ((!WantsGamePowerPlan && originalPowerScheme.HasValue) || (!WantsGamePriority && priorityBoostHandle != null)) return null;
 
-            BenchmarkMode mode = BenchmarkMode.Reference;
+            BenchmarkMode mode = benchmarkModeOverride.Value;
             Guid referenceScheme = currentScheme.Value;
             ProcessPriorityClass referencePriority = currentPriority;
-            if (boostPriority.Checked)
+            if (mode == BenchmarkMode.Priority)
             {
                 if (priorityBoostHandle == null || currentPriority != ProcessPriorityClass.AboveNormal) return null;
-                mode = BenchmarkMode.Priority;
                 referencePriority = originalPriority;
             }
-            else if (boostPowerPlan.Checked)
+            else if (mode == BenchmarkMode.PowerPlan)
             {
                 if (!originalPowerScheme.HasValue || powerRestorePending ||
                     currentScheme.Value != HighPerformanceScheme || power != PowerLineStatus.Online) return null;
-                mode = BenchmarkMode.PowerPlan;
                 referenceScheme = originalPowerScheme.Value;
             }
-            else if (originalPowerScheme.HasValue || priorityBoostHandle != null) return null;
 
             string context = referenceScheme.ToString("D") + "/" + (int)referencePriority + "/" + (int)power;
             return new BenchmarkConfiguration { Mode = mode, Context = context };
@@ -827,13 +861,29 @@ namespace NetworkMonitorApp
             return expected != null && current != null && expected.Mode == current.Mode && expected.Context == current.Context;
         }
 
-        private void BeginBenchmark()
+        private void BeginBenchmark(BenchmarkMode mode)
         {
-            if (!PresentMonCapture.IsSupported) return;
+            if (!Active || !PresentMonCapture.IsSupported || benchmarkCapture != null) return;
+            if (mode != BenchmarkMode.Current)
+            {
+                resumePriorityBoost = priorityBoostHandle != null;
+                resumePowerBoost = originalPowerScheme.HasValue && !powerRestorePending;
+                benchmarkModeOverride = mode;
+                if (!WantsGamePriority) RestoreGamePriority();
+                if (!WantsGamePowerPlan) RestoreGamePowerPlan();
+                if (WantsGamePriority) ApplyGamePriority(trackedProcessId);
+                if (WantsGamePowerPlan) ApplyGamePowerPlan();
+            }
+
             benchmarkConfiguration = ReadBenchmarkConfiguration();
             if (benchmarkConfiguration == null)
             {
-                benchmarkFeedback = T("Choose one boost at most and check that it is active.", "Alege cel mult o optimizare și verifică dacă este activă.", "Choisissez une seule optimisation au maximum et vérifiez son activation.", "Elige como máximo una mejora y comprueba que esté activa.", "Scegli al massimo un’ottimizzazione e verifica che sia attiva.", "Wähle höchstens eine Optimierung und prüfe, ob sie aktiv ist.", "Selecione no máximo uma otimização e confirme que está ativa.");
+                string detail = mode == BenchmarkMode.Priority ? priorityBoostStatus : mode == BenchmarkMode.PowerPlan ? powerPlanBoostStatus : null;
+                benchmarkFeedback = T("Could not verify the selected benchmark mode.", "Modul de măsurare selectat nu a putut fi verificat.", "Impossible de vérifier le mode de mesure sélectionné.", "No se pudo verificar el modo de medición seleccionado.", "Impossibile verificare la modalità di misurazione selezionata.", "Der gewählte Messmodus konnte nicht geprüft werden.", "Não foi possível verificar o modo de medição selecionado.");
+                if (!String.IsNullOrEmpty(detail) &&
+                    (mode == BenchmarkMode.Priority ? priorityBoostHandle == null : !originalPowerScheme.HasValue || powerRestorePending))
+                    benchmarkFeedback += " " + detail;
+                RestoreGameplayAfterBenchmark(true);
                 Render();
                 return;
             }
@@ -841,7 +891,7 @@ namespace NetworkMonitorApp
             benchmarkCapture = new PresentMonCapture(true);
             benchmarkCapture.BenchmarkFinished += FinishBenchmark;
             benchmarkFeedback = null;
-            if (!benchmarkCapture.Start(trackedProcessId)) FinishBenchmark(null);
+            if (!benchmarkCapture.Start(trackedProcessId)) FinishBenchmark(null, true);
             else Render();
         }
 
@@ -852,9 +902,17 @@ namespace NetworkMonitorApp
 
         private void FinishBenchmark(FrameMetrics metrics)
         {
-            if (metrics != null && SameBenchmarkConfiguration(benchmarkConfiguration, ReadBenchmarkConfiguration()))
+            FinishBenchmark(metrics, false);
+        }
+
+        private void FinishBenchmark(FrameMetrics metrics, bool failedToStart)
+        {
+            bool configurationUnchanged = SameBenchmarkConfiguration(benchmarkConfiguration, ReadBenchmarkConfiguration());
+            if (metrics != null && configurationUnchanged)
             {
                 LoadBenchmarkRuns();
+                if (benchmarkConfiguration.Mode == BenchmarkMode.Current)
+                    benchmarkRuns.RemoveAll(run => run.Mode == BenchmarkMode.Current);
                 benchmarkRuns.Add(new GameBenchmarkRun
                 {
                     Context = benchmarkConfiguration.Context,
@@ -865,18 +923,34 @@ namespace NetworkMonitorApp
                 if (benchmarkRuns.Count > 45) benchmarkRuns.RemoveAt(0);
                 benchmarkFeedback = SaveBenchmarkRuns() ? null : T("Result kept for this session only.", "Rezultat păstrat doar pentru această sesiune.", "Résultat conservé pour cette session seulement.", "Resultado disponible solo en esta sesión.", "Risultato disponibile solo in questa sessione.", "Ergebnis nur für diese Sitzung verfügbar.", "Resultado disponível apenas nesta sessão.");
             }
+            else if (failedToStart)
+                benchmarkFeedback = T("The frame capture process could not start.", "Procesul de captură a cadrelor nu a putut porni.", "Le processus de capture des images n’a pas pu démarrer.", "No se pudo iniciar el proceso de captura de fotogramas.", "Impossibile avviare il processo di acquisizione dei fotogrammi.", "Die Frame-Erfassung konnte nicht gestartet werden.", "Não foi possível iniciar o processo de captura de fotogramas.");
             else SetBenchmarkIncomplete();
             DisposeBenchmark();
+            RestoreGameplayAfterBenchmark(configurationUnchanged);
             if (Active) StartFrameCapture(trackedProcessId);
             if (Visible) Render();
         }
 
+        private void RestoreGameplayAfterBenchmark(bool configurationUnchanged)
+        {
+            if (!benchmarkModeOverride.HasValue) return;
+            benchmarkModeOverride = null;
+            if (!resumePriorityBoost) RestoreGamePriority();
+            if (!resumePowerBoost) RestoreGamePowerPlan();
+            if (Active && configurationUnchanged)
+            {
+                if (resumePriorityBoost) ApplyGamePriority(trackedProcessId);
+                if (resumePowerBoost) ApplyGamePowerPlan();
+            }
+        }
+
         private void DisposeBenchmark()
         {
+            benchmarkConfiguration = null;
             if (benchmarkCapture == null) return;
             benchmarkCapture.Dispose();
             benchmarkCapture = null;
-            benchmarkConfiguration = null;
         }
 
         private static string BenchmarkStorageName(string gamePath)
@@ -955,23 +1029,34 @@ namespace NetworkMonitorApp
             }
         }
 
+        private string BenchmarkLabel(BenchmarkMode mode)
+        {
+            if (mode == BenchmarkMode.Priority)
+                return T("Game priority", "Prioritate joc", "Priorité du jeu", "Prioridad del juego", "Priorità del gioco", "Spielpriorität", "Prioridade do jogo");
+            if (mode == BenchmarkMode.PowerPlan)
+                return T("Power plan", "Plan de energie", "Mode d’alimentation", "Plan de energía", "Piano energetico", "Energieplan", "Plano de energia");
+            return T("Reference (no boosts)", "Referință (fără optimizări)", "Référence (sans optimisation)", "Referencia (sin mejoras)", "Riferimento (senza ottimizzazioni)", "Referenz (ohne Optimierung)", "Referência (sem otimizações)");
+        }
+
         private void RenderBenchmark()
         {
             LoadBenchmarkRuns();
             bool running = benchmarkCapture != null;
-            benchmarkTitle.Text = T("Game benchmark", "Benchmark în joc", "Mesure en jeu", "Prueba de rendimiento", "Benchmark di gioco", "Spielebenchmark", "Teste de desempenho");
-            benchmarkHelp.Text = T(
-                "Repeat the same scene and graphics settings. Run first with both boosts off, then with one boost at a time.",
-                "Repetă aceeași scenă cu aceleași setări grafice. Testează întâi cu ambele optimizări oprite, apoi cu câte una activă.",
-                "Répétez la même scène et les mêmes réglages graphiques. Testez d’abord sans optimisation, puis une à la fois.",
-                "Repite la misma escena con los mismos ajustes. Prueba primero sin mejoras y después activa una cada vez.",
-                "Ripeti la stessa scena con le stesse impostazioni. Prova prima senza ottimizzazioni, poi attivane una alla volta.",
-                "Wiederhole dieselbe Szene mit denselben Grafikeinstellungen. Teste zuerst ohne Optimierung, danach jede einzeln.",
-                "Repita a mesma cena com as mesmas definições gráficas. Teste primeiro sem otimizações e depois uma de cada vez.");
+            benchmarkTitle.Text = T("Measure game performance", "Măsoară performanța în joc", "Mesurer les performances", "Medir el rendimiento", "Misura le prestazioni", "Spieleleistung messen", "Medir o desempenho");
+            benchmarkHelp.Text = Active
+                ? T("See how smoothly the game runs with its current settings.", "Vezi cât de fluid rulează jocul cu setările actuale.", "Vérifiez la fluidité du jeu avec ses réglages actuels.", "Comprueba la fluidez del juego con sus ajustes actuales.", "Verifica la fluidità del gioco con le impostazioni attuali.", "Prüfe, wie flüssig das Spiel mit den aktuellen Einstellungen läuft.", "Veja a fluidez do jogo com as definições atuais.")
+                : T("Open a saved game to measure its performance.", "Deschide un joc salvat ca să îi măsori performanța.", "Lancez un jeu enregistré pour mesurer ses performances.", "Abre un juego guardado para medir su rendimiento.", "Avvia un gioco salvato per misurarne le prestazioni.", "Starte ein gespeichertes Spiel, um seine Leistung zu messen.", "Abra um jogo guardado para medir o seu desempenho.");
             benchmarkButton.Text = running ? T("Cancel capture", "Anulează proba", "Annuler la capture", "Cancelar captura", "Annulla acquisizione", "Aufzeichnung abbrechen", "Cancelar captura")
                 : T("Capture 60 s", "Măsoară 60 s", "Mesurer 60 s", "Medir 60 s", "Misura 60 s", "60 s messen", "Medir 60 s");
-            resetBenchmark.Text = T("Reset results", "Resetează rezultatele", "Réinitialiser les résultats", "Restablecer resultados", "Azzera risultati", "Ergebnisse zurücksetzen", "Repor resultados");
+            comparisonToggle.Text = comparisonExpanded
+                ? T("Hide comparison", "Ascunde comparația", "Masquer", "Ocultar", "Nascondi", "Vergleich schließen", "Ocultar comparação")
+                : T("Compare modes", "Compară modurile", "Comparer", "Comparar modos", "Confronta", "Modi vergleichen", "Comparar modos");
+            comparisonBenchmark.Text = T("Run comparison", "Testează modul", "Tester le mode", "Probar modo", "Prova modalità", "Modus testen", "Testar modo");
+            resetBenchmark.Text = T("Reset results", "Șterge rezultatele", "Effacer résultats", "Borrar resultados", "Cancella risultati", "Ergebnisse löschen", "Limpar resultados");
             benchmarkButton.Enabled = Active && PresentMonCapture.IsSupported;
+            comparisonToggle.Enabled = !running && PresentMonCapture.IsSupported;
+            comparisonBenchmark.Enabled = !running && benchmarkButton.Enabled;
+            benchmarkModeSelector.Enabled = !running && PresentMonCapture.IsSupported;
             resetBenchmark.Enabled = !running && benchmarkRuns.Count > 0;
             boostPriority.Enabled = !running;
             boostPowerPlan.Enabled = !running;
@@ -984,7 +1069,9 @@ namespace NetworkMonitorApp
 
             if (running)
             {
-                benchmarkSummary.Text = T(
+                benchmarkSummary.Text = benchmarkCapture.IsBenchmarkSampling
+                    ? T("Measuring performance. Keep playing until the test ends.", "Măsurarea este în curs. Continuă să joci până se termină proba.", "Mesure en cours. Continuez à jouer jusqu’à la fin du test.", "Medición en curso. Sigue jugando hasta que termine la prueba.", "Misurazione in corso. Continua a giocare fino alla fine della prova.", "Messung läuft. Spiele bis zum Ende des Tests weiter.", "Medição em curso. Continue a jogar até o teste terminar.")
+                    : T(
                     "Return to the game. Sampling starts after a 5-second delay.",
                     "Revino în joc. Măsurarea începe după 5 secunde.",
                     "Revenez au jeu. La mesure commence après 5 secondes.",
@@ -994,24 +1081,32 @@ namespace NetworkMonitorApp
                     "Volte ao jogo. A medição começa após 5 segundos.");
                 return;
             }
-            if (benchmarkRuns.Count == 0)
+            var lines = new List<string>();
+            if (!String.IsNullOrEmpty(benchmarkFeedback)) lines.Add(benchmarkFeedback);
+            GameBenchmarkRun latest = benchmarkRuns.LastOrDefault(run => run.Mode == BenchmarkMode.Current);
+            if (latest != null)
+                lines.Add(T("Last test average", "Media la ultima probă", "Moyenne du dernier test", "Media de la última prueba", "Media dell’ultima prova", "Durchschnitt im letzten Test", "Média do último teste")
+                    + "  ·  " + Metric(latest.Fps, " FPS"));
+            if (comparisonExpanded) AddComparisonResults(lines);
+            benchmarkSummary.Text = String.Join(Environment.NewLine, lines);
+        }
+
+        private void AddComparisonResults(List<string> lines)
+        {
+            GameBenchmarkRun lastComparison = benchmarkRuns.LastOrDefault(run => run.Mode != BenchmarkMode.Current);
+            if (lastComparison == null)
             {
-                benchmarkSummary.Text = benchmarkFeedback ?? (Active
-                    ? T("No completed captures for this game.", "Jocul nu are încă probe finalizate.", "Aucune capture terminée pour ce jeu.", "Aún no hay capturas completas para este juego.", "Nessuna acquisizione completata per questo gioco.", "Für dieses Spiel gibt es noch keine abgeschlossenen Messungen.", "Ainda não há capturas concluídas para este jogo.")
-                    : T("Start the saved game to measure it.", "Pornește jocul salvat ca să îl măsori.", "Lancez le jeu enregistré pour le mesurer.", "Inicia el juego guardado para medirlo.", "Avvia il gioco salvato per misurarlo.", "Starte das gespeicherte Spiel, um es zu messen.", "Inicie o jogo guardado para o medir."));
+                lines.Add(T("Repeat the same scene in each mode to compare results.", "Repetă aceeași scenă în fiecare mod ca să compari rezultatele.", "Rejouez la même scène dans chaque mode pour comparer les résultats.", "Repite la misma escena en cada modo para comparar los resultados.", "Ripeti la stessa scena in ogni modalità per confrontare i risultati.", "Wiederhole dieselbe Szene in jedem Modus, um die Ergebnisse zu vergleichen.", "Repita a mesma cena em cada modo para comparar os resultados."));
                 return;
             }
-            string context = benchmarkRuns[benchmarkRuns.Count - 1].Context;
+            string context = lastComparison.Context;
             var reference = BenchmarkSamples(context, BenchmarkMode.Reference);
             var priority = BenchmarkSamples(context, BenchmarkMode.Priority);
             var power = BenchmarkSamples(context, BenchmarkMode.PowerPlan);
             string referenceLabel = T("Reference", "Referință", "Référence", "Referencia", "Riferimento", "Referenz", "Referência");
-            string priorityLabel = T("Priority", "Prioritate", "Priorité", "Prioridad", "Priorità", "Priorität", "Prioridade");
-            string powerLabel = T("Power plan", "Plan de energie", "Alimentation", "Plan de energía", "Piano energetico", "Energieplan", "Plano de energia");
-            benchmarkSummary.Text = (String.IsNullOrEmpty(benchmarkFeedback) ? "" : benchmarkFeedback + Environment.NewLine) +
-                BenchmarkLine(referenceLabel, reference, null) + Environment.NewLine +
-                BenchmarkLine(priorityLabel, priority, reference) + Environment.NewLine +
-                BenchmarkLine(powerLabel, power, reference);
+            lines.Add(BenchmarkLine(referenceLabel, reference, null));
+            lines.Add(BenchmarkLine(BenchmarkLabel(BenchmarkMode.Priority), priority, reference));
+            lines.Add(BenchmarkLine(BenchmarkLabel(BenchmarkMode.PowerPlan), power, reference));
         }
 
         private GameBenchmarkRun[] BenchmarkSamples(string context, BenchmarkMode mode)
@@ -1122,7 +1217,7 @@ namespace NetworkMonitorApp
         }
     }
 
-    internal enum BenchmarkMode { Reference, Priority, PowerPlan }
+    internal enum BenchmarkMode { Reference, Priority, PowerPlan, Current }
     internal enum BenchmarkOutcome { NeedMoreRuns, NoClearChange, Better, Worse, Mixed }
 
     internal sealed class GameBenchmarkRun
@@ -1144,7 +1239,7 @@ namespace NetworkMonitorApp
             int mode;
             double fps, p99;
             if (parts.Length != 4 || parts[1].Length > 70 || parts[1].Length == 0 ||
-                !Int32.TryParse(parts[0], out mode) || mode < 0 || mode > 2 ||
+                !Int32.TryParse(parts[0], out mode) || mode < 0 || mode > (int)BenchmarkMode.Current ||
                 !Double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out fps) ||
                 !Double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out p99) ||
                 !(fps > 0 && fps <= 10000 && p99 > 0 && p99 <= 60000))

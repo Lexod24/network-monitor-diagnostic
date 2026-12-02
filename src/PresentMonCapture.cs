@@ -93,6 +93,7 @@ namespace NetworkMonitorApp
         internal event Action<string> Failed;
         internal event Action<FrameMetrics> BenchmarkFinished;
         internal static bool IsSupported { get { return CanRunCaptureHelper.Value; } }
+        internal bool IsBenchmarkSampling { get { return benchmark && elapsed.Elapsed.TotalSeconds >= BenchmarkDelaySeconds; } }
 
         [DllImport("kernel32.dll")]
         private static extern int GetMachineTypeAttributes(ushort machine, out uint attributes);

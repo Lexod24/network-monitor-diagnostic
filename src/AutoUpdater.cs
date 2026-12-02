@@ -19,6 +19,8 @@ namespace NetworkMonitorApp
         internal string Sha256;
     }
 
+    internal enum UpdateProgressStage { Hidden, Downloading, Verifying, Restarting }
+
     internal static class AutoUpdater
     {
         private const string ManifestUrl = "https://raw.githubusercontent.com/Lexod24/network-monitor-diagnostic/main/update.json";
@@ -67,7 +69,7 @@ namespace NetworkMonitorApp
             }
         }
 
-        internal static string DownloadAndExtract(UpdateManifest manifest)
+        internal static string DownloadAndExtract(UpdateManifest manifest, Action<UpdateProgressStage> reportProgress = null)
         {
             if (manifest == null || manifest.Version <= new Version(AppVersion.Current)) throw new InvalidDataException("There is no newer version to install.");
             string updateDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NetworkMonitor", "Updates", manifest.Version.ToString());
@@ -77,6 +79,7 @@ namespace NetworkMonitorApp
 
             string packageUrl = GetPackageUrl(manifest.Version);
             DownloadFile(packageUrl, archivePath, MaximumPackageBytes);
+            if (reportProgress != null) reportProgress(UpdateProgressStage.Verifying);
             string actualHash;
             using (FileStream stream = File.OpenRead(archivePath)) actualHash = ComputeSha256(stream);
             if (!String.Equals(actualHash, manifest.Sha256, StringComparison.OrdinalIgnoreCase))

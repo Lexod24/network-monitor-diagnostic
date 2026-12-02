@@ -1391,7 +1391,13 @@ namespace NetworkMonitorApp
             BackColor = LiquidGlassTheme.Window;
             animation = new System.Windows.Forms.Timer { Interval = 24 };
             animation.Tick += delegate { offset = (offset + 7) % Math.Max(1, Width + 110); Invalidate(); };
-            animation.Start();
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (animation == null) return;
+            if (Visible) animation.Start(); else animation.Stop();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1434,6 +1440,83 @@ namespace NetworkMonitorApp
         {
             if (disposing) { animation.Stop(); animation.Dispose(); }
             base.Dispose(disposing);
+        }
+    }
+
+    internal sealed class UpdateProgressStrip : Panel
+    {
+        private readonly Label heading = new Label();
+        private readonly Label detail = new Label();
+        private readonly PearlProgressTrack progress = new PearlProgressTrack();
+        private readonly Font headingFont = new Font("Segoe UI Semibold", 10.5F, FontStyle.Bold);
+        private readonly Font detailFont = new Font("Segoe UI", 9.5F);
+        private bool arranging;
+
+        internal UpdateProgressStrip()
+        {
+            Name = "UpdateProgressStrip";
+            Dock = DockStyle.Bottom;
+            BackColor = LiquidGlassTheme.WindowRaised;
+            heading.Font = headingFont;
+            heading.ForeColor = LiquidGlassTheme.Text;
+            detail.Font = detailFont;
+            detail.ForeColor = LiquidGlassTheme.SecondaryText;
+            foreach (Label label in new[] { heading, detail })
+            {
+                label.UseMnemonic = false;
+                label.AutoEllipsis = false;
+                label.FontChanged += delegate { ArrangeContents(); };
+                Controls.Add(label);
+            }
+            Controls.Add(progress);
+            Visible = false;
+            ClientSizeChanged += delegate { ArrangeContents(); };
+        }
+
+        internal void Render(AppLanguage language, UpdateProgressStage stage, Version version)
+        {
+            if (stage == UpdateProgressStage.Hidden || version == null)
+            {
+                Visible = false;
+                return;
+            }
+            heading.Text = Localization.Format(language, "UpdateProgressTitle", version.ToString());
+            detail.Text = Localization.Get(language, stage == UpdateProgressStage.Downloading ? "UpdateDownloading" :
+                stage == UpdateProgressStage.Verifying ? "UpdateVerifying" : "UpdateRestarting");
+            progress.AccessibleName = detail.Text;
+            ArrangeContents();
+            Visible = true;
+        }
+
+        private void ArrangeContents()
+        {
+            if (arranging || ClientSize.Width <= 26) return;
+            arranging = true;
+            try
+            {
+                int inset = ClientSize.Width < 360 ? 12 : 26;
+                int width = ClientSize.Width - inset * 2;
+                int top = 9;
+                foreach (Label label in new[] { heading, detail })
+                {
+                    int height = label.GetPreferredSize(new Size(width, 0)).Height + 2;
+                    label.SetBounds(inset, top, width, height);
+                    top = label.Bottom + 3;
+                }
+                progress.SetBounds(inset, top + 2, width, 11);
+                Height = progress.Bottom + 9;
+            }
+            finally { arranging = false; }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                headingFont.Dispose();
+                detailFont.Dispose();
+            }
         }
     }
 
@@ -2413,6 +2496,7 @@ namespace NetworkMonitorApp
         {
             private readonly AppLanguage language;
             private readonly DialogResult closeResult;
+            private readonly Font messageFont = new Font("Segoe UI", 10.5F);
 
             internal GlassMessageForm(string message, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, AppLanguage selectedLanguage)
             {
@@ -2436,18 +2520,21 @@ namespace NetworkMonitorApp
                 Size working = GetWorkingAreaSize(Owner);
                 int width = Math.Min(580, Math.Max(420, working.Width - 48));
                 int messageWidth = width - 104;
-                using (Font messageFont = new Font("Segoe UI", 9.5F))
-                {
-                    Size measured = TextRenderer.MeasureText(safeMessage, messageFont, new Size(messageWidth, Int32.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-                    int messageHeight = Math.Max(34, measured.Height + 2);
-                    int desiredHeight = 44 + Math.Max(88, messageHeight + 38) + 72;
-                    int height = Math.Min(desiredHeight, Math.Max(220, working.Height - 48));
-                    ClientSize = new Size(width, height);
-                    BuildContents(safeCaption, safeMessage, messageFont, messageWidth, messageHeight, buttons, icon, safeClose);
-                }
+                Size measured = TextRenderer.MeasureText(safeMessage, messageFont, new Size(messageWidth, Int32.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                int messageHeight = Math.Max(34, measured.Height + 2);
+                int desiredHeight = 44 + Math.Max(88, messageHeight + 38) + 72;
+                int height = Math.Min(desiredHeight, Math.Max(220, working.Height - 48));
+                ClientSize = new Size(width, height);
+                BuildContents(safeCaption, safeMessage, messageFont, messageWidth, messageHeight, buttons, icon, safeClose);
 
                 FormClosing += delegate { if (DialogResult == DialogResult.None) DialogResult = closeResult; };
                 GlassWindowEffects.Attach(this, true);
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                base.Dispose(disposing);
+                if (disposing) messageFont.Dispose();
             }
 
             private void BuildContents(string caption, string message, Font messageFont, int messageWidth, int messageHeight, MessageBoxButtons buttons, MessageBoxIcon icon, DialogResult safeClose)
@@ -2459,7 +2546,7 @@ namespace NetworkMonitorApp
                 shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 72F));
 
                 Panel titleBar = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.WindowRaised, Padding = new Padding(18, 0, 8, 0), Margin = Padding.Empty };
-                Label title = new Label { Text = caption, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = LiquidGlassTheme.WindowRaised, AutoEllipsis = true };
+                Label title = new Label { Text = caption, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Segoe UI Semibold", 11F, FontStyle.Bold), ForeColor = LiquidGlassTheme.Text, BackColor = LiquidGlassTheme.WindowRaised, AutoEllipsis = true };
                 GlassButton close = new GlassButton { Text = "×", Size = new Size(34, 30), Dock = DockStyle.Right, BackColor = LiquidGlassTheme.GlassInset, ForeColor = LiquidGlassTheme.SecondaryText, Font = new Font("Segoe UI", 15F), Cursor = Cursors.Hand, AccessibleName = Localization.Pair(language, "Close", "Închide") };
                 close.Click += delegate { DialogResult = safeClose; Close(); };
                 titleBar.Controls.Add(title);
@@ -2470,7 +2557,7 @@ namespace NetworkMonitorApp
 
                 Panel body = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window, AutoScroll = true, Margin = Padding.Empty };
                 Label glyph = new Label { Text = IconGlyph(icon), Location = new Point(22, 20), Size = new Size(38, 38), TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI Semibold", 19F, FontStyle.Bold), ForeColor = IconColor(icon), BackColor = LiquidGlassTheme.Window, AccessibleName = IconName(icon, language) };
-                Label text = new Label { Text = message, Location = new Point(74, 22), Size = new Size(messageWidth, messageHeight), Font = messageFont, ForeColor = LiquidGlassTheme.SecondaryText, BackColor = LiquidGlassTheme.Window, UseMnemonic = false, AutoEllipsis = false, AccessibleRole = AccessibleRole.StaticText };
+                Label text = new Label { Text = message, Location = new Point(74, 22), Size = new Size(messageWidth, messageHeight), Font = messageFont, ForeColor = LiquidGlassTheme.Text, BackColor = LiquidGlassTheme.Window, UseMnemonic = false, AutoEllipsis = false, AccessibleRole = AccessibleRole.StaticText };
                 body.Controls.Add(glyph);
                 body.Controls.Add(text);
                 shell.Controls.Add(body, 0, 1);
@@ -3776,6 +3863,7 @@ namespace NetworkMonitorApp
         private readonly Label metricNote;
         private readonly Label activityTitle;
         private readonly Label footerLabel;
+        private readonly UpdateProgressStrip updateProgress;
         private readonly Label aiStatusLabel;
         private readonly SoftSurfacePanel diagnosisGroup;
         private readonly Label diagnosisHeading;
@@ -3845,6 +3933,8 @@ namespace NetworkMonitorApp
         private DateTimeOffset nextDnsCheck;
         private bool updateCheckStarted;
         private bool updateInstallStarted;
+        private UpdateProgressStage updateProgressStage;
+        private Version updateProgressVersion;
         private System.Windows.Forms.Timer updateCheckTimer;
         private UpdateManifest pendingUpdate;
         private Version lastPromptedUpdateVersion;
@@ -4036,6 +4126,8 @@ namespace NetworkMonitorApp
 
             footerLabel = new Label { Text = Localization.Get(language, "Footer") + " · v" + AppVersion.Current, Dock = DockStyle.Bottom, Height = 28, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(26, 0, 0, 0), ForeColor = LiquidGlassTheme.MutedText, BackColor = LiquidGlassTheme.WindowRaised, Font = new Font("Segoe UI", 8F) };
             workspace.Controls.Add(footerLabel);
+            updateProgress = new UpdateProgressStrip();
+            workspace.Controls.Add(updateProgress);
 
             viewHost = new BufferedWorkspacePanel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window };
             workspace.Controls.Add(viewHost);
@@ -4321,31 +4413,31 @@ namespace NetworkMonitorApp
             if (GlassMessageDialog.Show(this, prompt, Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
             if (updateInstallStarted) return;
             updateInstallStarted = true;
-            startStopButton.Enabled = false;
-            statusLabel.Text = Localization.Get(language, "UpdateStarting");
+            startStopButton.Enabled = loadLatencyButton.Enabled = false;
+            updateProgressVersion = update.Version;
+            SetUpdateProgress(UpdateProgressStage.Downloading);
 
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
-                    string staged = AutoUpdater.DownloadAndExtract(update);
+                    string staged = AutoUpdater.DownloadAndExtract(update, stage => SafeBeginInvoke(delegate
+                    {
+                        if (!IsDisposed && updateInstallStarted && updateProgressStage == UpdateProgressStage.Downloading)
+                            SetUpdateProgress(stage);
+                    }));
                     SafeBeginInvoke(delegate
                     {
                         if (IsDisposed) return;
-                        GlassMessageDialog.Show(this, Localization.Get(language, "UpdateReady"), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                         try
                         {
                             AutoUpdater.StartApplyAndExit(staged, Process.GetCurrentProcess().Id, Application.ExecutablePath);
+                            SetUpdateProgress(UpdateProgressStage.Restarting);
                             Close();
                         }
                         catch (Exception ex)
                         {
-                            updateInstallStarted = false;
-                            pendingUpdate = update;
-                            lastPromptedUpdateVersion = null;
-                            startStopButton.Enabled = true;
-                            ApplyLanguage();
-                            GlassMessageDialog.Show(this, Localization.Format(language, "UpdateFailed", ex.Message), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            ShowUpdateFailure(update, ex);
                         }
                     });
                 }
@@ -4354,15 +4446,28 @@ namespace NetworkMonitorApp
                     SafeBeginInvoke(delegate
                     {
                         if (IsDisposed) return;
-                        updateInstallStarted = false;
-                        pendingUpdate = update;
-                        lastPromptedUpdateVersion = null;
-                        startStopButton.Enabled = true;
-                        ApplyLanguage();
-                        GlassMessageDialog.Show(this, Localization.Format(language, "UpdateFailed", ex.Message), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        ShowUpdateFailure(update, ex);
                     });
                 }
             });
+        }
+
+        private void SetUpdateProgress(UpdateProgressStage stage)
+        {
+            updateProgressStage = stage;
+            updateProgress.Render(language, updateProgressStage, updateProgressVersion);
+        }
+
+        private void ShowUpdateFailure(UpdateManifest update, Exception error)
+        {
+            updateInstallStarted = false;
+            pendingUpdate = update;
+            lastPromptedUpdateVersion = null;
+            SetUpdateProgress(UpdateProgressStage.Hidden);
+            startStopButton.Enabled = !awaitingInitialSample && !reportPreparing;
+            loadLatencyButton.Enabled = !loadLatencyInProgress && !reportPreparing;
+            GlassMessageDialog.Show(this, Localization.Format(language, "UpdateFailed", error.Message),
+                Localization.Get(language, "UpdateFailureTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         private void LanguageChanged(object sender, EventArgs e)
@@ -4430,8 +4535,8 @@ namespace NetworkMonitorApp
             aiStatusLabel.Text = Localization.Get(language, aiSignInInProgress ? "AISigningIn" : aiDisconnectInProgress ? "AIDisconnecting" : aiAnalysisInProgress ? "AIAnalyzingStatus" : CurrentAiStatusKey());
             aiButton.Enabled = !aiSignInInProgress && !aiDisconnectInProgress;
             disconnectAiButton.Enabled = ChatGptPlanClient.IsConnected && !aiSignInInProgress && !aiDisconnectInProgress;
-            if (updateInstallStarted) statusLabel.Text = Localization.Get(language, "UpdateStarting");
-            else if (routeTraceInProgress) statusLabel.Text = Localization.Get(language, "RouteTraceRunning");
+            updateProgress.Render(language, updateProgressStage, updateProgressVersion);
+            if (routeTraceInProgress) statusLabel.Text = Localization.Get(language, "RouteTraceRunning");
             else if (reportPreparing) statusLabel.Text = Localization.Get(language, "Stopping");
             else if (reportReady) statusLabel.Text = Localization.Get(language, "SessionAnalyzed");
             else if (monitoring && latest != null) statusLabel.Text = ConnectivityLabel(latest.Connectivity, language);
@@ -6340,6 +6445,33 @@ namespace NetworkMonitorApp
             }
         }
 
+        private static bool VerifyUpdateProgressStrip()
+        {
+            using (var strip = new UpdateProgressStrip())
+            {
+                var version = new Version(2, 3, 10);
+                foreach (AppLanguage language in Enum.GetValues(typeof(AppLanguage)))
+                    foreach (int width in new[] { 260, 440, 960 })
+                    {
+                        strip.Width = width;
+                        var messages = new HashSet<string>();
+                        foreach (UpdateProgressStage stage in new[] { UpdateProgressStage.Downloading, UpdateProgressStage.Verifying, UpdateProgressStage.Restarting })
+                        {
+                            strip.Render(language, stage, version);
+                            if (!strip.Visible) return false;
+                            Label[] labels = strip.Controls.OfType<Label>().OrderBy(label => label.Top).ToArray();
+                            if (labels.Length != 2 || !labels[0].Text.Contains(version.ToString()) || !messages.Add(labels[1].Text)) return false;
+                            if (labels.Any(label => label.AutoEllipsis || label.Height < label.GetPreferredSize(new Size(label.Width, 0)).Height)) return false;
+                            if (labels[0].Bottom > labels[1].Top || strip.Controls.Cast<Control>().Any(child => !strip.ClientRectangle.Contains(child.Bounds)))
+                                return false;
+                        }
+                        strip.Render(language, UpdateProgressStage.Hidden, version);
+                        if (strip.Visible) return false;
+                    }
+                return true;
+            }
+        }
+
         private static bool VerifyGameBoosterLayout()
         {
             using (var page = new GameBoosterPage(false))
@@ -6357,7 +6489,7 @@ namespace NetworkMonitorApp
                         Control card = content.Controls[name];
                         card.PerformLayout();
                         if (card.Right > content.ClientSize.Width - 19 || card.Width < 200) return false;
-                        if (card.Controls.Cast<Control>().Any(child => child.Right > card.ClientSize.Width || child.Bottom > card.ClientSize.Height))
+                        if (card.Controls.Cast<Control>().Any(child => child.Visible && (child.Right > card.ClientSize.Width || child.Bottom > card.ClientSize.Height)))
                             return false;
                     }
                     Control remove = content.Controls["GameBoosterProfiles"].Controls["RemoveGameProfile"];
@@ -6365,6 +6497,53 @@ namespace NetworkMonitorApp
                 }
                 return true;
             }
+        }
+
+        private static bool VerifyBenchmarkModeSelection()
+        {
+            using (var page = new GameBoosterPage(false))
+            {
+                var card = page.Controls["GameBoosterContent"].Controls["GameBoosterBenchmark"];
+                var selector = (GlassComboBox)card.Controls["BenchmarkMode"];
+                var comparison = (GlassButton)card.Controls["ShowGameComparison"];
+                var measure = (GlassButton)card.Controls["MeasureCurrentGame"];
+                page.Localize(AppLanguage.Romanian);
+                if (selector.Visible || !measure.Visible || selector.SelectedIndex != (int)BenchmarkMode.Reference) return false;
+                var active = typeof(GameBoosterPage).GetProperty("Active", BindingFlags.Instance | BindingFlags.NonPublic);
+                active.GetSetMethod(true).Invoke(page, new object[] { true });
+                var readConfiguration = typeof(GameBoosterPage).GetMethod("ReadBenchmarkConfiguration", BindingFlags.Instance | BindingFlags.NonPublic);
+                object current = readConfiguration.Invoke(page, null);
+                if (current == null || (BenchmarkMode)current.GetType().GetField("Mode", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(current) != BenchmarkMode.Current)
+                    return false;
+                active.GetSetMethod(true).Invoke(page, new object[] { false });
+                if (PresentMonCapture.IsSupported) comparison.PerformClick();
+                if (PresentMonCapture.IsSupported && !selector.Visible) return false;
+                selector.SelectedIndex = (int)BenchmarkMode.PowerPlan;
+                foreach (AppLanguage language in Enum.GetValues(typeof(AppLanguage)))
+                {
+                    page.Localize(language);
+                    if (selector.Items.Count != 3 || selector.SelectedIndex != (int)BenchmarkMode.PowerPlan ||
+                        selector.Items.Cast<string>().Distinct().Count() != 3 || String.IsNullOrWhiteSpace(selector.AccessibleName)) return false;
+                }
+                foreach (int width in new[] { 1175, 420, 325 })
+                {
+                    page.Size = new Size(width, 700);
+                    page.PerformLayout();
+                    if (card.Controls.Cast<Control>().Any(child => child.Visible && !card.ClientRectangle.Contains(child.Bounds))) return false;
+                }
+                if (PresentMonCapture.IsSupported)
+                {
+                    comparison.PerformClick();
+                    if (selector.Visible || !measure.Visible) return false;
+                }
+            }
+
+            foreach (BenchmarkMode mode in Enum.GetValues(typeof(BenchmarkMode)))
+                foreach (BenchmarkMode boost in new[] { BenchmarkMode.Priority, BenchmarkMode.PowerPlan })
+                    foreach (bool saved in new[] { false, true })
+                        if (GameBoosterPage.IsBoostRequested(null, boost, saved) != saved ||
+                            GameBoosterPage.IsBoostRequested(mode, boost, saved) != (mode == boost)) return false;
+            return true;
         }
 
         private static bool VerifyGlassComboPopupBounds()
@@ -6634,6 +6813,10 @@ namespace NetworkMonitorApp
             VerifyInstalledGameDiscovery(results);
             bool gameBoosterLayout = VerifyGameBoosterLayout();
             results.Add((gameBoosterLayout ? "PASS" : "FAIL") + " | Game Booster layout | panels and the Remove button stay inside the viewport when shrinking and expanding");
+            bool benchmarkModeSelection = VerifyBenchmarkModeSelection();
+            results.Add((benchmarkModeSelection ? "PASS" : "FAIL") + " | game benchmark mode selection | one-click capture uses current settings, and optional comparison controls fit when expanded");
+            bool updateProgressStrip = VerifyUpdateProgressStrip();
+            results.Add((updateProgressStrip ? "PASS" : "FAIL") + " | update progress strip | localized stage text fits from compact to wide windows");
             bool comboPopupBounds = VerifyGlassComboPopupBounds();
             results.Add((comboPopupBounds ? "PASS" : "FAIL") + " | selector popup bounds | wide, compact and secondary-monitor lists stay inside the owning window");
             bool boostDefaults = GameBoosterPage.ResolveBoostSetting(null) && GameBoosterPage.ResolveBoostSetting(1) &&
