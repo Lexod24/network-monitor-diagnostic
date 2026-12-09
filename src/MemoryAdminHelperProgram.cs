@@ -45,7 +45,8 @@ namespace NetworkMonitorApp
                             string line = ReadBoundedLine(reader, 4096);
                             if (line == null || line == "EXIT") break;
                             int count; long bytes;
-                            if (TryTrim(line, out count, out bytes)) writer.WriteLine("OK|" + count.ToString(CultureInfo.InvariantCulture) + "|" + bytes.ToString(CultureInfo.InvariantCulture));
+                            int measured;
+                            if (TryTrim(line, out count, out bytes, out measured)) writer.WriteLine("OK|" + count.ToString(CultureInfo.InvariantCulture) + "|" + bytes.ToString(CultureInfo.InvariantCulture) + "|" + measured.ToString(CultureInfo.InvariantCulture));
                             else writer.WriteLine("ERR|0|0");
                         }
                     }
@@ -86,9 +87,9 @@ namespace NetworkMonitorApp
             return null;
         }
 
-        private static bool TryTrim(string request, out int trimmed, out long estimatedBytes)
+        private static bool TryTrim(string request, out int trimmed, out long estimatedBytes, out int measured)
         {
-            trimmed = 0; estimatedBytes = 0;
+            trimmed = 0; estimatedBytes = 0; measured = 0;
             string[] sections = request.Split('|');
             int ownerPid, reportedForegroundPid;
             if (sections.Length != 5 || sections[0] != "TRIM" ||
@@ -134,7 +135,10 @@ namespace NetworkMonitorApp
                         using (Process target = Process.GetProcessById(pid))
                         {
                             if (target.StartTime.ToUniversalTime().Ticks == startTicks)
+                            {
                                 estimatedBytes += Math.Max(0, before - target.WorkingSet64);
+                                measured++;
+                            }
                         }
                     }
                     catch { }

@@ -133,9 +133,10 @@ namespace NetworkMonitorApp
                 string[] fields = response.Split('|');
                 int trimmed;
                 long bytes;
-                if (fields.Length != 3 || fields[0] != "OK" || !Int32.TryParse(fields[1], out trimmed) || !Int64.TryParse(fields[2], out bytes))
+                int measured;
+                if (fields.Length != 4 || !Int32.TryParse(fields[3], out measured) || fields[0] != "OK" || !Int32.TryParse(fields[1], out trimmed) || !Int64.TryParse(fields[2], out bytes))
                     throw new InvalidDataException("The elevated helper returned an invalid response.");
-                return new MemoryAdminTrimResult { ProcessCount = trimmed, EstimatedBytes = Math.Max(0, bytes) };
+                return new MemoryAdminTrimResult { ProcessCount = trimmed, MeasuredCount = measured, EstimatedBytes = Math.Max(0, bytes) };
             }
         }
 
@@ -241,6 +242,7 @@ namespace NetworkMonitorApp
     internal sealed class MemoryAdminTrimResult
     {
         internal int ProcessCount;
+        internal int MeasuredCount;
         internal long EstimatedBytes;
     }
 

@@ -114,6 +114,13 @@ namespace NetworkMonitorApp
             return executablePath;
         }
 
+        internal static bool IsUpgrade(Version installed, Version candidate)
+        {
+            if (installed == null || candidate == null) return false;
+            return new Version(candidate.Major, candidate.Minor, Math.Max(0, candidate.Build)) >
+                new Version(installed.Major, installed.Minor, Math.Max(0, installed.Build));
+        }
+
         internal static Version ReadExecutableVersion(string path)
         {
             try
@@ -165,22 +172,10 @@ namespace NetworkMonitorApp
                 catch (ArgumentException) { }
 
                 Version newVersion = ReadExecutableVersion(staged);
-                if (newVersion == null || newVersion <= new Version(AppVersion.Current))
+                if (!IsUpgrade(ReadExecutableVersion(target), newVersion))
                     throw new InvalidDataException("The staged update version is invalid.");
 
-                string replacement = target + ".new";
-                string backup = target + ".previous";
-                if (File.Exists(replacement)) File.Delete(replacement);
-                if (File.Exists(backup)) File.Delete(backup);
-                File.Copy(staged, replacement, false);
-                File.Replace(replacement, target, backup, true);
-                try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(target) }); }
-                catch
-                {
-                    if (File.Exists(backup)) File.Replace(backup, target, null, true);
-                    throw;
-                }
-                try { if (File.Exists(backup)) File.Delete(backup); } catch { }
+                ReplaceAndRestart(target, staged, exe => Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe) }));
                 return 0;
             }
             catch (Exception ex)
@@ -188,6 +183,26 @@ namespace NetworkMonitorApp
                 try { GlassMessageDialog.Show("Network & System Monitor could not finish the update. Your existing version was kept when possible.\r\n\r\n" + ex.Message, "Network & System Monitor update", MessageBoxButtons.OK, MessageBoxIcon.Warning); } catch { }
                 return 1;
             }
+        }
+
+        internal static void ReplaceAndRestart(string target, string staged, Action<string> restart)
+        {
+            string suffix = Guid.NewGuid().ToString("N");
+            string replacement = target + "." + suffix + ".new";
+            string backup = target + "." + suffix + ".previous";
+            try
+            {
+                File.Copy(staged, replacement, false);
+                File.Replace(replacement, target, backup, true);
+            }
+            finally { if (File.Exists(replacement)) File.Delete(replacement); }
+            try { restart(target); }
+            catch
+            {
+                if (File.Exists(backup)) File.Replace(backup, target, null, true);
+                throw;
+            }
+            try { if (File.Exists(backup)) File.Delete(backup); } catch { }
         }
 
         private static string ReadHttpsText(string url, int maximumBytes, int timeoutMilliseconds)

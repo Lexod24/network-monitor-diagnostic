@@ -1043,9 +1043,16 @@ namespace NetworkMonitorApp
             if (host == "www.msftconnecttest.com" && (int)response.StatusCode == 200)
             {
                 using (StreamReader reader = new StreamReader(response.GetResponseStream()))
-                    return String.Equals(reader.ReadToEnd().Trim(), "Microsoft Connect Test", StringComparison.Ordinal);
+                    return MatchesConnectTest(reader);
             }
             return false;
+        }
+
+        internal static bool MatchesConnectTest(TextReader reader)
+        {
+            char[] sample = new char[65];
+            int count = reader.ReadBlock(sample, 0, sample.Length);
+            return count < sample.Length && new string(sample, 0, count).Trim() == "Microsoft Connect Test";
         }
 
         private static double? RollingLoss(List<Sample> samples, Func<Sample, string> status)
@@ -6695,6 +6702,50 @@ namespace NetworkMonitorApp
         public static int Run(string outputPath)
         {
             List<string> results = new List<string>();
+            bool blocked = TemporaryCleanupPage.MayBeRunning(new[] { "test" }, name => { throw new UnauthorizedAccessException(); });
+            results.Add((blocked ? "PASS" : "FAIL") + " | cleanup preserves files when process state is unknown");
+            using (Process current = Process.GetCurrentProcess())
+            {
+                long ticks = current.StartTime.ToUniversalTime().Ticks;
+                bool identity = MemoryManagementPage.MatchesCreationTime(current.Handle, ticks) && !MemoryManagementPage.MatchesCreationTime(current.Handle, ticks + 1);
+                results.Add((identity ? "PASS" : "FAIL") + " | RAM trim verifies identity on the actual process handle");
+            }
+            using (Process self = Process.GetCurrentProcess())
+            {
+                string executable = GameBoosterPage.ProcessPath.Read(self.Id);
+                var paths = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+                var detected = GameBoosterPage.ScanGames(new[] { executable }, paths, 0, null);
+                var tracked = GameBoosterPage.ScanGames(new[] { executable }, paths, detected.ProcessId, detected.Executable);
+                string unrelated = Path.Combine(Path.GetTempPath(), Path.GetFileName(executable));
+                var rejected = GameBoosterPage.ScanGames(new[] { unrelated }, paths, 0, null);
+                bool valid = detected.ProcessId == self.Id && tracked.ProcessId == self.Id && rejected.ProcessId == 0;
+                results.Add((valid ? "PASS" : "FAIL") + " | game detection, active session and same-name path rejection");
+            }
+            bool confirmLanguages = Enum.GetValues(typeof(AppLanguage)).Cast<AppLanguage>().All(lang =>
+                lang == AppLanguage.English || Localization.Pair(lang, "Confirm force stop", "Confirmă oprirea forțată") != "Confirm force stop");
+            results.Add((confirmLanguages ? "PASS" : "FAIL") + " | force stop confirmation available in seven languages");
+            bool upgrade = AutoUpdater.IsUpgrade(new Version("2.3.15.0"), new Version("2.3.16")) &&
+                !AutoUpdater.IsUpgrade(new Version("2.3.15"), new Version("2.3.15.0")) &&
+                !AutoUpdater.IsUpgrade(new Version("2.3.16"), new Version("2.3.15"));
+            results.Add((upgrade ? "PASS" : "FAIL") + " | updater compares installed and staged product versions");
+            string fixture = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "NetworkMonitor-update-test-" + Guid.NewGuid().ToString("N"))).FullName;
+            try
+            {
+                string target = Path.Combine(fixture, "old"), staged = Path.Combine(fixture, "next");
+                File.WriteAllText(target, "old"); File.WriteAllText(staged, "next");
+                try { AutoUpdater.ReplaceAndRestart(target, staged, exe => { throw new IOException("test"); }); } catch (IOException) { }
+                bool restored = File.ReadAllText(target) == "old";
+                bool launched = false;
+                AutoUpdater.ReplaceAndRestart(target, staged, exe => launched = File.ReadAllText(exe) == "next");
+                results.Add((restored && launched ? "PASS" : "FAIL") + " | staged replacement and rollback in an isolated folder");
+            }
+            finally { Directory.Delete(fixture, true); }
+            using (StringReader oversized = new StringReader(new string('x', 500)))
+            {
+                bool limited = !NetworkProbe.MatchesConnectTest(oversized) && oversized.Peek() == 'x' &&
+                    NetworkProbe.MatchesConnectTest(new StringReader("Microsoft Connect Test\r\n"));
+                results.Add((limited ? "PASS" : "FAIL") + " | connectivity probe reads a bounded response");
+            }
             string diskFixture = Path.Combine(Path.GetTempPath(), "NSM-DiskTest-" + Guid.NewGuid().ToString("N"));
             string cache = Path.Combine(diskFixture, "stremio-cache");
             string video = Path.Combine(cache, "chunk");
@@ -6750,16 +6801,34 @@ namespace NetworkMonitorApp
                 }
                 File.WriteAllText(Path.Combine(redirected, "recent"), "keep");
                 string root = Path.GetPathRoot(discoveryFixture);
-                var detected = TemporaryCleanupPage.FindDiskCandidates(root, mockLocal, redirected, false, false, CancellationToken.None, null);
-                var closed = detected.Select(c => c.Id).OrderBy(id => id).SequenceEqual(new[] { "browser-cache", "directx", "user-temp" }) &&
+                bool appFilesPreserved = true;
+                foreach (string appFolder in new[] { "xlog_logitech", "LGHUB", "DiscordPTB" })
+                {
+                    string appDir = Directory.CreateDirectory(Path.Combine(redirected, appFolder)).FullName;
+                    string appFile = Path.Combine(appDir, "settings.db");
+                    File.WriteAllText(appFile, "fixture");
+                    File.SetLastWriteTimeUtc(appFile, DateTime.UtcNow.AddDays(-10));
+                    var reviewed = new CleanupFileCandidate { Path = appFile, Root = redirected, Length = 7,
+                        LastWriteUtc = File.GetLastWriteTimeUtc(appFile), CutoffUtc = DateTime.UtcNow.AddDays(-1) };
+                    appFilesPreserved &= !TemporaryCleanupPage.DeleteReviewedFile(reviewed) && File.Exists(appFile);
+                }
+                results.Add((appFilesPreserved ? "PASS" : "FAIL") + " | Logitech and Discord data protected even inside redirected TEMP");
+                string unknownRoot = Directory.CreateDirectory(Path.Combine(mockLocal, "Temp", "UnlistedApp", "profile")).FullName;
+                string unknownFile = Path.Combine(unknownRoot, "preferences.tmp");
+                File.WriteAllText(unknownFile, "keep preferences");
+                File.SetLastWriteTimeUtc(unknownFile, DateTime.UtcNow.AddYears(-1));
+                var detected = TemporaryCleanupPage.FindDiskCandidates(root, mockLocal, false, false, CancellationToken.None, null);
+                var closed = detected.Select(c => c.Id).OrderBy(id => id).SequenceEqual(new[] { "browser-cache", "directx" }) &&
                     detected.All(c => c.Files.Count == 1 && c.Files[0].Length == 5);
+                results.Add((detected.All(c => c.Files.All(f => f.Path != unknownFile)) && File.Exists(unknownFile) &&
+                    !AutomaticCleanupPolicy.IsCategoryEligible("user-temp", false) ? "PASS" : "FAIL") + " | unknown application preferences in shared TEMP never selected");
                 var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments, Environment.SpecialFolderOption.DoNotVerify);
                 if (!String.IsNullOrEmpty(docs))
                     results.Add((TemporaryCleanupPage.ProtectedTempLocation(Path.Combine(docs, "Temp")) ? "PASS" : "FAIL") +
                         " | redirected TEMP inside personal documents excluded");
                 using (var page = new TemporaryCleanupPage())
                 {
-                    var snapshot = detected.First(c => c.Id == "user-temp");
+                    var snapshot = detected.First(c => c.Id == "directx");
                     var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
                     var catalog = (List<CleanupCategory>)typeof(TemporaryCleanupPage).GetField("categories", flags).GetValue(page);
                     var target = catalog.First(c => c.Id == snapshot.Id);
@@ -6781,21 +6850,18 @@ namespace NetworkMonitorApp
                 string single = Path.Combine(nested, "one.tmp");
                 File.WriteAllText(single, "test");
                 File.SetLastWriteTimeUtc(single, DateTime.UtcNow.AddDays(-3));
-                // The default temp directory is nested inside the redirected root.
-                var overlap = TemporaryCleanupPage.FindDiskCandidates(root, redirected, redirected, true, true, CancellationToken.None, null);
-                var once = overlap.SelectMany(c => c.Files).Where(f => f.Path == single).ToList();
-                results.Add((once.Count == 1 && once.Sum(f => f.Length) == 4 ? "PASS" : "FAIL") + " | nested temp roots counted once");
+                var once = detected.First(c => c.Id == "browser-cache").Files;
                 var stopped = new AutomaticCleanupResult();
                 TemporaryCleanupPage.DeleteAutomaticFiles(true, once, CancellationToken.None, stopped, delegate { return true; });
-                results.Add((stopped.DeletedFiles == 0 && stopped.SkippedBrowserCategories == 1 && File.Exists(single) ? "PASS" : "FAIL") +
+                results.Add((stopped.DeletedFiles == 0 && stopped.SkippedBrowserCategories == 1 && File.Exists(once[0].Path) ? "PASS" : "FAIL") +
                     " | browser opened after scan preserves cache");
                 results.Add((TemporaryCleanupPage.LimitNotice(49999, AppLanguage.Romanian).Length == 0 &&
                     TemporaryCleanupPage.LimitNotice(50000, AppLanguage.Romanian).Contains("Limită") ? "PASS" : "FAIL") + " | scan limit visible at threshold");
-                var open = TemporaryCleanupPage.FindDiskCandidates(root, mockLocal, redirected, true, false, CancellationToken.None, null);
-                var unsafeTemp = TemporaryCleanupPage.FindDiskCandidates(root, mockLocal, discoveryFixture, false, false, CancellationToken.None, null);
+                var open = TemporaryCleanupPage.FindDiskCandidates(root, mockLocal, true, false, CancellationToken.None, null);
+
                 string otherDrive = String.Equals(root, @"D:\", StringComparison.OrdinalIgnoreCase) ? @"C:\" : @"D:\";
-                var other = TemporaryCleanupPage.FindDiskCandidates(otherDrive, mockLocal, redirected, false, false, CancellationToken.None, null);
-                results.Add((closed && open.All(c => !c.IsBrowserCategory) && unsafeTemp.All(c => c.Id != "user-temp") && other.Count == 0 ? "PASS" : "FAIL") +
+                var other = TemporaryCleanupPage.FindDiskCandidates(otherDrive, mockLocal, false, false, CancellationToken.None, null);
+                results.Add((closed && open.All(c => !c.IsBrowserCategory) && detected.All(c => c.Id != "user-temp") && other.Count == 0 ? "PASS" : "FAIL") +
                     " | disk cleanup discovery with relocated profile, redirected temp, Firefox, missing optional software, and volume selection");
             }
             finally { if (Directory.Exists(discoveryFixture)) Directory.Delete(discoveryFixture, true); }
@@ -6812,7 +6878,7 @@ namespace NetworkMonitorApp
                     if (selectAll != null && cleanupCategories != null && cleanupCategories.Count > 0)
                     {
                         selectAll.Checked = true;
-                        bool allChecked = cleanupCategories.All(delegate(CleanupCategory category) { return category.Selected.Checked; });
+                        bool allChecked = cleanupCategories.All(delegate(CleanupCategory category) { return category.Selected.Checked == (!category.ConfirmCookies && !category.ConfirmHistory); });
                         selectAll.Checked = false;
                         bool allUnchecked = cleanupCategories.All(delegate(CleanupCategory category) { return !category.Selected.Checked; });
                         cleanupBulkSelection = allChecked && allUnchecked;
@@ -7142,8 +7208,8 @@ namespace NetworkMonitorApp
             bool automaticCleanupPolicy =
                 AutomaticCleanupPolicy.ShouldRunOnExit(1) &&
                 !AutomaticCleanupPolicy.ShouldRunOnExit(0) &&
-                AutomaticCleanupPolicy.IsCategoryEligible("user-temp", true) &&
-                AutomaticCleanupPolicy.IsCategoryEligible("user-temp", false) &&
+                !AutomaticCleanupPolicy.IsCategoryEligible("user-temp", true) &&
+                !AutomaticCleanupPolicy.IsCategoryEligible("user-temp", false) &&
                 !AutomaticCleanupPolicy.IsCategoryEligible("browser-cache", true) &&
                 AutomaticCleanupPolicy.IsCategoryEligible("browser-cache", false) &&
                 !AutomaticCleanupPolicy.IsCategoryEligible("browser-cookies", false) &&

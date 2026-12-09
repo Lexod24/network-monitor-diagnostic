@@ -185,6 +185,16 @@ namespace NetworkMonitorApp
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr handle);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessTimes(IntPtr process, out long creation, out long exit, out long kernel, out long user);
+
+        internal static bool MatchesCreationTime(IntPtr process, long expectedUtcTicks)
+        {
+            long creation, exit, kernel, user;
+            return GetProcessTimes(process, out creation, out exit, out kernel, out user) &&
+                DateTime.FromFileTimeUtc(creation).Ticks == expectedUtcTicks;
+        }
+
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
 
@@ -664,10 +674,9 @@ namespace NetworkMonitorApp
 
         private void ConfirmForceTermination(MemoryProcessSnapshot selected, bool ro)
         {
-            string prompt = ro
-                ? "Aplicația „" + selected.Name + "” încă rulează. Oprirea forțată poate pierde date nesalvate. Vrei să forțezi oprirea?"
-                : "“" + selected.Name + "” is still running. Force stopping it may lose unsaved work. Do you want to force stop it?";
-            if (GlassMessageDialog.Show(this, prompt, ro ? "Confirmă oprirea forțată" : "Confirm force stop", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            string prompt = String.Format(Localization.CultureFor(language), Localization.Pair(language,
+                "“{0}” is still running. Force stopping it may lose unsaved work. Do you want to force stop it?", "Aplicația „{0}” încă rulează. Oprirea forțată poate duce la pierderea datelor nesalvate. Vrei să forțezi oprirea?"), selected.Name);
+            if (GlassMessageDialog.Show(this, prompt, Localization.Pair(language, "Confirm force stop", "Confirmă oprirea forțată"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
             {
                 FinishApplicationClose(selected, false, ro ? "Aplicația a rămas deschisă la cererea ta." : "The app was left running as requested.", ro);
                 return;
@@ -757,6 +766,7 @@ namespace NetworkMonitorApp
             bool queued = ThreadPool.QueueUserWorkItem(delegate
             {
                 long estimatedBytes = 0;
+                int measured = 0;
                 int success = 0;
                 Exception failure = null;
                 try
@@ -768,24 +778,27 @@ namespace NetworkMonitorApp
                         if (handle == IntPtr.Zero) { elevatedCandidates.Add(candidate); continue; }
                         try
                         {
-                            if (!EmptyWorkingSet(handle)) { elevatedCandidates.Add(candidate); continue; }
-                            success++;
-                            try
+                            if (!MatchesCreationTime(handle, candidate.StartTimeUtcTicks) || candidate.ProcessId == GetForegroundProcessId()) continue;
+                            using (Process process = Process.GetProcessById(candidate.ProcessId))
                             {
-                                using (Process process = Process.GetProcessById(candidate.ProcessId))
-                                {
-                                    process.Refresh();
-                                    estimatedBytes += Math.Max(0, candidate.WorkingSetBytes - process.WorkingSet64);
-                                }
+                                long before = process.WorkingSet64;
+                                if (!EmptyWorkingSet(handle)) { elevatedCandidates.Add(candidate); continue; }
+                                success++;
+                                process.Refresh();
+                                estimatedBytes += Math.Max(0, before - process.WorkingSet64);
+                                measured++;
                             }
-                            catch { estimatedBytes += Math.Max(0, candidate.WorkingSetBytes / 10); }
                         }
+                        catch (InvalidOperationException) { }
+                        catch (ArgumentException) { }
+                        catch (System.ComponentModel.Win32Exception) { }
                         finally { CloseHandle(handle); }
                     }
                     if (adminHelper.IsConnected && elevatedCandidates.Count > 0)
                     {
                         MemoryAdminTrimResult elevated = adminHelper.Trim(currentPid, foregroundPid, foregroundFullScreen, elevatedCandidates.ToArray());
                         success += elevated.ProcessCount;
+                        measured += elevated.MeasuredCount;
                         estimatedBytes += elevated.EstimatedBytes;
                     }
                 }
@@ -809,6 +822,7 @@ namespace NetworkMonitorApp
                     string message = resultCount == 0
                         ? (operationLanguage == AppLanguage.Romanian ? "Nu am putut elibera seturi de lucru: procesele eligibile sunt protejate sau nu permit accesul." : "No working sets were trimmed: eligible processes were protected or denied access.")
                         : (operationLanguage == AppLanguage.Romanian ? "RAM rezident eliberat estimativ: " : "Estimated resident RAM reclaimed: ") + amount + " · " + resultCount + (operationLanguage == AppLanguage.Romanian ? " procese de fundal" : " background processes");
+                    if (measured < resultCount) message += " · " + Localization.Pair(operationLanguage, "Partial measurement", "Măsurare parțială");
                     stateLabel.Text = (automatic ? (operationLanguage == AppLanguage.Romanian ? "Optimizare automată · " : "Automatic optimization · ") : String.Empty) + message;
                     if (notify && resultCount > 0 && resultBytes >= 64L * 1024L * 1024L)
                     {

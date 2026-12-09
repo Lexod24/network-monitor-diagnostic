@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
@@ -41,6 +42,8 @@ namespace NetworkMonitorApp
         private string path, lastName, sessionExecutable;
         private int trackedProcessId;
         private bool updatingSelector;
+        private bool scanningGames;
+        private int profileRevision;
         private TimeSpan lastDuration;
         private DateTimeOffset sessionStarted;
         private double? cpuPeak, gpuPeak, ramPeak, gatewayPeak, internetPeak;
@@ -371,6 +374,7 @@ namespace NetworkMonitorApp
                 return;
             }
             RefreshSelector(value);
+            profileRevision++;
             runtimePaths.Remove(value);
             if (Visible) Render();
             Poll();
@@ -386,6 +390,7 @@ namespace NetworkMonitorApp
             try { SaveProfiles(); }
             catch (Exception ex) { profiles.Insert(index, removed); status.Text = ex.Message; return; }
             profileNames.Remove(removed);
+            profileRevision++;
             runtimePaths.Remove(removed);
             RefreshSelector(profiles.Count > 0 ? profiles[0] : null);
             if (Visible) Render();
@@ -397,41 +402,58 @@ namespace NetworkMonitorApp
             return !String.IsNullOrEmpty(configured) && String.Equals(configured, running, StringComparison.OrdinalIgnoreCase);
         }
 
-        private int FindRunningGame(string configured, out string executable, ref bool inaccessible, ref bool differentLocation)
+        internal sealed class GameScan
         {
-            executable = null;
-            Process[] processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(configured));
-            int processId = 0;
-            int bestRank = Int32.MaxValue;
+            internal string Profile, Executable;
+            internal int ProcessId;
+            internal bool Inaccessible, DifferentLocation;
+        }
+
+        internal static GameScan ScanGames(string[] orderedProfiles, Dictionary<string, string[]> expectedPaths, int activePid, string activePath)
+        {
+            GameScan result = new GameScan();
+            if (orderedProfiles.Length == 0) return result;
+            if (activePid > 0 && Matches(activePath, ProcessPath.Read(activePid)) &&
+                expectedPaths.ContainsKey(orderedProfiles[0]) && Matches(expectedPaths[orderedProfiles[0]][0], activePath))
+                return new GameScan { Profile = orderedProfiles[0], Executable = activePath, ProcessId = activePid };
+
+            var names = new HashSet<string>(orderedProfiles.Select(Path.GetFileNameWithoutExtension), StringComparer.OrdinalIgnoreCase);
+            var running = new Dictionary<string, List<KeyValuePair<int, string>>>(StringComparer.OrdinalIgnoreCase);
+            Process[] processes = Process.GetProcesses();
             try
             {
-                if (processes.Length == 0) return 0;
-                string[] expected;
-                if (!runtimePaths.TryGetValue(configured, out expected))
-                {
-                    expected = InstalledGameCatalog.ProfileExecutablePaths(configured);
-                    runtimePaths[configured] = expected;
-                }
                 foreach (Process process in processes)
                 {
                     try
                     {
-                        string running = ProcessPath.Read(process.Id);
-                        if (String.IsNullOrEmpty(running)) { inaccessible = true; continue; }
-                        int rank = Array.FindIndex(expected, item => Matches(item, running));
-                        if (rank < 0) { differentLocation = true; continue; }
-                        if (rank >= bestRank) continue;
-                        executable = running;
-                        processId = process.Id;
-                        bestRank = rank;
-                        if (rank == 0) break;
+                        string name = process.ProcessName;
+                        if (!names.Contains(name)) continue;
+                        string image = ProcessPath.Read(process.Id);
+                        if (image == null) { result.Inaccessible = true; continue; }
+                        List<KeyValuePair<int, string>> matches;
+                        if (!running.TryGetValue(name, out matches)) running[name] = matches = new List<KeyValuePair<int, string>>();
+                        matches.Add(new KeyValuePair<int, string>(process.Id, image));
                     }
-                    catch (System.ComponentModel.Win32Exception) { inaccessible = true; }
                     catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
                 }
-                return processId;
             }
             finally { foreach (Process process in processes) process.Dispose(); }
+
+            foreach (string profile in orderedProfiles)
+            {
+                List<KeyValuePair<int, string>> candidates;
+                if (!running.TryGetValue(Path.GetFileNameWithoutExtension(profile), out candidates)) continue;
+                string[] paths;
+                if (!expectedPaths.TryGetValue(profile, out paths))
+                    expectedPaths[profile] = paths = InstalledGameCatalog.ProfileExecutablePaths(profile);
+                foreach (string expected in paths)
+                    foreach (var candidate in candidates)
+                        if (Matches(expected, candidate.Value))
+                            return new GameScan { Profile = profile, Executable = candidate.Value, ProcessId = candidate.Key };
+                result.DifferentLocation = true;
+            }
+            return result;
         }
 
         internal static class ProcessPath
@@ -476,8 +498,24 @@ namespace NetworkMonitorApp
             }
         }
 
-        private void Poll(bool allowPowerBoost = true)
+        private async void Poll(bool allowPowerBoost = true)
         {
+            if (IsDisposed || Disposing) return;
+            timer.Enabled = profiles.Count > 0 || originalPowerScheme.HasValue;
+            if (scanningGames) return;
+            int revision = profileRevision;
+            var expected = new Dictionary<string, string[]>(runtimePaths, StringComparer.OrdinalIgnoreCase);
+            string[] ordered = profiles.OrderByDescending(p => Active && Matches(p, path)).ToArray();
+            int pid = Active ? trackedProcessId : 0;
+            string image = sessionExecutable;
+            GameScan scan;
+            scanningGames = true;
+            try { scan = await Task.Run(() => ScanGames(ordered, expected, pid, image)); }
+            catch (InvalidOperationException) { return; }
+            catch (System.ComponentModel.Win32Exception) { return; }
+            finally { scanningGames = false; }
+            if (IsDisposed || Disposing || revision != profileRevision) return;
+            foreach (var entry in expected) runtimePaths[entry.Key] = entry.Value;
             if (priorityBoostHandle != null && (!Active || !WantsGamePriority))
                 RestoreGamePriority();
             bool recoveringPowerPlan = powerRestorePending;
@@ -493,43 +531,12 @@ namespace NetworkMonitorApp
                 }
             }
             if (frameCaptureStatus == null && !String.IsNullOrWhiteSpace(pendingFrameCaptureError)) frameCaptureStatus = pendingFrameCaptureError;
-            int foundProcessId = 0;
-            string foundProfile = null;
-            string foundExecutable = null;
-            bool inaccessibleMatch = false;
-            bool differentLocation = false;
-            if (Active && trackedProcessId > 0)
-            {
-                if (Matches(sessionExecutable, ProcessPath.Read(trackedProcessId))) foundProcessId = trackedProcessId;
-                string[] expected;
-                if (foundProcessId != 0 && runtimePaths.TryGetValue(path, out expected) &&
-                    !Matches(expected[0], sessionExecutable))
-                {
-                    // A legacy bootstrap can start before the real renderer and remain alive.
-                    string preferred;
-                    int preferredId = FindRunningGame(path, out preferred, ref inaccessibleMatch, ref differentLocation);
-                    if (preferredId != 0 && preferredId != trackedProcessId)
-                    {
-                        foundProcessId = preferredId;
-                        foundProfile = path;
-                        foundExecutable = preferred;
-                        EndSession();
-                    }
-                }
-                if (foundProcessId == 0) EndSession();
-            }
-            if (foundProcessId == 0)
-            {
-                foreach (string candidate in profiles)
-                {
-                    foundProcessId = FindRunningGame(candidate, out foundExecutable, ref inaccessibleMatch, ref differentLocation);
-                    if (foundProcessId != 0)
-                    {
-                        foundProfile = candidate;
-                        break;
-                    }
-                }
-            }
+            int foundProcessId = scan.ProcessId;
+            string foundProfile = scan.Profile;
+            string foundExecutable = scan.Executable;
+            bool inaccessibleMatch = scan.Inaccessible;
+            bool differentLocation = scan.DifferentLocation;
+            if (Active && (foundProcessId != trackedProcessId || !Matches(sessionExecutable, foundExecutable))) EndSession();
             if (foundProcessId != 0 && !Active)
             {
                 RefreshSelector(foundProfile);

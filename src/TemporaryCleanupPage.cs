@@ -34,7 +34,7 @@ namespace NetworkMonitorApp
         internal int Skipped;
         internal string Summary(AppLanguage language)
         {
-            return String.Format(Localization.CultureFor(language), Localization.Text(language, "Cleanup complete: {0} deleted · {1} freed · {2} kept."),
+            return String.Format(Localization.CultureFor(language), Localization.Pair(language, "Cleanup complete: {0} deleted · {1} freed · {2} kept.", "Curățare finalizată: {0} șterse · {1} eliberați · {2} păstrate."),
                 DeletedPaths.Count, MemoryOptimizerPolicy.FormatBytes(Freed, language), Skipped);
         }
     }
@@ -69,7 +69,6 @@ namespace NetworkMonitorApp
 
         internal static bool IsCategoryEligible(string categoryId, bool supportedBrowserRunning)
         {
-            if (String.Equals(categoryId, "user-temp", StringComparison.Ordinal)) return true;
             return String.Equals(categoryId, "browser-cache", StringComparison.Ordinal) && !supportedBrowserRunning;
         }
 
@@ -182,10 +181,19 @@ namespace NetworkMonitorApp
             set { language = value; RefreshLanguage(); }
         }
 
-        private static IEnumerable<CleanupCategory> DiskCategories(string local, string temp)
+        private static bool IsAbsoluteDataPath(string path)
         {
+            if (String.IsNullOrWhiteSpace(path)) return false;
+            string root = Path.GetPathRoot(path);
+            return !String.IsNullOrEmpty(root) && root.Length > 1 &&
+                String.Equals(Path.GetFullPath(path), path, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static IEnumerable<CleanupCategory> DiskCategories(string local)
+        {
+            yield return new CleanupCategory { Id = "browser-cache", NameEnglish = "Browser temporary cache", NameRomanian = "Cache temporar browser", DescriptionEnglish = "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex and Firefox · older than 7 days · close browsers first", DescriptionRomanian = "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex și Firefox · mai vechi de 7 zile · închide browserele", Roots = new string[0], MinimumAge = TimeSpan.FromDays(7), IsBrowserCategory = true };
+            if (!IsAbsoluteDataPath(local)) yield break;
             yield return new CleanupCategory { Id = "stremio-cache", NameEnglish = "Stremio streaming cache", NameRomanian = "Cache de redare Stremio", DescriptionEnglish = "Cached streams · close Stremio first", DescriptionRomanian = "Fișiere de redare memorate temporar · închide Stremio înainte", Roots = new[] { Path.Combine(local, "Stremio", "stremio-cache") }, MinimumAge = TimeSpan.Zero };
-            yield return new CleanupCategory { Id = "user-temp", NameEnglish = "User temporary files", NameRomanian = "Fișiere temporare ale utilizatorului", DescriptionEnglish = "%TEMP% · older than 24 hours", DescriptionRomanian = "%TEMP% · mai vechi de 24 de ore", Roots = TempRoots(local, temp), MinimumAge = TimeSpan.FromHours(24) };
             yield return new CleanupCategory { Id = "directx", NameEnglish = "DirectX shader cache", NameRomanian = "Cache de shadere DirectX", DescriptionEnglish = "Windows Direct3D cache · older than 7 days", DescriptionRomanian = "Cache Direct3D Windows · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "D3DSCache") }, MinimumAge = TimeSpan.FromDays(7) };
             yield return new CleanupCategory { Id = "nvidia-dx", NameEnglish = "NVIDIA DirectX shader cache", NameRomanian = "Cache DirectX NVIDIA", DescriptionEnglish = "NVIDIA DXCache · older than 7 days", DescriptionRomanian = "NVIDIA DXCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "NVIDIA", "DXCache") }, MinimumAge = TimeSpan.FromDays(7) };
             yield return new CleanupCategory { Id = "nvidia-gl", NameEnglish = "NVIDIA OpenGL shader cache", NameRomanian = "Cache OpenGL NVIDIA", DescriptionEnglish = "NVIDIA GLCache · older than 7 days", DescriptionRomanian = "NVIDIA GLCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "NVIDIA", "GLCache") }, MinimumAge = TimeSpan.FromDays(7) };
@@ -193,28 +201,13 @@ namespace NetworkMonitorApp
             yield return new CleanupCategory { Id = "amd-compiler", NameEnglish = "AMD compiler shader cache", NameRomanian = "Cache compiler AMD", DescriptionEnglish = "AMD DxcCache · older than 7 days", DescriptionRomanian = "AMD DxcCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "AMD", "DxcCache") }, MinimumAge = TimeSpan.FromDays(7) };
             yield return new CleanupCategory { Id = "amd-gl", NameEnglish = "AMD OpenGL shader cache", NameRomanian = "Cache OpenGL AMD", DescriptionEnglish = "AMD GLCache · older than 7 days", DescriptionRomanian = "AMD GLCache · mai vechi de 7 zile", Roots = new[] { Path.Combine(local, "AMD", "GLCache") }, MinimumAge = TimeSpan.FromDays(7) };
 
-            yield return new CleanupCategory { Id = "browser-cache", NameEnglish = "Browser temporary cache", NameRomanian = "Cache temporar browser", DescriptionEnglish = "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex and Firefox · older than 7 days · close browsers first", DescriptionRomanian = "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex și Firefox · mai vechi de 7 zile · închide browserele", Roots = new string[0], MinimumAge = TimeSpan.FromDays(7), IsBrowserCategory = true };
+
         }
 
         internal static List<CleanupCategory> FindDiskCandidates(string drive, CancellationToken token, IProgress<string> progress)
         {
             return FindDiskCandidates(drive, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                Path.GetTempPath(), GetRunningSupportedBrowsers().Length != 0, StremioRunning(), token, progress);
-        }
-
-        // A redirected TEMP may point at a whole volume or an unrelated user folder.
-        // Only a dedicated Temp/Tmp directory is eligible for recursive cleanup.
-        private static string[] TempRoots(string local, string temp)
-        {
-            var roots = new List<string>();
-            if (!String.IsNullOrEmpty(local) && !ProtectedTempLocation(Path.Combine(local, "Temp"))) roots.Add(Path.Combine(local, "Temp"));
-            if (!String.IsNullOrWhiteSpace(temp) && Path.IsPathRooted(temp))
-            {
-                var dir = new DirectoryInfo(temp);
-                if (dir.Parent != null && !ProtectedTempLocation(dir.FullName) && (String.Equals(dir.Name, "Temp", StringComparison.OrdinalIgnoreCase) ||
-                    String.Equals(dir.Name, "Tmp", StringComparison.OrdinalIgnoreCase))) roots.Add(dir.FullName.TrimEnd(Path.DirectorySeparatorChar));
-            }
-            return roots.Distinct(StringComparer.OrdinalIgnoreCase).Where(root => !roots.Any(parent => IsWithinRoot(root, parent))).ToArray();
+                BrowserMayBeRunning(), StremioRunning(), token, progress);
         }
 
         [DllImport("shell32.dll")]
@@ -248,12 +241,12 @@ namespace NetworkMonitorApp
             }
             return false;
         }
-        internal static List<CleanupCategory> FindDiskCandidates(string drive, string local, string temp,
+        internal static List<CleanupCategory> FindDiskCandidates(string drive, string local,
             bool browserOpen, bool stremioOpen, CancellationToken token, IProgress<string> progress)
         {
             var found = new List<CleanupCategory>();
             if (String.IsNullOrEmpty(local) || !Path.IsPathRooted(local)) return found;
-            foreach (var category in DiskCategories(local, temp))
+            foreach (var category in DiskCategories(local))
             {
                 token.ThrowIfCancellationRequested();
                 if ((category.IsBrowserCategory && browserOpen) || (category.Id == "stremio-cache" && stremioOpen)) continue;
@@ -263,7 +256,7 @@ namespace NetworkMonitorApp
                 foreach (string root in category.Roots)
                 {
                     if (!String.Equals(Path.GetPathRoot(root), drive, StringComparison.OrdinalIgnoreCase) ||
-                        !Directory.Exists(root) || !SafeDirectoryTree(root)) continue;
+                        !Directory.Exists(root) || ProtectedTempLocation(root) || !SafeDirectoryTree(root)) continue;
                     if (progress != null) progress.Report(root);
                     int before = category.Files.Count;
                     ScanDirectory(root, root, cutoff, category.Files, token);
@@ -308,7 +301,7 @@ namespace NetworkMonitorApp
         private void CreateCategories()
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            categories.AddRange(DiskCategories(local, Path.GetTempPath()));
+            categories.AddRange(DiskCategories(local).OrderBy(category => category.IsBrowserCategory));
             categories.Add(new CleanupCategory { Id = "browser-cookies", NameEnglish = "Browser cookies", NameRomanian = "Cookie-uri browser", DescriptionEnglish = "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex and Firefox · signs you out · close browsers first", DescriptionRomanian = "Chrome, Edge, Brave, Vivaldi, Opera, Chromium, Yandex și Firefox · te deconectează din conturi · închide browserele", Roots = new string[0], MinimumAge = TimeSpan.Zero, IsBrowserCategory = true, ConfirmCookies = true });
             categories.Add(new CleanupCategory { Id = "browser-history", NameEnglish = "Chromium browser history", NameRomanian = "Istoric browsere Chromium", DescriptionEnglish = "Chrome, Edge, Brave, Vivaldi, Opera, Yandex and Chromium · history and download list · close browsers first", DescriptionRomanian = "Chrome, Edge, Brave, Vivaldi, Opera, Yandex și Chromium · istoric și lista de descărcări · închide browserele", Roots = new string[0], MinimumAge = TimeSpan.Zero, IsBrowserCategory = true, ConfirmHistory = true });
             RefreshBrowserLocations();
@@ -328,7 +321,8 @@ namespace NetworkMonitorApp
                 AddExistingCandidate(cookies, Path.Combine(profile, "Network", "Cookies"));
                 AddExistingCandidate(cookies, Path.Combine(profile, "Cookies"));
             }
-            foreach (string profile in EnumerateChildDirectories(Path.Combine(roaming, "Mozilla", "Firefox", "Profiles"))) AddExistingCandidate(cookies, Path.Combine(profile, "cookies.sqlite"));
+            if (IsAbsoluteDataPath(roaming))
+                foreach (string profile in EnumerateChildDirectories(Path.Combine(roaming, "Mozilla", "Firefox", "Profiles"))) AddExistingCandidate(cookies, Path.Combine(profile, "cookies.sqlite"));
             CleanupCategory history = categories.First(delegate(CleanupCategory item) { return item.Id == "browser-history"; });
             history.ExactFiles.Clear();
             foreach (string profile in browserProfiles) AddExistingCandidate(history, Path.Combine(profile, "History"));
@@ -340,7 +334,8 @@ namespace NetworkMonitorApp
             foreach (string profile in browserProfiles)
                 foreach (string cacheName in new[] { "Cache", "Network\\Cache", "Code Cache", "GPUCache", "DawnCache", "GrShaderCache", "GraphiteDawnCache", "ShaderCache", "Media Cache" })
                     cacheRoots.Add(Path.Combine(profile, cacheName));
-            foreach (string profile in EnumerateChildDirectories(Path.Combine(local, "Mozilla", "Firefox", "Profiles"))) cacheRoots.Add(Path.Combine(profile, "cache2"));
+            if (IsAbsoluteDataPath(local))
+                foreach (string profile in EnumerateChildDirectories(Path.Combine(local, "Mozilla", "Firefox", "Profiles"))) cacheRoots.Add(Path.Combine(profile, "cache2"));
 
             return cacheRoots.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         }
@@ -348,6 +343,7 @@ namespace NetworkMonitorApp
         private static List<string> FindChromiumProfiles(string local)
         {
             List<string> profiles = new List<string>();
+            if (!IsAbsoluteDataPath(local)) return profiles;
             string[] userDataRoots = {
                 Path.Combine(local, "Google", "Chrome", "User Data"),
                 Path.Combine(local, "Microsoft", "Edge", "User Data"),
@@ -385,31 +381,33 @@ namespace NetworkMonitorApp
             category.ExactFiles.Add(databasePath + "-journal");
         }
 
-        private static string[] GetRunningSupportedBrowsers()
+        internal static bool MayBeRunning(IEnumerable<string> names, Func<string, Process[]> find)
         {
-            List<string> running = new List<string>();
-            foreach (string processName in SupportedBrowserProcesses)
+            foreach (string name in names)
             {
                 try
                 {
-                    Process[] processes = Process.GetProcessesByName(processName);
-                    if (processes.Length > 0) running.Add(processName);
+                    Process[] processes = find(name);
                     foreach (Process process in processes) process.Dispose();
+                    if (processes.Length > 0) return true;
                 }
-                catch { }
+                catch (InvalidOperationException) { return true; }
+                catch (System.ComponentModel.Win32Exception) { return true; }
+                catch (NotSupportedException) { return true; }
+                catch (System.Security.SecurityException) { return true; }
+                catch (UnauthorizedAccessException) { return true; }
             }
-            return running.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            return false;
+        }
+
+        private static bool BrowserMayBeRunning()
+        {
+            return MayBeRunning(SupportedBrowserProcesses, Process.GetProcessesByName);
         }
 
         private static bool StremioRunning()
         {
-            foreach (string name in new[] { "stremio", "stremio-runtime", "stremio-service", "stremio-server" })
-            {
-                Process[] processes = Process.GetProcessesByName(name);
-                foreach (Process process in processes) process.Dispose();
-                if (processes.Length > 0) return true;
-            }
-            return false;
+            return MayBeRunning(new[] { "stremio", "stremio-runtime", "stremio-service", "stremio-server" }, Process.GetProcessesByName);
         }
 
         private void CreateCategoryCards()
@@ -497,8 +495,8 @@ namespace NetworkMonitorApp
             int count = selected.Sum(delegate(CleanupCategory item) { return item.Files.Count; });
             long bytes = selected.SelectMany(delegate(CleanupCategory item) { return item.Files; }).Sum(delegate(CleanupFileCandidate file) { return file.Length; });
             selectedValue.Text = MemoryOptimizerPolicy.FormatBytes(bytes, language);
-            selectedDetails.Text = String.Format(Localization.CultureFor(language), Localization.Text(language, "{0} of {1} categories · {2} files · {3}"), selected.Count.ToString(Localization.CultureFor(language)), categories.Count.ToString(Localization.CultureFor(language)), count.ToString("N0", Localization.CultureFor(language)), Localization.Text(language, hasScanned ? "selected to clean" : "not scanned"));
-            bool allSelected = categories.Count > 0 && selected.Count == categories.Count;
+            selectedDetails.Text = String.Format(Localization.CultureFor(language), Localization.Pair(language, "{0} of {1} categories · {2} files · {3}", "{0} din {1} categorii · {2} fișiere · {3}"), selected.Count.ToString(Localization.CultureFor(language)), categories.Count.ToString(Localization.CultureFor(language)), count.ToString("N0", Localization.CultureFor(language)), (hasScanned ? Localization.Pair(language, "selected to clean", "selectate pentru curățare") : Localization.Pair(language, "not scanned", "nescanate")));
+            bool allSelected = categories.Where(c => !c.ConfirmCookies && !c.ConfirmHistory).All(c => c.Selected.Checked);
             selectAllCheckBox.Text = allSelected
                 ? Localization.Pair(language, "Deselect all", "Deselectează tot")
                 : Localization.Pair(language, "Select all", "Selectează tot");
@@ -516,7 +514,7 @@ namespace NetworkMonitorApp
         {
             if (synchronizingSelectAll || busy) return;
             bool select = selectAllCheckBox.Checked;
-            foreach (CleanupCategory category in categories) if (category.Selected != null) category.Selected.Checked = select;
+            foreach (CleanupCategory category in categories) if (category.Selected != null && (!select || (!category.ConfirmCookies && !category.ConfirmHistory))) category.Selected.Checked = select;
             UpdateSelectionSummary();
         }
 
@@ -533,12 +531,12 @@ namespace NetworkMonitorApp
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Dictionary<string, List<CleanupFileCandidate>> results = new Dictionary<string, List<CleanupFileCandidate>>(StringComparer.Ordinal);
-                string[] runningBrowsers = GetRunningSupportedBrowsers();
+                bool browserMayBeRunning = BrowserMayBeRunning();
                 foreach (CleanupCategory category in categories)
                 {
                     List<CleanupFileCandidate> files = new List<CleanupFileCandidate>();
                     DateTime cutoff = DateTime.UtcNow.Subtract(category.MinimumAge);
-                    if (category.IsBrowserCategory && runningBrowsers.Length > 0)
+                    if (category.IsBrowserCategory && browserMayBeRunning)
                     {
                         results[category.Id] = files;
                         continue;
@@ -548,7 +546,7 @@ namespace NetworkMonitorApp
                         if (files.Count >= MaximumFilesPerCategory) break;
                         try
                         {
-                            if (!File.Exists(exactFile)) continue;
+                            if (IsProtectedAppPath(exactFile) || !File.Exists(exactFile) || !SafeDirectoryTree(Path.GetDirectoryName(exactFile))) continue;
                             FileAttributes attributes = File.GetAttributes(exactFile);
                             if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) continue;
                             DateTime modified = File.GetLastWriteTimeUtc(exactFile);
@@ -561,7 +559,7 @@ namespace NetworkMonitorApp
                     foreach (string root in category.Roots)
                     {
                         if (files.Count >= MaximumFilesPerCategory) break;
-                        if (category.Id == "stremio-cache" && !IsSafeNonReparsePath(root, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))) continue;
+                        if (!Directory.Exists(root) || ProtectedTempLocation(root) || !SafeDirectoryTree(root)) continue;
                         ScanDirectory(root, root, cutoff, files);
                     }
                     results[category.Id] = files;
@@ -580,19 +578,31 @@ namespace NetworkMonitorApp
                     scanButton.Enabled = true;
                     int filesFound = categories.Sum(delegate(CleanupCategory item) { return item.Files.Count; });
                     long bytesFound = categories.SelectMany(delegate(CleanupCategory item) { return item.Files; }).Sum(delegate(CleanupFileCandidate file) { return file.Length; });
-                    status.Text = String.Format(Localization.CultureFor(language), Localization.Text(language, "Scan complete: {0} files · {1}. Nothing was deleted."), filesFound.ToString("N0", Localization.CultureFor(language)), MemoryOptimizerPolicy.FormatBytes(bytesFound, language));
+                    status.Text = String.Format(Localization.CultureFor(language), Localization.Pair(language, "Scan complete: {0} files · {1}. Nothing was deleted.", "Scanare finalizată: {0} fișiere · {1}. Nu s-a șters nimic."), filesFound.ToString("N0", Localization.CultureFor(language)), MemoryOptimizerPolicy.FormatBytes(bytesFound, language));
                     if (categories.Any(c => c.Files.Count >= MaximumFilesPerCategory)) status.Text += LimitNotice(MaximumFilesPerCategory, language);
-                    if (runningBrowsers.Length > 0)
+                    if (browserMayBeRunning)
                         status.Text += " " + Localization.Pair(language, "Close open browsers and rescan to include browser data.", "Închide browserele deschise și rescanează pentru datele browserului.");
                     UpdateSelectionSummary();
                 });
             });
         }
 
+        internal static bool IsProtectedAppPath(string path)
+        {
+            foreach (string part in Path.GetFullPath(path).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            {
+                if (part.Equals("xlog_logitech", StringComparison.OrdinalIgnoreCase) ||
+                    part.Equals("applet_discord", StringComparison.OrdinalIgnoreCase) ||
+                    part.StartsWith("lghub", StringComparison.OrdinalIgnoreCase) ||
+                    part.StartsWith("logitech", StringComparison.OrdinalIgnoreCase) ||
+                    part.StartsWith("discord", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
         private static void ScanDirectory(string root, string directory, DateTime cutoffUtc, List<CleanupFileCandidate> results, CancellationToken cancellationToken = default(CancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (results.Count >= MaximumFilesPerCategory) return;
+            if (results.Count >= MaximumFilesPerCategory || IsProtectedAppPath(directory)) return;
             try
             {
                 FileAttributes directoryAttributes = File.GetAttributes(directory);
@@ -608,6 +618,7 @@ namespace NetworkMonitorApp
                     if (results.Count >= MaximumFilesPerCategory) break;
                     try
                     {
+                        if (IsProtectedAppPath(file)) continue;
                         FileAttributes attributes = File.GetAttributes(file);
                         if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) continue;
                         DateTime modified = File.GetLastWriteTimeUtc(file);
@@ -647,7 +658,7 @@ namespace NetworkMonitorApp
                 builder.Append(file.LastWriteUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture).PadRight(22));
                 builder.AppendLine(file.Path);
             }
-            if (category.Files.Count > shown) builder.AppendLine(String.Format(Localization.CultureFor(language), Localization.Text(language, "… {0} more files"), (category.Files.Count - shown).ToString(Localization.CultureFor(language))));
+            if (category.Files.Count > shown) builder.AppendLine(String.Format(Localization.CultureFor(language), Localization.Pair(language, "… {0} more files", "… încă {0} fișiere"), (category.Files.Count - shown).ToString(Localization.CultureFor(language))));
             return builder.ToString();
         }
 
@@ -664,8 +675,8 @@ namespace NetworkMonitorApp
             }
             if (selected.Any(delegate(CleanupCategory item) { return item.IsBrowserCategory; }))
             {
-                string[] runningBrowsers = GetRunningSupportedBrowsers();
-                if (runningBrowsers.Length > 0)
+                bool browserMayBeRunning = BrowserMayBeRunning();
+                if (browserMayBeRunning)
                 {
                     GlassMessageDialog.Show(this, Localization.Pair(language, "Close all open browsers and rescan before cleanup. Nothing was deleted.", "Închide toate browserele deschise și rescanează înainte de curățare. Nu am șters nimic."), Localization.Pair(language, "Browser still open", "Browser încă deschis"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
@@ -683,7 +694,7 @@ namespace NetworkMonitorApp
                 string historyPrompt = Localization.Pair(language, "Deleting Chromium history also removes its download list. Bookmarks and saved passwords are not included. Firefox is excluded because it stores history and bookmarks together. Continue?", "Ștergerea istoricului Chromium șterge și lista de descărcări. Marcajele și parolele salvate nu sunt incluse. Firefox nu este inclus aici, deoarece baza lui de date combină istoricul cu marcajele. Continui?");
                 if (GlassMessageDialog.Show(this, historyPrompt, Localization.Pair(language, "Confirm history deletion", "Confirmă ștergerea istoricului"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             }
-            string prompt = String.Format(Localization.CultureFor(language), Localization.Text(language, "Delete {0} temporary files from {1} categories (about {2})? Locked, recent, or out-of-scope files will be kept."), files.Count.ToString("N0", Localization.CultureFor(language)), selected.Count.ToString(Localization.CultureFor(language)), MemoryOptimizerPolicy.FormatBytes(bytes, language));
+            string prompt = String.Format(Localization.CultureFor(language), Localization.Pair(language, "Delete {0} temporary files from {1} categories (about {2})? Locked, recent, or out-of-scope files will be kept.", "Ștergi {0} fișiere temporare din {1} categorii (aproximativ {2})? Fișierele blocate, recente sau din afara categoriilor selectate vor fi păstrate."), files.Count.ToString("N0", Localization.CultureFor(language)), selected.Count.ToString(Localization.CultureFor(language)), MemoryOptimizerPolicy.FormatBytes(bytes, language));
             if (GlassMessageDialog.Show(this, prompt, Localization.Pair(language, "Confirm cleanup", "Confirmă curățarea"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
 
             busy = true;
@@ -715,7 +726,7 @@ namespace NetworkMonitorApp
 
             HashSet<string> browserPaths = new HashSet<string>(selected.Where(delegate(CleanupCategory item) { return item.IsBrowserCategory; }).SelectMany(delegate(CleanupCategory item) { return item.Files; }).Select(delegate(CleanupFileCandidate file) { return file.Path; }), StringComparer.OrdinalIgnoreCase);
             Stopwatch browserProcessCheck = Stopwatch.StartNew();
-            bool browserProcessRunning = browserPaths.Count > 0 && GetRunningSupportedBrowsers().Length > 0;
+            bool browserProcessRunning = browserPaths.Count > 0 && BrowserMayBeRunning();
             foreach (CleanupFileCandidate file in files)
             {
                 try
@@ -733,7 +744,7 @@ namespace NetworkMonitorApp
                     {
                         if (browserProcessCheck.ElapsedMilliseconds >= 250)
                         {
-                            browserProcessRunning = GetRunningSupportedBrowsers().Length > 0;
+                            browserProcessRunning = BrowserMayBeRunning();
                             browserProcessCheck.Restart();
                         }
                         if (browserProcessRunning) { result.Skipped++; continue; }
@@ -753,32 +764,28 @@ namespace NetworkMonitorApp
             AutomaticCleanupResult result = new AutomaticCleanupResult();
             RefreshBrowserLocations();
             cancellationToken.ThrowIfCancellationRequested();
-            string[] runningBrowsers = GetRunningSupportedBrowsers();
-            int categoryIndex = 0;
-            foreach (CleanupCategory category in categories.Where(delegate(CleanupCategory item) { return item.Id == "user-temp" || item.Id == "browser-cache"; }))
+            bool browserMayBeRunning = BrowserMayBeRunning();
+
+            foreach (CleanupCategory category in categories.Where(delegate(CleanupCategory item) { return item.Id == "browser-cache"; }))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                categoryIndex++;
-                if (reportProgress != null) reportProgress(categoryIndex == 1 ? "user-temp" : "browser-cache");
-                if (!AutomaticCleanupPolicy.IsCategoryEligible(category.Id, runningBrowsers.Length > 0))
+
+                if (reportProgress != null) reportProgress(category.Id);
+                if (!AutomaticCleanupPolicy.IsCategoryEligible(category.Id, browserMayBeRunning))
                 {
                     result.SkippedBrowserCategories++;
                     continue;
                 }
                 List<CleanupFileCandidate> files = new List<CleanupFileCandidate>();
                 DateTime cutoff = DateTime.UtcNow.Subtract(category.MinimumAge);
-                // Keep the automatic scope independent of merged manual-scan roots.
-                var automaticRoots = category.Id == "user-temp"
-                    ? TempRoots(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), null)
-                    : category.Roots;
-                foreach (string root in automaticRoots)
+                foreach (string root in category.Roots)
                 {
                     if (files.Count >= MaximumFilesPerCategory) break;
-                    if (!SafeDirectoryTree(root)) continue;
+                    if (!Directory.Exists(root) || ProtectedTempLocation(root) || !SafeDirectoryTree(root)) continue;
                     ScanDirectory(root, root, cutoff, files, cancellationToken);
                 }
                 DeleteAutomaticFiles(category.IsBrowserCategory, files, cancellationToken, result,
-                    delegate { return GetRunningSupportedBrowsers().Length > 0; });
+                    delegate { return BrowserMayBeRunning(); });
             }
             if (reportProgress != null) reportProgress("complete");
             return result;
@@ -816,7 +823,7 @@ namespace NetworkMonitorApp
 
         internal static bool DeleteReviewedFile(CleanupFileCandidate file)
         {
-            if (!IsWithinRoot(file.Path, file.Root) || !SafeDirectoryTree(Path.GetDirectoryName(file.Path))) return false;
+            if (IsProtectedAppPath(file.Path) || !IsWithinRoot(file.Path, file.Root) || !SafeDirectoryTree(Path.GetDirectoryName(file.Path))) return false;
             var current = new FileInfo(file.Path);
             if (!current.Exists || (current.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
                 current.Length != file.Length || current.LastWriteTimeUtc != file.LastWriteUtc || current.LastWriteTimeUtc >= file.CutoffUtc) return false;

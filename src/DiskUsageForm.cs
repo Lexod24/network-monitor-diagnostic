@@ -276,8 +276,8 @@ namespace NetworkMonitorApp
             }
             var files = category.Files.ToList();
             string name = Localization.Pair(language, category.NameEnglish, category.NameRomanian);
-            string prompt = String.Format(Localization.CultureFor(language), Localization.Text(language,
-                "Delete {0} temporary files from {1} categories (about {2})? Locked, recent, or out-of-scope files will be kept."),
+            string prompt = String.Format(Localization.CultureFor(language), Localization.Pair(language,
+                "Delete {0} temporary files from {1} categories (about {2})? Locked, recent, or out-of-scope files will be kept.", "Ștergi {0} fișiere temporare din {1} categorii (aproximativ {2})? Fișierele blocate, recente sau din afara categoriilor selectate vor fi păstrate."),
                 files.Count, 1, FormatSize(files.Sum(f => f.Length)));
             if (GlassMessageDialog.Show(this, name + Environment.NewLine + prompt, review.Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             deleting = true;

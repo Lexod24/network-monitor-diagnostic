@@ -22,6 +22,11 @@ jobs:
       - name: Run diagnostic self-tests
         shell: pwsh
         run: .\tests\run-self-tests.ps1
+      - name: Test WebView2 navigation and load-latency initialization
+        shell: pwsh
+        run: |
+          .\tests\run-webview2-smoke.ps1
+          .\tests\run-load-latency-webview2-smoke.ps1
       - name: Build portable app and per-user installer
         shell: pwsh
         run: .\build.ps1
