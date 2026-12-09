@@ -602,6 +602,12 @@ namespace NetworkMonitorApp
                             stream.Flush();
                             if (ReadHttpLine(stream, 1024).IndexOf("200 OK", StringComparison.Ordinal) < 0)
                                 throw new InvalidOperationException("Loopback callback response was not successful.");
+                            using (var response = new StreamReader(stream, Encoding.UTF8))
+                            {
+                                string remainder = response.ReadToEnd();
+                                if (!remainder.Contains("You can return to Network &amp; System Monitor now."))
+                                    throw new InvalidOperationException("Loopback callback response was incomplete.");
+                            }
                         }
                     }
                 }
@@ -612,7 +618,7 @@ namespace NetworkMonitorApp
             {
                 clientThread.Start();
                 Dictionary<string, string> callback = ReadCallback(listener, redirectUri, TimeSpan.FromSeconds(5));
-                clientThread.Join(3000);
+                if (!clientThread.Join(5000)) return false;
                 return clientError == null && callback.ContainsKey("code") && callback["code"] == "test-code" &&
                     callback.ContainsKey("state") && callback["state"] == "test-state";
             }
