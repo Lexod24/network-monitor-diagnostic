@@ -1,6 +1,12 @@
 param([string]$Root)
 
 @(
+    'src\Diagnostics\ConnectionAlertKind.cs'
+    'src\Diagnostics\ConnectionAlertTracker.cs'
+    'src\Diagnostics\CsvLogger.cs'
+    'src\Diagnostics\DiagnosticEngine.cs'
+    'src\Diagnostics\MonitoringSessionPolicy.cs'
+    'src\Diagnostics\ReportExportFormatter.cs'
     'src\Models\InternetTargetDefinition.cs'
     'src\Models\InternetTargetObservation.cs'
     'src\Models\LatencyStatistics.cs'
