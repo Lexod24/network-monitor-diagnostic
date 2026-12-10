@@ -23,116 +23,6 @@ using Microsoft.Win32;
 
 namespace NetworkMonitorApp
 {
-    internal sealed class ProbeResult
-    {
-        public string Status;
-        public double? LatencyMs;
-        public bool UsedProxy;
-    }
-
-    internal sealed class InternetTargetObservation
-    {
-        public string Name;
-        public string Status;
-        public double? LatencyMs;
-    }
-
-    internal sealed class InternetTargetDefinition
-    {
-        public string Name;
-        public string Address;
-    }
-
-    internal sealed class Sample
-    {
-        public DateTimeOffset Timestamp;
-        public string WifiState;
-        public int? WifiSignalPercent;
-        public int? WifiChannel;
-        public string WifiBand;
-        public string WifiRadioType;
-        public double? WifiReceiveRateMbps;
-        public double? WifiTransmitRateMbps;
-        public string WifiSignalSource;
-        public string WifiSignalPrecision;
-        public string WifiChannelSource;
-        public string WifiChannelPrecision;
-        public string WifiBandSource;
-        public string WifiBandPrecision;
-        public string WifiRadioSource;
-        public string WifiRadioPrecision;
-        public string WifiRateSource;
-        public string WifiRatePrecision;
-        public string WifiSsid; // memory only; excluded from CSV and AI
-        public string WifiBssid; // memory only; excluded from CSV and AI
-        public string GatewayPingStatus;
-        public double? GatewayLatencyMs;
-        public double? GatewayLossPct;
-        public string InternetPingStatus;
-        public double? InternetLatencyMs;
-        public double? InternetLossPct;
-        public List<InternetTargetObservation> InternetTargetResults;
-        public double? Ipv6LatencyMs;
-        public List<InternetTargetObservation> Ipv6TargetResults;
-        public int? InternetTargetSucceeded;
-        public int? InternetTargetAttempted;
-        public string ActiveInterfaceType;
-        public bool ActiveInterfaceChanged;
-        public bool WifiRelevant;
-        public bool HttpsUsedProxy;
-        public bool CaptivePortalSuspected;
-        public long? NetworkBytesReceived;
-        public long? NetworkBytesSent;
-        public double? DownloadMbps;
-        public double? UploadMbps;
-        public string NetworkInterfaceId; // retained only in memory to detect adapter switches; never written to logs or sent to AI
-        public string HttpsStatus;
-        public double? HttpsLatencyMs;
-        public string HttpsEndpointResults;
-        public int? HttpsSucceeded;
-        public int? HttpsAttempted;
-        public string DnsStatus;
-        public double? DnsLatencyMs;
-        public string DnsEndpointResults;
-        public int? DnsSucceeded;
-        public int? DnsAttempted;
-        public string Connectivity;
-        public string Events;
-        public List<WindowsEventObservation> WindowsEventMarkers = new List<WindowsEventObservation>();
-        public string WindowsEventAccess;
-    }
-
-    internal sealed class WindowsEventObservation
-    {
-        public DateTimeOffset Timestamp;
-        public string Category;
-        public string ChannelCategory;
-        public int EventId;
-    }
-
-    internal sealed class WifiTelemetry
-    {
-        public int? SignalPercent;
-        public int? Channel;
-        public string Band;
-        public string RadioType;
-        public double? ReceiveRateMbps;
-        public double? TransmitRateMbps;
-        public string SignalSource;
-        public string SignalPrecision;
-        public string ChannelSource;
-        public string ChannelPrecision;
-        public string BandSource;
-        public string BandPrecision;
-        public string RadioSource;
-        public string RadioPrecision;
-        public string RateSource;
-        public string RatePrecision;
-        public string Ssid;
-        public string Bssid;
-        public bool AccessPointChanged;
-    }
-
     internal static class WifiTelemetryReader
     {
         private static readonly object Gate = new object();
@@ -1117,16 +1007,6 @@ namespace NetworkMonitorApp
         }
     }
 
-    internal sealed class RouteTraceHop
-    {
-        public int Number;
-        public string Probe1;
-        public string Probe2;
-        public string Probe3;
-        public string Address;
-        public bool Responded;
-    }
-
     internal static class RouteTrace
     {
         internal const string Target = "1.1.1.1";
@@ -1220,16 +1100,6 @@ namespace NetworkMonitorApp
         }
     }
 
-    internal sealed class LoadLatencyComparison
-    {
-        public int QuietSamples;
-        public int ActiveSamples;
-        public double? QuietMedianMs;
-        public double? ActiveMedianMs;
-        public double? GatewayQuietMedianMs;
-        public double? GatewayActiveMedianMs;
-    }
-
     internal static class LoadLatencyAnalysis
     {
         internal static LoadLatencyComparison Compare(IList<Sample> samples)
@@ -1258,45 +1128,6 @@ namespace NetworkMonitorApp
             List<double> ordered = values.OrderBy(delegate(double value) { return value; }).ToList();
             if (ordered.Count == 0) return 0;
             return ordered.Count % 2 == 0 ? (ordered[ordered.Count / 2 - 1] + ordered[ordered.Count / 2]) / 2.0 : ordered[ordered.Count / 2];
-        }
-    }
-
-    internal sealed class LatencyStatistics
-    {
-        public int Count;
-        public double? Minimum;
-        public double? Median;
-        public double? P95;
-        public double? Maximum;
-        public double? Jitter;
-
-        public static LatencyStatistics Calculate(IEnumerable<double?> values)
-        {
-            List<double?> sequence = values.ToList();
-            List<double> samples = sequence.Where(delegate(double? value) { return value.HasValue && !Double.IsNaN(value.Value) && !Double.IsInfinity(value.Value) && value.Value >= 0; })
-                .Select(delegate(double? value) { return value.Value; }).ToList();
-            if (samples.Count == 0) return new LatencyStatistics();
-            List<double> ordered = samples.OrderBy(delegate(double value) { return value; }).ToList();
-            double jitterTotal = 0;
-            int jitterIntervals = 0;
-            double? previous = null;
-            foreach (double? value in sequence)
-            {
-                if (!value.HasValue || Double.IsNaN(value.Value) || Double.IsInfinity(value.Value) || value.Value < 0) { previous = null; continue; }
-                if (previous.HasValue) { jitterTotal += Math.Abs(value.Value - previous.Value); jitterIntervals++; }
-                previous = value;
-            }
-            double median = ordered.Count % 2 == 0 ? (ordered[ordered.Count / 2 - 1] + ordered[ordered.Count / 2]) / 2.0 : ordered[ordered.Count / 2];
-            int p95Index = Math.Max(0, (int)Math.Ceiling(0.95 * ordered.Count) - 1);
-            return new LatencyStatistics
-            {
-                Count = samples.Count,
-                Minimum = ordered[0],
-                Median = median,
-                P95 = ordered[p95Index],
-                Maximum = ordered[ordered.Count - 1],
-                Jitter = jitterIntervals > 0 ? (double?)(jitterTotal / jitterIntervals) : null
-            };
         }
     }
 

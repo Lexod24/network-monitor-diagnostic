@@ -1,6 +1,15 @@
 param([string]$Root)
 
 @(
+    'src\Models\InternetTargetDefinition.cs'
+    'src\Models\InternetTargetObservation.cs'
+    'src\Models\LatencyStatistics.cs'
+    'src\Models\LoadLatencyComparison.cs'
+    'src\Models\ProbeResult.cs'
+    'src\Models\RouteTraceHop.cs'
+    'src\Models\Sample.cs'
+    'src\Models\WifiTelemetry.cs'
+    'src\Models\WindowsEventObservation.cs'
     'src\Tests\SelfTests.Authentication.cs'
     'src\Tests\SelfTests.Controls.cs'
     'src\Tests\SelfTests.Diagnostics.cs'
