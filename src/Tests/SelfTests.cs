@@ -68,8 +68,8 @@ namespace NetworkMonitorApp
             finally { Directory.Delete(fixture, true); }
             using (StringReader oversized = new StringReader(new string('x', 500)))
             {
-                bool limited = !NetworkProbe.MatchesConnectTest(oversized) && oversized.Peek() == 'x' &&
-                    NetworkProbe.MatchesConnectTest(new StringReader("Microsoft Connect Test\r\n"));
+                bool limited = !HttpsProbe.MatchesConnectTest(oversized) && oversized.Peek() == 'x' &&
+                    HttpsProbe.MatchesConnectTest(new StringReader("Microsoft Connect Test\r\n"));
                 results.Add((limited ? "PASS" : "FAIL") + " | connectivity probe reads a bounded response");
             }
             string diskFixture = Path.Combine(Path.GetTempPath(), "NSM-DiskTest-" + Guid.NewGuid().ToString("N"));
@@ -885,10 +885,10 @@ namespace NetworkMonitorApp
             bool scheduledHttps = NetworkProbe.ShouldCheckHttps(true, 3) && NetworkProbe.ShouldCheckHttps(false, 0) &&
                 !NetworkProbe.ShouldCheckHttps(false, 2);
             results.Add((scheduledHttps ? "PASS" : "FAIL") + " | periodic HTTPS verification | " + (scheduledHttps ? "HTTPS runs every DNS interval and sooner on weak IP evidence" : "HTTPS schedule mismatch"));
-            bool portalResponse = NetworkProbe.ClassifyUnexpectedHttpsResponse(302, "text/html", false) == "PortalOrIntercept" &&
-                NetworkProbe.ClassifyUnexpectedHttpsResponse(200, "text/html; charset=utf-8", false) == "PortalOrIntercept" &&
-                NetworkProbe.ClassifyUnexpectedHttpsResponse(200, "text/plain", false) == "HTTP_200" &&
-                NetworkProbe.ClassifyUnexpectedHttpsResponse(204, "", true) == "Success";
+            bool portalResponse = HttpsProbe.ClassifyUnexpectedHttpsResponse(302, "text/html", false) == "PortalOrIntercept" &&
+                HttpsProbe.ClassifyUnexpectedHttpsResponse(200, "text/html; charset=utf-8", false) == "PortalOrIntercept" &&
+                HttpsProbe.ClassifyUnexpectedHttpsResponse(200, "text/plain", false) == "HTTP_200" &&
+                HttpsProbe.ClassifyUnexpectedHttpsResponse(204, "", true) == "Success";
             results.Add((portalResponse ? "PASS" : "FAIL") + " | captive portal/interception response classification | " + (portalResponse ? "redirect/HTML flagged as a clue without treating it as success" : "HTTP response classification mismatch"));
             bool portalConsensus = NetworkProbe.IsCaptivePortalSuspected(new ProbeResult[]
             {
@@ -901,8 +901,8 @@ namespace NetworkMonitorApp
             portalConsensus = portalConsensus && NetworkProbe.DetermineConnectivity(portalSample) == "Degraded" &&
                 DiagnosticEngine.AssessLikelySegment(new List<Sample> { portalSample }, AppLanguage.Romanian).IndexOf("Portal captiv", StringComparison.OrdinalIgnoreCase) >= 0;
             results.Add((portalConsensus ? "PASS" : "FAIL") + " | portal needs multiple independent indications | " + (portalConsensus ? "single endpoint is not enough; portal is separated from total outage" : "portal evidence was over/under-classified"));
-            bool proxyDetection = NetworkProbe.IsUsingProxy(new WebProxy("http://127.0.0.1:8888"), new Uri("https://example.com/")) &&
-                !NetworkProbe.IsUsingProxy(new WebProxy(), new Uri("https://example.com/"));
+            bool proxyDetection = HttpsProbe.IsUsingProxy(new WebProxy("http://127.0.0.1:8888"), new Uri("https://example.com/")) &&
+                !HttpsProbe.IsUsingProxy(new WebProxy(), new Uri("https://example.com/"));
             results.Add((proxyDetection ? "PASS" : "FAIL") + " | system proxy use detection | " + (proxyDetection ? "records only proxy use, not its address" : "proxy mode detection mismatch"));
             bool relativeSpike = NetworkProbe.IsLatencySpike(220, new double?[] { 78, 82, 80, 79 }) &&
                 !NetworkProbe.IsLatencySpike(180, new double?[] { 178, 181, 179, 180 }) &&
@@ -959,8 +959,8 @@ namespace NetworkMonitorApp
             localizedRowSample.DnsStatus = "Failed";
             localizedRowSample.Connectivity = "Degraded";
             localizedRowSample.Events = "WiFiDisconnected;DNSFailure";
-            List<object[]> englishGridRows = MainForm.FormatSampleGridRows(new List<Sample> { localizedRowSample }, AppLanguage.English);
-            List<object[]> romanianGridRows = MainForm.FormatSampleGridRows(new List<Sample> { localizedRowSample }, AppLanguage.Romanian);
+            List<object[]> englishGridRows = SampleDisplayFormatter.FormatSampleGridRows(new List<Sample> { localizedRowSample }, AppLanguage.English);
+            List<object[]> romanianGridRows = SampleDisplayFormatter.FormatSampleGridRows(new List<Sample> { localizedRowSample }, AppLanguage.Romanian);
             bool historicalGridRowsRelocalize = englishGridRows.Count == 1 && romanianGridRows.Count == 1 &&
                 Convert.ToString(englishGridRows[0][1]) == "Disconnected" && Convert.ToString(romanianGridRows[0][1]) == "Deconectat" &&
                 Convert.ToString(englishGridRows[0][8]).Contains("DNS failure") && Convert.ToString(romanianGridRows[0][8]).Contains("Esec DNS") &&
@@ -1280,7 +1280,7 @@ namespace NetworkMonitorApp
                     results.Add((latencyFollowsNetwork ? "PASS" : "FAIL") + " | sidebar navigation | Network, Latency, System in visual and keyboard order");
                     bool metricTextFits = internetCardValue.Bottom <= 60 && internetCardDetail.Bottom <= 95;
                     Sample metricSample = new Sample { InternetTargetSucceeded = 3, InternetTargetAttempted = 3, InternetLatencyMs = 13, InternetPingStatus = "Success" };
-                    bool internetMetricIsConcise = MainForm.FormatInternetCardValue(metricSample, AppLanguage.English) == "3/3 targets" && MainForm.FormatInternetCardDetail(metricSample, AppLanguage.English).Contains("13.0 ms");
+                    bool internetMetricIsConcise = SampleDisplayFormatter.FormatInternetCardValue(metricSample, AppLanguage.English) == "3/3 targets" && SampleDisplayFormatter.FormatInternetCardDetail(metricSample, AppLanguage.English).Contains("13.0 ms");
                     bool fourAcross = metricGrid.ColumnCount == 4 && metricGrid.RowCount == 1 && metricGrid.Controls.Count == 4;
                     MethodInfo showReport = typeof(MainForm).GetMethod("ShowReportView", flags);
                     MethodInfo showOverview = typeof(MainForm).GetMethod("ShowMonitorView", flags);

@@ -90,93 +90,6 @@ namespace NetworkMonitorApp
             });
         }
 
-        private static void EnsureDefaultStartupSetting()
-        {
-            try
-            {
-                using (RegistryKey settings = Registry.CurrentUser.CreateSubKey(@"Software\NetworkSystemMonitor"))
-                {
-                    if (settings == null || Convert.ToInt32(settings.GetValue("StartupConfigured", 0), CultureInfo.InvariantCulture) != 0) return;
-                    SetRunAtWindowsStartup(true);
-                    settings.SetValue("StartupConfigured", 1, RegistryValueKind.DWord);
-                }
-            }
-            catch { }
-        }
-
-        private static AppLanguage LoadPreferredLanguage()
-        {
-            try
-            {
-                using (RegistryKey settings = Registry.CurrentUser.OpenSubKey(@"Software\NetworkSystemMonitor", false))
-                {
-                    string saved = settings == null ? null : settings.GetValue("Language") as string;
-                    AppLanguage parsed;
-                    if (Enum.TryParse<AppLanguage>(saved, true, out parsed) && Enum.IsDefined(typeof(AppLanguage), parsed)) return parsed;
-                }
-            }
-            catch { }
-            return AppLanguage.English;
-        }
-
-        private static void SavePreferredLanguage(AppLanguage selectedLanguage)
-        {
-            using (RegistryKey settings = Registry.CurrentUser.CreateSubKey(@"Software\NetworkSystemMonitor"))
-            {
-                if (settings == null) throw new InvalidOperationException("Could not open the current user's application settings.");
-                settings.SetValue("Language", selectedLanguage.ToString(), RegistryValueKind.String);
-            }
-        }
-
-        private static bool IsRunAtWindowsStartupEnabled()
-        {
-            try
-            {
-                using (RegistryKey run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
-                {
-                    string command = run == null ? null : run.GetValue("NetworkSystemMonitor") as string;
-                    return !String.IsNullOrWhiteSpace(command) && command.IndexOf(Application.ExecutablePath, StringComparison.OrdinalIgnoreCase) >= 0;
-                }
-            }
-            catch { return false; }
-        }
-
-        private static void SetRunAtWindowsStartup(bool enabled)
-        {
-            using (RegistryKey run = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-            {
-                if (run == null) throw new InvalidOperationException("Could not open the current user's startup settings.");
-                if (enabled) run.SetValue("NetworkSystemMonitor", "\"" + Application.ExecutablePath + "\"", RegistryValueKind.String);
-                else run.DeleteValue("NetworkSystemMonitor", false);
-            }
-        }
-
-        private static bool IsAutomaticCleanupOnExitEnabled()
-        {
-            try
-            {
-                using (RegistryKey settings = Registry.CurrentUser.OpenSubKey(@"Software\NetworkSystemMonitor", false))
-                {
-                    int value = settings == null ? 1 : Convert.ToInt32(settings.GetValue("AutoCleanupOnExit", 1), CultureInfo.InvariantCulture);
-                    return AutomaticCleanupPolicy.ShouldRunOnExit(value);
-                }
-            }
-            catch { return true; }
-        }
-
-        private static bool IsConnectionAlertsEnabled()
-        {
-            try
-            {
-                using (RegistryKey settings = Registry.CurrentUser.OpenSubKey(@"Software\NetworkSystemMonitor", false))
-                {
-                    int value = settings == null ? 1 : Convert.ToInt32(settings.GetValue("ConnectionAlertsEnabled", 1), CultureInfo.InvariantCulture);
-                    return value != 0;
-                }
-            }
-            catch { return true; }
-        }
-
         private void AppSettingsClicked(object sender, EventArgs e)
         {
             bool ro = language == AppLanguage.Romanian;
@@ -238,7 +151,7 @@ namespace NetworkMonitorApp
                 CheckBox startup = new CheckBox
                 {
                     Text = Localization.Get(language, "StartWithWindows"),
-                    Checked = IsRunAtWindowsStartupEnabled(),
+                    Checked = ApplicationPreferences.IsRunAtWindowsStartupEnabled(),
                     AutoSize = false,
                     Location = new Point(22, 108),
                     Size = new Size(540, 30),
@@ -250,7 +163,7 @@ namespace NetworkMonitorApp
                 CheckBox cleanupOnExit = new CheckBox
                 {
                     Text = Localization.Get(language, "CleanTemporaryFilesOnExit"),
-                    Checked = IsAutomaticCleanupOnExitEnabled(),
+                    Checked = ApplicationPreferences.IsAutomaticCleanupOnExitEnabled(),
                     AutoSize = false,
                     Location = new Point(22, 150),
                     Size = new Size(540, 34),
@@ -272,7 +185,7 @@ namespace NetworkMonitorApp
                 CheckBox connectionAlerts = new CheckBox
                 {
                     Text = Localization.Get(language, "ConnectionAlertsEnabled"),
-                    Checked = IsConnectionAlertsEnabled(),
+                    Checked = ApplicationPreferences.IsConnectionAlertsEnabled(),
                     AutoSize = false,
                     Location = new Point(22, 245),
                     Size = new Size(540, 40),
@@ -310,7 +223,7 @@ namespace NetworkMonitorApp
                 {
                     try
                     {
-                        SetRunAtWindowsStartup(startup.Checked);
+                        ApplicationPreferences.SetRunAtWindowsStartup(startup.Checked);
                         using (RegistryKey settings = Registry.CurrentUser.CreateSubKey(@"Software\NetworkSystemMonitor"))
                         {
                             if (settings != null)
@@ -320,7 +233,7 @@ namespace NetworkMonitorApp
                                 settings.SetValue("ConnectionAlertsEnabled", connectionAlerts.Checked ? 1 : 0, RegistryValueKind.DWord);
                             }
                         }
-                        SavePreferredLanguage(LanguageFromIndex(languageSelector.SelectedIndex));
+                        ApplicationPreferences.SavePreferredLanguage(LanguageFromIndex(languageSelector.SelectedIndex));
                         connectionAlertsEnabled = connectionAlerts.Checked;
                         connectionAlertTracker.ResetEpisode();
                         memoryPage.SetNetworkAlertsEnabled(connectionAlertsEnabled);

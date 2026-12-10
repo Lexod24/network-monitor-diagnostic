@@ -154,10 +154,10 @@ namespace NetworkMonitorApp
 
         public MainForm(bool enableGameBoosterMonitoring = true)
         {
-            language = LoadPreferredLanguage();
+            language = ApplicationPreferences.LoadPreferredLanguage();
             GlassMessageDialog.SetLanguage(language);
-            EnsureDefaultStartupSetting();
-            connectionAlertsEnabled = IsConnectionAlertsEnabled();
+            ApplicationPreferences.EnsureDefaultStartupSetting();
+            connectionAlertsEnabled = ApplicationPreferences.IsConnectionAlertsEnabled();
             try { this.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch { }
             Text = Localization.Get(language, "AppTitle") + " · v" + AppVersion.Current;

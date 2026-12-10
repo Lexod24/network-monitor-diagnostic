@@ -94,7 +94,7 @@ namespace NetworkMonitorApp
             if (routeTraceInProgress) statusLabel.Text = Localization.Get(language, "RouteTraceRunning");
             else if (reportPreparing) statusLabel.Text = Localization.Get(language, "Stopping");
             else if (reportReady) statusLabel.Text = Localization.Get(language, "SessionAnalyzed");
-            else if (monitoring && latest != null) statusLabel.Text = ConnectivityLabel(latest.Connectivity, language);
+            else if (monitoring && latest != null) statusLabel.Text = SampleDisplayFormatter.ConnectivityLabel(latest.Connectivity, language);
             else statusLabel.Text = Localization.Get(language, monitoring ? "Running" : "Stopped");
             statusLabel.ForeColor = monitoring ? LiquidGlassTheme.Good : (reportReady ? LiquidGlassTheme.Sapphire : LiquidGlassTheme.Text);
             connectionGlow.Connected = monitoring && latest != null && (latest.Connectivity == "Connected" || latest.Connectivity == "Degraded");
@@ -136,7 +136,7 @@ namespace NetworkMonitorApp
                 : reportReady
                     ? Localization.Format(language, "SessionReportReadySummary", copy.Count)
                     : monitoring && latest != null
-                        ? NextStepSummary(latest, language)
+                        ? SampleDisplayFormatter.NextStepSummary(latest, language)
                         : monitoring
                             ? Localization.Get(language, "MonitoringSummary")
                             : copy.Count > 0

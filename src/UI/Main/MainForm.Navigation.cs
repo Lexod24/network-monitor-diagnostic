@@ -136,8 +136,8 @@ namespace NetworkMonitorApp
             if (lastMonitorSampleRendered.HasValue && lastMonitorSampleRendered.Value == latest.Timestamp) return;
 
             UpdateMetricValues(latest);
-            statusLabel.Text = ConnectivityLabel(latest.Connectivity, language);
-            overviewSummary.Text = NextStepSummary(latest, language);
+            statusLabel.Text = SampleDisplayFormatter.ConnectivityLabel(latest.Connectivity, language);
+            overviewSummary.Text = SampleDisplayFormatter.NextStepSummary(latest, language);
             RebuildSampleGrid(snapshot);
             latencyChart.SetSamples(snapshot);
             lastMonitorSampleRendered = latest.Timestamp;

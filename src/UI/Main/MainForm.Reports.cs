@@ -32,7 +32,7 @@ namespace NetworkMonitorApp
             try
             {
                 grid.Rows.Clear();
-                foreach (object[] row in FormatSampleGridRows(values, language))
+                foreach (object[] row in SampleDisplayFormatter.FormatSampleGridRows(values, language))
                 {
                     int rowIndex = grid.Rows.Add(row);
                     DataGridViewRow added = grid.Rows[rowIndex];
@@ -43,38 +43,6 @@ namespace NetworkMonitorApp
             finally { grid.ResumeLayout(); }
         }
 
-        internal static List<object[]> FormatSampleGridRows(IList<Sample> values, AppLanguage language)
-        {
-            List<object[]> rows = new List<object[]>();
-            if (values == null) return rows;
-            int first = Math.Max(0, values.Count - 1000);
-            for (int i = values.Count - 1; i >= first; i--) rows.Add(FormatSampleGridRow(values[i], language));
-            return rows;
-        }
-
-        internal static object[] FormatSampleGridRow(Sample sample, AppLanguage language)
-        {
-            string gateway = FormatProbe(sample.GatewayLatencyMs, sample.GatewayPingStatus, language);
-            string internet = FormatInternetProbe(sample, language);
-            string signal = sample.WifiSignalPercent.HasValue
-                ? sample.WifiSignalPercent.Value.ToString(CultureInfo.InvariantCulture) + "%"
-                : Localization.Get(language, "NoValue");
-            string noReply = Localization.Get(language, "IcmpNoReply");
-            string[] events = (sample.Events ?? String.Empty).Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(delegate(string code) { return Localization.Event(language, code); }).ToArray();
-            return new object[]
-            {
-                sample.Timestamp.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
-                Localization.Status(language, sample.WifiState),
-                signal,
-                gateway + " / " + noReply + Format(sample.GatewayLossPct) + "%",
-                internet + " / IPv4 " + noReply + Format(sample.InternetLossPct) + "%",
-                NetworkProbe.FormatInternetTargets(sample.InternetTargetResults, sample.Ipv6TargetResults, language),
-                Localization.Status(language, sample.DnsStatus),
-                Localization.Status(language, sample.Connectivity),
-                String.Join("; ", events)
-            };
-        }
 
         private string BuildLocalizedReport(IList<Sample> values)
         {

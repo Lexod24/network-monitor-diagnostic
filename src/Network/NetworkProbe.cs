@@ -25,9 +25,6 @@ namespace NetworkMonitorApp
 {
     internal static class NetworkProbe
     {
-        private const int PingTimeoutMs = 900;
-        private const int HttpsTimeoutMs = 3000;
-        private const int DnsTimeoutMs = 2500;
         private const int LatencySpikeMinimumMs = 150;
         private const int LatencySpikeMinimumSamples = 3;
         internal const int LatencySpikeHistorySamples = 12;
@@ -59,7 +56,6 @@ namespace NetworkMonitorApp
             new InternetTargetDefinition { Name = "Google IPv6", Address = "2001:4860:4860::8888" },
             new InternetTargetDefinition { Name = "Quad9 IPv6", Address = "2620:fe::fe" }
         };
-        private static readonly string[] DnsProbeHosts = new string[] { "www.microsoft.com", "www.google.com", "www.cloudflare.com" };
         private static readonly string[] HttpsProbeUrls = new string[]
         {
             "https://www.msftconnecttest.com/connecttest.txt",
@@ -81,32 +77,32 @@ namespace NetworkMonitorApp
             Sample lastSample = previousSamples == null ? null : previousSamples.LastOrDefault();
             double elapsedSeconds = lastSample == null ? 0 : (timestamp - lastSample.Timestamp).TotalSeconds;
             bool sameInterface = lastSample != null && !String.IsNullOrEmpty(interfaceId) && String.Equals(interfaceId, lastSample.NetworkInterfaceId, StringComparison.Ordinal);
-            Task<ProbeResult> gatewayTask = gateway == null ? null : Task.Factory.StartNew(delegate { return PingTarget(gateway); });
+            Task<ProbeResult> gatewayTask = gateway == null ? null : Task.Factory.StartNew(delegate { return IcmpProbe.Execute(gateway); });
             Task<ProbeResult>[] internetTasks = InternetPingTargets.Select(delegate(InternetTargetDefinition target)
             {
-                return Task.Factory.StartNew(delegate { return PingTarget(target.Address); });
+                return Task.Factory.StartNew(delegate { return IcmpProbe.Execute(target.Address); });
             }).ToArray();
             Task<ProbeResult>[] ipv6Tasks = InternetIpv6Targets.Select(delegate(InternetTargetDefinition target)
             {
-                return Task.Factory.StartNew(delegate { return PingTarget(target.Address); });
+                return Task.Factory.StartNew(delegate { return IcmpProbe.Execute(target.Address); });
             }).ToArray();
-            Task<List<ProbeResult>> dnsTask = checkDns ? Task.Factory.StartNew(delegate { return ProbeDnsHosts(); }) : null;
+            Task<List<ProbeResult>> dnsTask = checkDns ? Task.Factory.StartNew(delegate { return DnsProbe.Execute(); }) : null;
             try
             {
                 List<Task> pingTaskList = internetTasks.Cast<Task>().ToList();
                 pingTaskList.AddRange(ipv6Tasks.Cast<Task>());
                 if (gatewayTask != null) pingTaskList.Add(gatewayTask);
                 Task[] pingTasks = pingTaskList.ToArray();
-                Task.WaitAll(pingTasks, PingTimeoutMs + 250);
+                Task.WaitAll(pingTasks, IcmpProbe.TimeoutMs + 250);
             }
             catch { }
             ProbeResult gatewayProbe = gateway == null ? new ProbeResult { Status = "NoGateway", LatencyMs = null }
-                : (gatewayTask.IsCompleted && !gatewayTask.IsFaulted ? gatewayTask.Result : new ProbeResult { Status = "Timeout", LatencyMs = PingTimeoutMs });
+                : (gatewayTask.IsCompleted && !gatewayTask.IsFaulted ? gatewayTask.Result : new ProbeResult { Status = "Timeout", LatencyMs = IcmpProbe.TimeoutMs });
             List<InternetTargetObservation> targetResults = new List<InternetTargetObservation>();
             for (int i = 0; i < internetTasks.Length; i++)
             {
                 ProbeResult result = internetTasks[i].IsCompleted && !internetTasks[i].IsFaulted
-                    ? internetTasks[i].Result : new ProbeResult { Status = "Timeout", LatencyMs = PingTimeoutMs };
+                    ? internetTasks[i].Result : new ProbeResult { Status = "Timeout", LatencyMs = IcmpProbe.TimeoutMs };
                 targetResults.Add(new InternetTargetObservation { Name = InternetPingTargets[i].Name, Status = result.Status, LatencyMs = result.LatencyMs });
             }
             ProbeResult internetProbe = AggregateInternetTargets(targetResults);
@@ -114,7 +110,7 @@ namespace NetworkMonitorApp
             for (int i = 0; i < ipv6Tasks.Length; i++)
             {
                 ProbeResult result = ipv6Tasks[i].IsCompleted && !ipv6Tasks[i].IsFaulted
-                    ? ipv6Tasks[i].Result : new ProbeResult { Status = "Timeout", LatencyMs = PingTimeoutMs };
+                    ? ipv6Tasks[i].Result : new ProbeResult { Status = "Timeout", LatencyMs = IcmpProbe.TimeoutMs };
                 ipv6TargetResults.Add(new InternetTargetObservation { Name = InternetIpv6Targets[i].Name, Status = result.Status, LatencyMs = result.LatencyMs });
             }
             ProbeResult ipv6Probe = AggregateInternetTargets(ipv6TargetResults);
@@ -126,11 +122,11 @@ namespace NetworkMonitorApp
             {
                 Task<ProbeResult>[] requests = HttpsProbeUrls.Select(delegate(string url)
                 {
-                    return Task.Factory.StartNew(delegate { return HttpsProbe(url); });
+                    return Task.Factory.StartNew(delegate { return HttpsProbe.Execute(url); });
                 }).ToArray();
-                try { Task.WaitAll(requests, HttpsTimeoutMs + 1000); } catch { }
+                try { Task.WaitAll(requests, HttpsProbe.TimeoutMs + 1000); } catch { }
                 foreach (Task<ProbeResult> task in requests)
-                    httpsResults.Add(task.IsCompleted && !task.IsFaulted ? task.Result : new ProbeResult { Status = "Timeout", LatencyMs = HttpsTimeoutMs });
+                    httpsResults.Add(task.IsCompleted && !task.IsFaulted ? task.Result : new ProbeResult { Status = "Timeout", LatencyMs = HttpsProbe.TimeoutMs });
             }
             int httpsSucceeded = httpsResults.Count(delegate(ProbeResult p) { return p.Status == "Success"; });
             ProbeResult https = new ProbeResult
@@ -140,7 +136,7 @@ namespace NetworkMonitorApp
                     .Select(delegate(ProbeResult p) { return p.LatencyMs.Value; }).DefaultIfEmpty().Min()
             };
 
-            if (dnsTask != null && !dnsTask.IsCompleted) dnsTask.Wait(DnsTimeoutMs + 250);
+            if (dnsTask != null && !dnsTask.IsCompleted) dnsTask.Wait(DnsProbe.TimeoutMs + 250);
             List<ProbeResult> dnsResults = dnsTask != null && dnsTask.IsCompleted && !dnsTask.IsFaulted ? dnsTask.Result : new List<ProbeResult>();
             int dnsSucceeded = dnsResults.Count(delegate(ProbeResult p) { return p.Status == "Success"; });
             ProbeResult dns = !checkDns ? new ProbeResult { Status = "NotChecked", LatencyMs = null }
@@ -199,7 +195,7 @@ namespace NetworkMonitorApp
             sample.DnsLatencyMs = dns.LatencyMs;
             sample.DnsSucceeded = checkDns ? dnsSucceeded : (int?)null;
             sample.DnsAttempted = checkDns ? dnsResults.Count : (int?)null;
-            sample.DnsEndpointResults = !checkDns ? "NotChecked" : String.Join(";", dnsResults.Select(delegate(ProbeResult p, int i) { return DnsProbeHosts[i] + "=" + p.Status; }).ToArray());
+            sample.DnsEndpointResults = !checkDns ? "NotChecked" : String.Join(";", dnsResults.Select(delegate(ProbeResult p, int i) { return DnsProbe.GetHostName(i) + "=" + p.Status; }).ToArray());
 
             List<Sample> window = previousSamples.Skip(Math.Max(0, previousSamples.Count - LatencySpikeHistorySamples)).ToList();
             window.Add(sample);
@@ -501,96 +497,6 @@ namespace NetworkMonitorApp
             return null;
         }
 
-        private static ProbeResult PingTarget(string address)
-        {
-            try
-            {
-                using (Ping ping = new Ping())
-                {
-                    PingReply reply = ping.Send(address, PingTimeoutMs);
-                    if (reply.Status == IPStatus.Success)
-                        return new ProbeResult { Status = "Success", LatencyMs = reply.RoundtripTime };
-                    return new ProbeResult { Status = reply.Status.ToString(), LatencyMs = null };
-                }
-            }
-            catch
-            {
-                return new ProbeResult { Status = "Unavailable", LatencyMs = null };
-            }
-        }
-
-        private static List<ProbeResult> ProbeDnsHosts()
-        {
-            Task<ProbeResult>[] tasks = DnsProbeHosts.Select(delegate(string host)
-            {
-                return Task.Factory.StartNew(delegate
-                {
-                    Stopwatch watch = Stopwatch.StartNew();
-                    try
-                    {
-                        IPAddress[] addresses = Dns.GetHostAddresses(host);
-                        return new ProbeResult { Status = addresses != null && addresses.Length > 0 ? "Success" : "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds };
-                    }
-                    catch { return new ProbeResult { Status = "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds }; }
-                });
-            }).ToArray();
-            try { Task.WaitAll(tasks, DnsTimeoutMs); } catch { }
-            List<ProbeResult> results = new List<ProbeResult>();
-            foreach (Task<ProbeResult> task in tasks)
-                results.Add(task.IsCompleted && !task.IsFaulted ? task.Result : new ProbeResult { Status = "Timeout", LatencyMs = DnsTimeoutMs });
-            return results;
-        }
-
-        private static ProbeResult HttpsProbe(string url)
-        {
-            Stopwatch watch = Stopwatch.StartNew();
-            HttpWebRequest request = null;
-            bool usedProxy = false;
-            try
-            {
-                request = (HttpWebRequest)WebRequest.Create(url);
-                request.Method = "GET";
-                request.Timeout = HttpsTimeoutMs;
-                request.ReadWriteTimeout = HttpsTimeoutMs;
-                request.AllowAutoRedirect = false;
-                request.UserAgent = "Windows-Network-Monitor/1.0";
-                usedProxy = IsUsingProxy(request.Proxy, new Uri(url));
-                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                {
-                    string status = ClassifyHttpsResponse(url, response);
-                    watch.Stop();
-                    return new ProbeResult { Status = status, LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy };
-                }
-            }
-            catch (WebException exception)
-            {
-                HttpWebResponse response = exception.Response as HttpWebResponse;
-                if (response != null)
-                {
-                    string status = ClassifyHttpsResponse(url, response);
-                    response.Close();
-                    watch.Stop();
-                    return new ProbeResult { Status = status, LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy };
-                }
-                return new ProbeResult { Status = "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy };
-            }
-            catch
-            {
-                return new ProbeResult { Status = "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy };
-            }
-            finally
-            {
-                if (request != null) request.Abort();
-            }
-        }
-
-        internal static bool IsUsingProxy(IWebProxy proxy, Uri destination)
-        {
-            if (proxy == null || destination == null) return false;
-            try { return !proxy.IsBypassed(destination); }
-            catch { return false; }
-        }
-
         internal static bool ShouldCheckHttps(bool checkDns, int successfulIpTargets)
         {
             return checkDns || successfulIpTargets < 2;
@@ -604,42 +510,6 @@ namespace NetworkMonitorApp
         internal static int Ipv6SockAddrSize()
         {
             return Marshal.SizeOf(typeof(SockAddrIn6));
-        }
-
-        internal static string ClassifyUnexpectedHttpsResponse(int statusCode, string contentType, bool expectedResponse)
-        {
-            if (expectedResponse) return "Success";
-            if ((statusCode >= 300 && statusCode < 400) ||
-                (statusCode == 200 && (contentType ?? "").IndexOf("text/html", StringComparison.OrdinalIgnoreCase) >= 0))
-                return "PortalOrIntercept";
-            return "HTTP_" + statusCode.ToString(CultureInfo.InvariantCulture);
-        }
-
-        internal static string ClassifyHttpsResponse(string url, HttpWebResponse response)
-        {
-            if (response == null) return "Failed";
-            int code = (int)response.StatusCode;
-            return ClassifyUnexpectedHttpsResponse(code, response.ContentType, IsExpectedHttpsResponse(url, response));
-        }
-
-        private static bool IsExpectedHttpsResponse(string url, HttpWebResponse response)
-        {
-            string host = new Uri(url).Host;
-            if (host == "www.google.com" || host == "cp.cloudflare.com")
-                return (int)response.StatusCode == 204;
-            if (host == "www.msftconnecttest.com" && (int)response.StatusCode == 200)
-            {
-                using (StreamReader reader = new StreamReader(response.GetResponseStream()))
-                    return MatchesConnectTest(reader);
-            }
-            return false;
-        }
-
-        internal static bool MatchesConnectTest(TextReader reader)
-        {
-            char[] sample = new char[65];
-            int count = reader.ReadBlock(sample, 0, sample.Length);
-            return count < sample.Length && new string(sample, 0, count).Trim() == "Microsoft Connect Test";
         }
 
         private static double? RollingLoss(List<Sample> samples, Func<Sample, string> status)

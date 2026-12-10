@@ -27,7 +27,7 @@ namespace NetworkMonitorApp
     {
         private void MainFormClosing(object sender, FormClosingEventArgs e)
         {
-            if (!exitCleanupCompleted && IsAutomaticCleanupOnExitEnabled())
+            if (!exitCleanupCompleted && ApplicationPreferences.IsAutomaticCleanupOnExitEnabled())
             {
                 e.Cancel = true;
                 if (exitCleanupInProgress) return;
