@@ -57,6 +57,7 @@ param([string]$Root)
     'src\UI\Main\MainForm.Reports.cs'
     'src\UI\Main\MainForm.Settings.cs'
     'src\UI\Main\MainForm.Updates.cs'
+    'src\UI\Main\MainForm.Initialization.cs'
     'src\UI\Main\MainForm.cs'
     'src\UI\Main\SampleDisplayFormatter.cs'
     'src\UI\Theme\GlassWindowEffects.cs'
