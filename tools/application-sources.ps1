@@ -90,6 +90,11 @@ param([string]$Root)
     'src\UI\Main\MainForm.Settings.cs'
     'src\UI\Main\MainForm.Updates.cs'
     'src\UI\Main\MainForm.cs'
+    'src\UI\Main\Monitoring\MainForm.Metrics.cs'
+    'src\UI\Main\Monitoring\MainForm.NetworkActions.cs'
+    'src\UI\Main\Monitoring\MainForm.RouteTraceDialog.cs'
+    'src\UI\Main\Monitoring\MainForm.Sampling.cs'
+    'src\UI\Main\Monitoring\MainForm.Session.cs'
     'src\UI\Main\SampleDisplayFormatter.cs'
     'src\UI\MemoryManagement\MemoryHistoryChart.cs'
     'src\UI\MemoryManagement\MemoryManagementPage.CloseApplication.cs'
@@ -136,5 +141,4 @@ param([string]$Root)
     'src\UI\Theme\LiquidGlassTheme.cs'
     'src\Diagnostics\DiagnosticEngine.cs'
     'src\Network\NetworkProbe.cs'
-    'src\UI\Main\MainForm.Monitoring.cs'
 ) | ForEach-Object { Join-Path $Root $_ }
