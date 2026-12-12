@@ -4,6 +4,10 @@ param([string]$Root)
     'src\Diagnostics\ConnectionAlertKind.cs'
     'src\Diagnostics\ConnectionAlertTracker.cs'
     'src\Diagnostics\CsvLogger.cs'
+    'src\Diagnostics\DiagnosticEngine.Assessment.cs'
+    'src\Diagnostics\DiagnosticEngine.Evidence.cs'
+    'src\Diagnostics\DiagnosticEngine.Reports.cs'
+    'src\Diagnostics\DiagnosticEngine.Statistics.cs'
     'src\Diagnostics\MonitoringSessionPolicy.cs'
     'src\Diagnostics\ReportExportFormatter.cs'
     'src\Integrations\ChatGpt\ChatGptCredentials.cs'
@@ -146,5 +150,4 @@ param([string]$Root)
     'src\UI\Theme\GlassWindowEffects.cs'
     'src\UI\Theme\LiquidBackdropPainter.cs'
     'src\UI\Theme\LiquidGlassTheme.cs'
-    'src\Diagnostics\DiagnosticEngine.cs'
 ) | ForEach-Object { Join-Path $Root $_ }
