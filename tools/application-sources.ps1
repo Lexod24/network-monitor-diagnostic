@@ -90,6 +90,7 @@ param([string]$Root)
     'src\UI\GameBooster\GameBoosterPage.cs'
     'src\UI\Main\ApplicationPreferences.cs'
     'src\UI\Main\MainForm.Exit.cs'
+    'src\UI\Main\MainForm.Initialization.cs'
     'src\UI\Main\MainForm.Language.cs'
     'src\UI\Main\MainForm.Navigation.cs'
     'src\UI\Main\MainForm.Reports.cs'
