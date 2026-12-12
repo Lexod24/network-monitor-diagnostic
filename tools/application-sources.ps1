@@ -33,6 +33,12 @@ param([string]$Root)
     'src\Network\HttpsProbe.cs'
     'src\Network\IcmpProbe.cs'
     'src\Network\LoadLatencyAnalysis.cs'
+    'src\Network\NetworkProbe.Capture.cs'
+    'src\Network\NetworkProbe.Connectivity.cs'
+    'src\Network\NetworkProbe.Interfaces.cs'
+    'src\Network\NetworkProbe.Statistics.cs'
+    'src\Network\NetworkProbe.Targets.cs'
+    'src\Network\NetworkProbe.Traffic.cs'
     'src\Network\RouteTrace.cs'
     'src\Network\WifiTelemetryReader.cs'
     'src\Network\WindowsNetworkEvents.cs'
@@ -140,5 +146,4 @@ param([string]$Root)
     'src\UI\Theme\LiquidBackdropPainter.cs'
     'src\UI\Theme\LiquidGlassTheme.cs'
     'src\Diagnostics\DiagnosticEngine.cs'
-    'src\Network\NetworkProbe.cs'
 ) | ForEach-Object { Join-Path $Root $_ }
