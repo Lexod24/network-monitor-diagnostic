@@ -5,9 +5,7 @@ namespace NetworkMonitorApp
 {
     internal static class TextTranslations
     {
-        internal static Dictionary<string, string[]> EnglishTextTranslations
-        {
-            get { return new Dictionary<string, string[]>(StringComparer.Ordinal)
+        internal static readonly Dictionary<string, string[]> EnglishTextTranslations = new Dictionary<string, string[]>(StringComparer.Ordinal)
             {
                 { "“{0}” is still running. Force stopping it may lose unsaved work. Do you want to force stop it?", new[] { "« {0} » fonctionne toujours. Forcer son arrêt risque de perdre les modifications non enregistrées. Forcer l’arrêt ?", "«{0}» sigue en ejecución. Si fuerzas el cierre, puedes perder los cambios sin guardar. ¿Forzar el cierre?", "«{0}» è ancora in esecuzione. La chiusura forzata può causare la perdita dei dati non salvati. Forzare la chiusura?", "„{0}“ läuft noch. Beim erzwungenen Beenden können ungespeicherte Änderungen verloren gehen. Beenden erzwingen?", "«{0}» continua em execução. Forçar o encerramento pode causar a perda de alterações não guardadas. Forçar o encerramento?" } },
                 { "Confirm force stop", new[] { "Confirmer l’arrêt forcé", "Confirmar el cierre forzado", "Conferma chiusura forzata", "Erzwungenes Beenden bestätigen", "Confirmar encerramento forçado" } },
@@ -118,7 +116,6 @@ namespace NetworkMonitorApp
                 ,{ "Memoria disponibile include pagini cache pe care Windows le poate reutiliza fără scriere pe disc.", new[] { "La mémoire disponible inclut les pages en cache que Windows peut réutiliser sans écrire sur le disque.", "La memoria disponible incluye páginas en caché que Windows puede reutilizar sin escribir en el disco.", "La memoria disponibile include pagine cache che Windows può riutilizzare senza scrivere sul disco.", "Der verfügbare Speicher umfasst zwischengespeicherte Seiten, die Windows ohne Schreibzugriff auf den Datenträger wiederverwenden kann.", "A memória disponível inclui páginas em cache que o Windows pode reutilizar sem escrever no disco." } }
                 ,{ "Available memory includes cached pages Windows can reuse without writing them to disk.", new[] { "La mémoire disponible inclut les pages en cache que Windows peut réutiliser sans écrire sur le disque.", "La memoria disponible incluye páginas en caché que Windows puede reutilizar sin escribir en el disco.", "La memoria disponibile include pagine cache che Windows può riutilizzare senza scrivere sul disco.", "Der verfügbare Speicher umfasst zwischengespeicherte Seiten, die Windows ohne Schreibzugriff auf den Datenträger wiederverwenden kann.", "A memória disponível inclui páginas em cache que o Windows pode reutilizar sem escrever no disco." } }
                 ,{ "This process has no safely closable app window or is protected by Windows.", new[] { "Ce processus n’a aucune fenêtre d’application pouvant être fermée en toute sécurité ou il est protégé par Windows.", "Este proceso no tiene una ventana de aplicación que pueda cerrarse de forma segura o está protegido por Windows.", "Questo processo non ha una finestra applicativa chiudibile in sicurezza oppure è protetto da Windows.", "Dieser Prozess hat kein sicher schließbares Anwendungsfenster oder wird von Windows geschützt.", "Este processo não tem uma janela de aplicação que possa ser fechada em segurança ou está protegido pelo Windows." } }
-            }; }
-        }
+            };
     }
 }
