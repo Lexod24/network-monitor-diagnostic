@@ -74,7 +74,7 @@ namespace NetworkMonitorApp
         {
             if (IsProtectedAppPath(file.Path) || !IsWithinRoot(file.Path, file.Root) || !SafeDirectoryTree(Path.GetDirectoryName(file.Path))) return false;
             var current = storage.Inspect(file.Path);
-            if (!current.Exists || (current.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+            if (!current.Exists || (current.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.System | FileAttributes.Hidden)) != 0 ||
                 current.Length != file.Length || current.LastWriteTimeUtc != file.LastWriteUtc || current.LastWriteTimeUtc >= file.CutoffUtc) return false;
             current.Delete();
             return true;

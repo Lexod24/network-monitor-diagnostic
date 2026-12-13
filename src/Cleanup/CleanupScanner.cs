@@ -42,7 +42,7 @@ namespace NetworkMonitorApp
                     {
                         if (CleanupPaths.IsProtectedAppPath(exactFile) || !storage.FileExists(exactFile) || !paths.SafeDirectoryTree(Path.GetDirectoryName(exactFile))) continue;
                         FileAttributes attributes = storage.Attributes(exactFile);
-                        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) continue;
+                        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.System | FileAttributes.Hidden)) != 0) continue;
                         DateTime modified = storage.Modified(exactFile);
                         if (modified >= cutoff) continue;
                         string parent = Path.GetDirectoryName(Path.GetFullPath(exactFile));
@@ -111,7 +111,7 @@ namespace NetworkMonitorApp
                     {
                         if (CleanupPaths.IsProtectedAppPath(file)) continue;
                         FileAttributes attributes = storage.Attributes(file);
-                        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) continue;
+                        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.System | FileAttributes.Hidden)) != 0) continue;
                         DateTime modified = storage.Modified(file);
                         if (modified >= cutoffUtc) continue;
                         long length = storage.Length(file);
