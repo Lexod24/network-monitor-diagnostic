@@ -1,20 +1,13 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
-using System.Net.Sockets;
-using System.Security.Cryptography;
-using System.Text;
-using System.Threading;
-using System.Web;
-using System.Web.Script.Serialization;
 
 namespace NetworkMonitorApp
 {
-    internal static partial class ChatGptPlanClient
+    internal static class PlanErrors
     {
         internal static string BuildSignInFailureMessage(string oauthError, string requestStage, string httpStatus)
         {
@@ -23,7 +16,7 @@ namespace NetworkMonitorApp
             return "Could not complete ChatGPT sign-in while " + requestStage + ". Check the Internet connection and try again. " + httpStatus;
         }
 
-        private static string GetOAuthErrorCode(WebException exception)
+        internal static string GetOAuthErrorCode(WebException exception)
         {
             HttpWebResponse response = exception.Response as HttpWebResponse;
             if (response == null) return null;
@@ -32,8 +25,8 @@ namespace NetworkMonitorApp
                 using (Stream stream = response.GetResponseStream())
                 using (StreamReader reader = new StreamReader(stream))
                 {
-                    Dictionary<string, object> body = Json.DeserializeObject(reader.ReadToEnd()) as Dictionary<string, object>;
-                    string code = GetString(body, "error");
+                    Dictionary<string, object> body = PlanProtocol.Json.DeserializeObject(reader.ReadToEnd()) as Dictionary<string, object>;
+                    string code = PlanProtocol.GetString(body, "error");
                     if (String.IsNullOrEmpty(code) || code.Length > 64 ||
                         !code.All(delegate(char c) { return Char.IsLetterOrDigit(c) || c == '_' || c == '-'; })) return null;
                     return code;
@@ -42,7 +35,7 @@ namespace NetworkMonitorApp
             catch { return null; }
         }
 
-        private static string GetHttpStatus(WebException exception, string oauthError)
+        internal static string GetHttpStatus(WebException exception, string oauthError)
         {
             HttpWebResponse response = exception.Response as HttpWebResponse;
             if (response == null) return "(network error)";
@@ -60,7 +53,7 @@ namespace NetworkMonitorApp
             return value;
         }
 
-        private static string SafeMessage(string value)
+        internal static string SafeMessage(string value)
         {
             if (String.IsNullOrEmpty(value)) return "unknown error";
             string safe = value.Replace("\r", " ").Replace("\n", " ");

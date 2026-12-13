@@ -1,24 +1,48 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Web;
-using System.Web.Script.Serialization;
 
 namespace NetworkMonitorApp
 {
-    internal static partial class ChatGptPlanClient
+    internal interface IPlanCallback
     {
+        int Start();
+        void ProcessBrowser(string url);
+        Dictionary<string, string> Receive(string redirectUri, TimeSpan timeout);
+        void Stop();
+    }
+
+    internal sealed class PlanCallback : IPlanCallback
+    {
+        private TcpListener active;
+        public int Start()
+        {
+            int port;
+            active = StartLoopbackListener(out port);
+            return port;
+        }
+
+        public Dictionary<string, string> Receive(string redirectUri, TimeSpan timeout)
+        {
+            return ReadCallback(active, redirectUri, timeout);
+        }
+
+        public void Stop() { active.Stop(); }
+
+        public void ProcessBrowser(string url)
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        }
+
         private static TcpListener StartLoopbackListener(out int port)
         {
-            TcpListener listener = new TcpListener(IPAddress.Loopback, PreferredLoopbackPort);
+            TcpListener listener = new TcpListener(IPAddress.Loopback, PlanProtocol.PreferredLoopbackPort);
             try
             {
                 listener.Start(1);

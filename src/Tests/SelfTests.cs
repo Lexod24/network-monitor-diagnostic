@@ -36,6 +36,7 @@ namespace NetworkMonitorApp
             TestConnectionDiagnosis(results);
             TestReportsAndUpdates(results);
             TestAiIntegration(results);
+            TestPlanLogic(results);
             TestConnectionHistoryAndAlerts(results);
             TestSpeedTestAndDashboard(results);
             string text = String.Join(Environment.NewLine, results.ToArray());

@@ -1,49 +1,13 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
-using System.Threading;
-using System.Web;
-using System.Web.Script.Serialization;
 
 namespace NetworkMonitorApp
 {
-    internal static partial class ChatGptPlanClient
+    internal static class PlanSummary
     {
-        public static string Explain(IList<Sample> samples, AppLanguage language)
-        {
-            ChatGptCredentials credentials = GetFreshCredentials();
-            if (credentials == null) throw new InvalidOperationException("Connect with ChatGPT to enable AI explanations.");
-            string summary = BuildAggregatedSummary(samples, language);
-            string model = GetFirstAvailableModel(credentials.AccessToken);
-            Dictionary<string, object> developerMessage = new Dictionary<string, object>();
-            developerMessage["role"] = "developer";
-            developerMessage["content"] = language == AppLanguage.Romanian
-                ? "Interpreteaza numai sumarul agregat de masuratori furnizat. Nu inventa valori, teste sau cauze. Lipsa unui raspuns ICMP nu dovedeste pierderea traficului; un singur endpoint esuat nu dovedeste o cadere generala. Distingi IPv4 de IPv6, probele partiale, portalul/proxy-ul suspectat si faptele de ipoteze. Explica incertitudinea, indica probele si propune cel mult trei pasi practici. Nu afirma defectiunea ISP-ului sau hardware-ului fara dovezi. Raspunde clar pentru un utilizator fara experienta tehnica."
-                : "Interpret only the aggregated measurements provided. Do not invent values, tests, or causes. An ICMP non-response does not prove packet loss; one failed endpoint does not prove a general outage. Distinguish IPv4 from IPv6, partial probe results, suspected portal/proxy behavior, and measured facts from hypotheses. Explain uncertainty, identify supporting evidence, and give up to three practical next steps. Do not claim an ISP or hardware fault without evidence. Answer clearly for a non-technical user.";
-            Dictionary<string, object> userMessage = new Dictionary<string, object>();
-            userMessage["role"] = "user";
-            userMessage["content"] = summary;
-            Dictionary<string, object> requestBody = CreateResponsesPayload(model, developerMessage, userMessage);
-            return PostResponses(credentials.AccessToken, requestBody);
-        }
-
-        internal static Dictionary<string, object> CreateResponsesPayload(string model, Dictionary<string, object> developerMessage, Dictionary<string, object> userMessage)
-        {
-            Dictionary<string, object> requestBody = new Dictionary<string, object>();
-            requestBody["model"] = model;
-            requestBody["input"] = new object[] { developerMessage, userMessage };
-            requestBody["store"] = false;
-            requestBody["stream"] = true;
-            return requestBody;
-        }
-
         internal static string BuildAggregatedSummary(IList<Sample> samples, AppLanguage language)
         {
             if (samples == null || samples.Count == 0) return language == AppLanguage.Romanian ? "Nu sunt probe." : "No samples.";
