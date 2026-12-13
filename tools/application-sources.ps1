@@ -223,6 +223,7 @@ param([string]$Root)
     'src\Cleanup\CleanupRemoval.cs'
     'src\Cleanup\CleanupText.cs'
     'src\Tests\SelfTests.CleanupLogic.cs'
+    'src\Tests\SelfTests.CleanupStorage.cs'
     'src\Cleanup\CleanupSelection.cs'
     'src\UI\TemporaryCleanup\TemporaryCleanupPage.Candidates.cs'
     'src\UI\TemporaryCleanup\TemporaryCleanupPage.ReviewedCleanup.cs'
