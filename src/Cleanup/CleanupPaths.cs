@@ -72,6 +72,7 @@ namespace NetworkMonitorApp
 
         internal bool DeleteReviewedFile(CleanupFileCandidate file)
         {
+            // Keep IsWithinRoot first: it safely rejects invalid paths before IsProtectedAppPath calls Path.GetFullPath.
             if (!IsWithinRoot(file.Path, file.Root) || IsProtectedAppPath(file.Path) || !SafeDirectoryTree(Path.GetDirectoryName(file.Path))) return false;
             var current = storage.Inspect(file.Path);
             if (!current.Exists || (current.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
