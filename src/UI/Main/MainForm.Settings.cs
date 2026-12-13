@@ -38,13 +38,13 @@ namespace NetworkMonitorApp
             {
                 string message = null;
                 bool success = false;
-                try { message = ChatGptPlanClient.Connect(); success = true; }
+                try { message = ai.Connect(); success = true; }
                 catch (Exception exception) { message = exception.Message; }
                 SafeBeginInvoke(delegate
                 {
                     aiSignInInProgress = false;
                     aiButton.Enabled = true;
-                    disconnectAiButton.Enabled = ChatGptPlanClient.IsConnected;
+                    disconnectAiButton.Enabled = ai.Connected;
                     aiStatusLabel.Text = Localization.Get(language, CurrentAiStatusKey());
                     if (success) GlassMessageDialog.Show(this, Localization.Get(language, "AIConnectSuccess"), Localization.Get(language, "AIConnectedStatus"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                     else GlassMessageDialog.Show(this, Localization.Get(language, "AIConnectFailure"), Localization.Get(language, "AIUnavailable"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -65,8 +65,7 @@ namespace NetworkMonitorApp
 
         private string CurrentAiStatusKey()
         {
-            if (AiProviderClient.IsConfigured) return "AIProviderReady";
-            return ChatGptPlanClient.IsConnected ? "AIConnectedStatus" : "AINotConnectedStatus";
+            return SessionAnalysis.Status(ai);
         }
 
         private void DisconnectAiClicked(object sender, EventArgs e)
@@ -78,7 +77,7 @@ namespace NetworkMonitorApp
             ThreadPool.QueueUserWorkItem(delegate
             {
                 bool disconnected = true;
-                try { ChatGptPlanClient.Disconnect(); }
+                try { ai.Disconnect(); }
                 catch { disconnected = false; }
                 SafeBeginInvoke(delegate
                 {
@@ -151,7 +150,7 @@ namespace NetworkMonitorApp
                 CheckBox startup = new CheckBox
                 {
                     Text = Localization.Get(language, "StartWithWindows"),
-                    Checked = ApplicationPreferences.IsRunAtWindowsStartupEnabled(),
+                    Checked = this.preferences.IsRunAtWindowsStartupEnabled(),
                     AutoSize = false,
                     Location = new Point(22, 108),
                     Size = new Size(540, 30),
@@ -163,7 +162,7 @@ namespace NetworkMonitorApp
                 CheckBox cleanupOnExit = new CheckBox
                 {
                     Text = Localization.Get(language, "CleanTemporaryFilesOnExit"),
-                    Checked = ApplicationPreferences.IsAutomaticCleanupOnExitEnabled(),
+                    Checked = this.preferences.IsAutomaticCleanupOnExitEnabled(),
                     AutoSize = false,
                     Location = new Point(22, 150),
                     Size = new Size(540, 34),
@@ -185,7 +184,7 @@ namespace NetworkMonitorApp
                 CheckBox connectionAlerts = new CheckBox
                 {
                     Text = Localization.Get(language, "ConnectionAlertsEnabled"),
-                    Checked = ApplicationPreferences.IsConnectionAlertsEnabled(),
+                    Checked = this.preferences.IsConnectionAlertsEnabled(),
                     AutoSize = false,
                     Location = new Point(22, 245),
                     Size = new Size(540, 40),
@@ -223,21 +222,11 @@ namespace NetworkMonitorApp
                 {
                     try
                     {
-                        ApplicationPreferences.SetRunAtWindowsStartup(startup.Checked);
-                        using (RegistryKey settings = Registry.CurrentUser.CreateSubKey(@"Software\NetworkSystemMonitor"))
-                        {
-                            if (settings != null)
-                            {
-                                settings.SetValue("StartupConfigured", 1, RegistryValueKind.DWord);
-                                settings.SetValue("AutoCleanupOnExit", cleanupOnExit.Checked ? 1 : 0, RegistryValueKind.DWord);
-                                settings.SetValue("ConnectionAlertsEnabled", connectionAlerts.Checked ? 1 : 0, RegistryValueKind.DWord);
-                            }
-                        }
-                        ApplicationPreferences.SavePreferredLanguage(LanguageFromIndex(languageSelector.SelectedIndex));
+                        this.preferences.Save(startup.Checked, cleanupOnExit.Checked, connectionAlerts.Checked, MonitorLabels.LanguageFromIndex(languageSelector.SelectedIndex));
                         connectionAlertsEnabled = connectionAlerts.Checked;
                         connectionAlertTracker.ResetEpisode();
                         memoryPage.SetNetworkAlertsEnabled(connectionAlertsEnabled);
-                        language = LanguageFromIndex(languageSelector.SelectedIndex);
+                        language = MonitorLabels.LanguageFromIndex(languageSelector.SelectedIndex);
                         GlassMessageDialog.SetLanguage(language);
                         ApplyLanguage();
                     }

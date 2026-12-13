@@ -5,7 +5,6 @@ using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Management;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -14,24 +13,6 @@ namespace NetworkMonitorApp
 {
     internal sealed partial class SystemHealthPage
     {
-        private static string FormatPercent(double? value) { return value.HasValue && !Double.IsNaN(value.Value) ? value.Value.ToString("0", CultureInfo.CurrentCulture) + "%" : "—"; }
-        private static string EmptyFallback(string value) { return String.IsNullOrWhiteSpace(value) ? "—" : value.Trim(); }
-        private static string FormatBytes(long bytes)
-        {
-            string[] units = new string[] { "B", "KB", "MB", "GB", "TB" }; double size = Math.Max(0, bytes); int unit = 0;
-            while (size >= 1024 && unit < units.Length - 1) { size /= 1024; unit++; }
-            return size.ToString(unit == 0 ? "0" : "0.0", CultureInfo.CurrentCulture) + " " + units[unit];
-        }
-
-        private sealed class DriveMetric
-        {
-            internal string Name;
-            internal long TotalBytes;
-            internal long FreeBytes;
-            internal bool IsSystem;
-            internal int Severity;
-        }
-
         private sealed class HardwareUsageBar : Control
         {
             private readonly Color accent;
@@ -46,7 +27,7 @@ namespace NetworkMonitorApp
 
             internal void SetValue(double? next)
             {
-                value = next.HasValue && !Double.IsNaN(next.Value) && !Double.IsInfinity(next.Value) ? Math.Max(0, Math.Min(100, next.Value)) : (double?)null;
+                value = HardwareText.UsageBar(next);
                 Invalidate();
             }
 
@@ -132,14 +113,13 @@ namespace NetworkMonitorApp
                             }
                             TextRenderer.DrawText(e.Graphics, Localization.Pair(language, "SYSTEM", "WINDOWS"), badgeFont, badge, Color.FromArgb(173, 235, 213), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
                         }
-                        double freePercent = drive.TotalBytes > 0 ? 100.0 * drive.FreeBytes / drive.TotalBytes : 0;
-                        string detail = FormatBytes(drive.FreeBytes) + Localization.Pair(language, " free of ", " liberi din ") + FormatBytes(drive.TotalBytes) + " · " + freePercent.ToString("0.#", CultureInfo.CurrentCulture) + Localization.Pair(language, "% free", "% liber");
+                        string detail = HardwareText.DriveDetail(drive, language);
                         TextRenderer.DrawText(e.Graphics, detail, detailFont, new Rectangle(142, top, Math.Max(80, ClientSize.Width - 155), 19), Color.FromArgb(184, 197, 194), TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
                         Rectangle track = new Rectangle(8, top + 27, Math.Max(20, ClientSize.Width - 16), 9);
                         Color color = drive.Severity == 2 ? LiquidGlassTheme.Danger : drive.Severity == 1 ? LiquidGlassTheme.Warning : Color.FromArgb(255, 107, 197, 255);
                         using (SolidBrush back = new SolidBrush(Color.FromArgb(255, 20, 29, 44)))
                         using (System.Drawing.Drawing2D.GraphicsPath path = RoundedRectangle(track, 5)) e.Graphics.FillPath(back, path);
-                        double used = drive.TotalBytes <= 0 ? 0 : 1.0 - Math.Max(0, Math.Min(1, (double)drive.FreeBytes / drive.TotalBytes));
+                        double used = HardwareText.UsedFraction(drive);
                         if (used > 0)
                         {
                             Rectangle fill = new Rectangle(track.Left, track.Top, Math.Max(5, (int)Math.Round(track.Width * used)), track.Height);

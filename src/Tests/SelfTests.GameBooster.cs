@@ -105,9 +105,9 @@ namespace NetworkMonitorApp
                 string architectureGame = Path.Combine(game, @"win64\WorldOfTanks.exe");
                 string anotherInstall = Path.Combine(apps, @"Another Game\win64\WorldOfTanks.exe");
                 string[] variants = InstalledGameCatalog.ProfileExecutablePaths(legacyGame);
-                bool profileMigration = variants.Length == 3 && GameBoosterPage.Matches(variants[0], architectureGame) &&
-                    variants.Any(variant => GameBoosterPage.Matches(variant, legacyGame)) &&
-                    !variants.Any(variant => GameBoosterPage.Matches(variant, anotherInstall)) &&
+                bool profileMigration = variants.Length == 3 && GameDetection.Matches(variants[0], architectureGame) &&
+                    variants.Any(variant => GameDetection.Matches(variant, legacyGame)) &&
+                    !variants.Any(variant => GameDetection.Matches(variant, anotherInstall)) &&
                     InstalledGameCatalog.ProfileExecutablePaths(anotherInstall).SequenceEqual(new[] { anotherInstall });
                 File.WriteAllText(gameInfo, "<protocol><game><id>WOWS.EU</id></game></protocol>");
                 profileMigration = profileMigration && InstalledGameCatalog.ProfileExecutablePaths(legacyGame).SequenceEqual(new[] { legacyGame });
@@ -195,8 +195,8 @@ namespace NetworkMonitorApp
             foreach (BenchmarkMode mode in Enum.GetValues(typeof(BenchmarkMode)))
                 foreach (BenchmarkMode boost in new[] { BenchmarkMode.Priority, BenchmarkMode.PowerPlan })
                     foreach (bool saved in new[] { false, true })
-                        if (GameBoosterPage.IsBoostRequested(null, boost, saved) != saved ||
-                            GameBoosterPage.IsBoostRequested(mode, boost, saved) != (mode == boost)) return false;
+                        if (BenchmarkConfiguration.IsBoostRequested(null, boost, saved) != saved ||
+                            BenchmarkConfiguration.IsBoostRequested(mode, boost, saved) != (mode == boost)) return false;
             return true;
         }
 
@@ -253,25 +253,25 @@ namespace NetworkMonitorApp
         private static string VerifyGamePriorityRoundTrip()
         {
             using (Process self = Process.GetCurrentProcess())
-            using (var handle = GameBoosterPage.ProcessPath.OpenForPriority(self.Id))
+            using (var handle = ProcessPath.OpenForPriority(self.Id))
             {
-                if (handle.IsInvalid || !GameBoosterPage.Matches(self.MainModule.FileName, GameBoosterPage.ProcessPath.Read(handle)))
+                if (handle.IsInvalid || !GameDetection.Matches(self.MainModule.FileName, ProcessPath.Read(handle)))
                     return "FAIL";
-                ProcessPriorityClass original = GameBoosterPage.ProcessPath.GetPriorityClass(handle);
+                ProcessPriorityClass original = ProcessPath.GetPriorityClass(handle);
                 if (original == 0) return "FAIL";
-                if (!GameBoosterPage.CanPromotePriority(original)) return "SKIP";
-                if (!GameBoosterPage.ProcessPath.SetPriorityClass(handle, ProcessPriorityClass.AboveNormal)) return "FAIL";
+                if (!GamePriority.CanPromotePriority(original)) return "SKIP";
+                if (!ProcessPath.SetPriorityClass(handle, ProcessPriorityClass.AboveNormal)) return "FAIL";
                 bool raised;
                 bool restored;
                 try
                 {
-                    raised = GameBoosterPage.ProcessPath.GetPriorityClass(handle) == ProcessPriorityClass.AboveNormal;
+                    raised = ProcessPath.GetPriorityClass(handle) == ProcessPriorityClass.AboveNormal;
                 }
                 finally
                 {
-                    restored = GameBoosterPage.ProcessPath.SetPriorityClass(handle, original);
+                    restored = ProcessPath.SetPriorityClass(handle, original);
                 }
-                return raised && restored && GameBoosterPage.ProcessPath.GetPriorityClass(handle) == original ? "PASS" : "FAIL";
+                return raised && restored && ProcessPath.GetPriorityClass(handle) == original ? "PASS" : "FAIL";
             }
         }
     }

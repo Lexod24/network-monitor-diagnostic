@@ -18,85 +18,25 @@ namespace NetworkMonitorApp
             return stateLabel == null ? String.Empty : stateLabel.Text;
         }
 
-        private void EvaluateAutomaticOptimization(MemorySnapshot snapshot, double availablePercent)
-        {
-            DateTime now = DateTime.Now;
-            int threshold = Decimal.ToInt32(thresholdInput.Value);
-            if (availablePercent < threshold)
-            {
-                if (!lowMemorySince.HasValue) lowMemorySince = now;
-            }
-            else lowMemorySince = null;
-
-            bool fullScreen = IsForegroundFullScreen();
-            if (!MemoryOptimizerPolicy.ShouldOptimize(autoOptimize.Checked, availablePercent, threshold, lowMemorySince,
-                now, lastOptimization, Decimal.ToInt32(cooldownInput.Value), fullScreen)) return;
-            OptimizeWorkingSets(true);
-        }
-
         private void OptimizeWorkingSets(bool automatic)
         {
-            if (optimizing || gameSessionActive) return;
+            if (!WorkingSetPass.CanStart(optimizing, gameSessionActive)) return;
             if (!workingSetsCheckbox.Checked)
             {
                 stateLabel.Text = language == AppLanguage.Romanian ? "Optimizarea seturilor de lucru este dezactivată." : "Working set optimization is disabled.";
                 return;
             }
-            int currentPid = Process.GetCurrentProcess().Id;
-            int foregroundPid = GetForegroundProcessId();
-            bool foregroundFullScreen = IsForegroundFullScreen();
+            WorkingSetPass pass = new WorkingSetPass(processes, environment, access, adminHelper, processSnapshots);
             AppLanguage operationLanguage = language;
             bool notify = showNotifications.Checked;
-            List<MemoryProcessSnapshot> candidates = processSnapshots
-                .Where(delegate(MemoryProcessSnapshot item) { return MemoryOptimizerPolicy.CanTrimProcess(item.ProcessId, currentPid, foregroundPid, item.Name); })
-                .OrderByDescending(delegate(MemoryProcessSnapshot item) { return item.WorkingSetBytes; })
-                .Take(MemoryOptimizerPolicy.MaximumProcessesPerPass).ToList();
             optimizing = true;
             stateLabel.Text = operationLanguage == AppLanguage.Romanian ? "Se optimizează memoria în fundal…" : "Optimizing memory in the background…";
             bool queued = ThreadPool.QueueUserWorkItem(delegate
             {
-                long estimatedBytes = 0;
-                int measured = 0;
-                int success = 0;
-                Exception failure = null;
-                try
-                {
-                    List<MemoryProcessSnapshot> elevatedCandidates = new List<MemoryProcessSnapshot>();
-                    foreach (MemoryProcessSnapshot candidate in candidates)
-                    {
-                        IntPtr handle = OpenProcess(0x0100 | 0x1000, false, candidate.ProcessId);
-                        if (handle == IntPtr.Zero) { elevatedCandidates.Add(candidate); continue; }
-                        try
-                        {
-                            if (!MatchesCreationTime(handle, candidate.StartTimeUtcTicks) || candidate.ProcessId == GetForegroundProcessId()) continue;
-                            using (Process process = Process.GetProcessById(candidate.ProcessId))
-                            {
-                                long before = process.WorkingSet64;
-                                if (!EmptyWorkingSet(handle)) { elevatedCandidates.Add(candidate); continue; }
-                                success++;
-                                process.Refresh();
-                                estimatedBytes += Math.Max(0, before - process.WorkingSet64);
-                                measured++;
-                            }
-                        }
-                        catch (InvalidOperationException) { }
-                        catch (ArgumentException) { }
-                        catch (System.ComponentModel.Win32Exception) { }
-                        finally { CloseHandle(handle); }
-                    }
-                    if (adminHelper.IsConnected && elevatedCandidates.Count > 0)
-                    {
-                        MemoryAdminTrimResult elevated = adminHelper.Trim(currentPid, foregroundPid, foregroundFullScreen, elevatedCandidates.ToArray());
-                        success += elevated.ProcessCount;
-                        measured += elevated.MeasuredCount;
-                        estimatedBytes += elevated.EstimatedBytes;
-                    }
-                }
-                catch (Exception ex) { failure = ex; }
-
-                long resultBytes = estimatedBytes;
-                int resultCount = success;
-                Exception resultFailure = failure;
+                long resultBytes;
+                int resultCount, measured;
+                Exception resultFailure;
+                pass.Run(out resultBytes, out resultCount, out measured, out resultFailure);
                 PostToUi(delegate
                 {
                     optimizing = false;
@@ -106,22 +46,17 @@ namespace NetworkMonitorApp
                         stateLabel.Text = (operationLanguage == AppLanguage.Romanian ? "Optimizarea a eșuat: " : "Optimization failed: ") + resultFailure.Message;
                         return;
                     }
-                    lastOptimization = DateTime.Now;
-                    lowMemorySince = null;
-                    string amount = MemoryOptimizerPolicy.FormatBytes(resultBytes, operationLanguage);
-                    string message = resultCount == 0
-                        ? (operationLanguage == AppLanguage.Romanian ? "Nu am putut elibera seturi de lucru: procesele eligibile sunt protejate sau nu permit accesul." : "No working sets were trimmed: eligible processes were protected or denied access.")
-                        : (operationLanguage == AppLanguage.Romanian ? "RAM rezident eliberat estimativ: " : "Estimated resident RAM reclaimed: ") + amount + " · " + resultCount + (operationLanguage == AppLanguage.Romanian ? " procese de fundal" : " background processes");
-                    if (measured < resultCount) message += " · " + Localization.Pair(operationLanguage, "Partial measurement", "Măsurare parțială");
+                    schedule.Completed();
+                    string message = MemoryText.Result(resultBytes, resultCount, measured, operationLanguage);
                     stateLabel.Text = (automatic ? (operationLanguage == AppLanguage.Romanian ? "Optimizare automată · " : "Automatic optimization · ") : String.Empty) + message;
-                    if (notify && resultCount > 0 && resultBytes >= 64L * 1024L * 1024L)
+                    if (WorkingSetPass.ShouldNotify(notify, resultCount, resultBytes))
                     {
                         notificationIcon.BalloonTipTitle = operationLanguage == AppLanguage.Romanian ? "Network & System Monitor · Memorie" : "Network & System Monitor · Memory";
-                        notificationIcon.BalloonTipText = message.Length > 240 ? message.Substring(0, 237) + "..." : message;
+                        notificationIcon.BalloonTipText = MemoryText.Balloon(message);
                         notificationIcon.ShowBalloonTip(4000);
                     }
                     RefreshProcessList();
-                    lastProcessRefresh = DateTime.Now;
+                    schedule.Refreshed();
                 });
             });
             if (!queued)
@@ -159,10 +94,7 @@ namespace NetworkMonitorApp
                         return;
                     }
                     adminHelperButton.Enabled = true;
-                    System.ComponentModel.Win32Exception win32 = startFailure as System.ComponentModel.Win32Exception;
-                    stateLabel.Text = win32 != null && win32.NativeErrorCode == 1223
-                        ? (operationLanguage == AppLanguage.Romanian ? "Solicitarea UAC a fost anulată; optimizarea normală rămâne disponibilă." : "UAC was cancelled; standard optimization remains available.")
-                        : (operationLanguage == AppLanguage.Romanian ? "Helperul Admin nu a putut porni: " : "The Admin helper could not start: ") + startFailure.Message;
+                    stateLabel.Text = MemoryText.HelperFailure(startFailure, operationLanguage);
                 });
             });
             if (!queued)

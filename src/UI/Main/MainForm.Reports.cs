@@ -44,75 +44,22 @@ namespace NetworkMonitorApp
         }
 
 
-        private string BuildLocalizedReport(IList<Sample> values)
-        {
-            string report = BuildLocalizedLocalReport(values);
-            if (reportAiAttempted)
-            {
-                if (reportAiFailed)
-                    report += Environment.NewLine + Localization.Get(language, "AIFailedPrefix") +
-                        (String.IsNullOrWhiteSpace(reportAiFailureDetails) ? String.Empty : Environment.NewLine + reportAiFailureDetails);
-                else if (!String.IsNullOrWhiteSpace(reportAiExplanation))
-                {
-                    report += Environment.NewLine + Localization.Get(language, "AIExplanationHeader") + " (" + reportAiProvider + ")";
-                    if (reportAiLanguage != language)
-                        report += " " + Localization.Format(language, "AIExplanationLanguageNote", Localization.Get(reportAiLanguage, reportAiLanguage == AppLanguage.Romanian ? "Romanian" : "English"));
-                    report += Environment.NewLine + reportAiExplanation;
-                }
-            }
-            else report += Environment.NewLine + Localization.Get(language, "AIDataNotice");
-            return report;
-        }
-
-        private string BuildLocalizedLocalReport(IList<Sample> values)
-        {
-            string report = DiagnosticEngine.Analyze(values, language);
-            List<LoadLatencySessionMarker> markers;
-            bool truncated;
-            lock (samplesGate)
-            {
-                markers = new List<LoadLatencySessionMarker>(loadLatencyMarkers);
-                truncated = sessionSamplesTruncated;
-            }
-            if (truncated)
-                report += Environment.NewLine + Environment.NewLine + Localization.Pair(language,
-                    "Only about the most recent 24 hours are included in this report; the complete CSV log remains available.",
-                    "Raportul include doar ultimele 24 de ore; jurnalul CSV complet rămâne disponibil.");
-            string loadTimeline = LoadLatencyTestPolicy.FormatTimeline(markers, language);
-            if (!String.IsNullOrEmpty(loadTimeline)) report += Environment.NewLine + Environment.NewLine + loadTimeline;
-            return report;
-        }
-
         private void UpdateAiExplanationPanel()
         {
-            bool visible = reportAiAttempted && !reportAiDismissed && reportReady;
+            bool visible = reportText.Attempted && !reportAiDismissed && reportReady;
             aiExplanationGroup.Visible = visible;
             if (!visible) return;
             aiExplanationCloseButton.Text = Localization.Get(language, "Close");
             aiExplanationHeading.Text = Localization.Get(language, "AIExplanationHeader") +
-                (String.IsNullOrWhiteSpace(reportAiProvider) ? String.Empty : " · " + reportAiProvider);
-            if (aiAnalysisInProgress)
-                aiExplanationBox.Text = Localization.Get(language, "AIAnalyzingStatus");
-            else if (reportAiFailed)
-                aiExplanationBox.Text = Localization.Get(language, "AIFailedPrefix") +
-                    (String.IsNullOrWhiteSpace(reportAiFailureDetails) ? String.Empty : Environment.NewLine + reportAiFailureDetails);
-            else
-            {
-                string text = reportAiExplanation ?? String.Empty;
-                if (!String.IsNullOrWhiteSpace(text) && reportAiLanguage != language)
-                    text += Environment.NewLine + Environment.NewLine + Localization.Format(language, "AIExplanationLanguageNote", Localization.Get(reportAiLanguage, reportAiLanguage == AppLanguage.Romanian ? "Romanian" : "English"));
-                aiExplanationBox.Text = text;
-            }
+                (String.IsNullOrWhiteSpace(reportText.Provider) ? String.Empty : " · " + reportText.Provider);
+            aiExplanationBox.Text = reportText.PanelText(language, aiAnalysisInProgress);
         }
 
         private void OpenLogsClicked(object sender, EventArgs e)
         {
-            DateTime now = DateTime.UtcNow;
-            if (!ShouldLaunchLogs(now, ref lastOpenLogsLaunchUtc)) return;
             try
             {
-                Directory.CreateDirectory(CsvLogger.LogDirectory);
-                Process.Start(new ProcessStartInfo("explorer.exe", "\"" + CsvLogger.LogDirectory + "\"") { UseShellExecute = true });
+                reportFiles.OpenLogs();
             }
                     catch (Exception)
             {
@@ -122,9 +69,7 @@ namespace NetworkMonitorApp
 
         internal static bool ShouldLaunchLogs(DateTime nowUtc, ref DateTime lastLaunchUtc)
         {
-            if ((nowUtc - lastLaunchUtc).TotalMilliseconds < 1200) return false;
-            lastLaunchUtc = nowUtc;
-            return true;
+            return ReportFiles.ShouldLaunchLogs(nowUtc, ref lastLaunchUtc);
         }
 
         private void CopyReportClicked(object sender, EventArgs e)
@@ -169,9 +114,8 @@ namespace NetworkMonitorApp
                 actions.Controls.Add(cancel); actions.Controls.Add(export); actions.Controls.Add(copy);
                 Action refreshPreview = delegate
                 {
-                    List<Sample> session;
-                    lock (samplesGate) session = new List<Sample>(samples);
-                    preview.Text = ReportExportFormatter.BuildPreview(reportReady ? BuildLocalizedReport(session) : diagnosisBox.Text, session, disclose.Checked, language);
+                    List<Sample> session = this.session.Snapshot();
+                    preview.Text = ReportExportFormatter.BuildPreview(reportReady ? reportText.BuildLocalizedReport(session, language) : diagnosisBox.Text, session, disclose.Checked, language);
                 };
                 disclose.CheckedChanged += delegate { refreshPreview(); };
                 refreshPreview();
@@ -201,7 +145,7 @@ namespace NetworkMonitorApp
                     using (SaveFileDialog save = new SaveFileDialog { Filter = "Text report (*.txt)|*.txt", DefaultExt = "txt", AddExtension = true, FileName = "network-diagnostic-report.txt", Title = ro ? "Exportă raportul" : "Export report" })
                     {
                         if (save.ShowDialog(dialog) != DialogResult.OK) return;
-                        try { File.WriteAllText(save.FileName, preview.Text, new UTF8Encoding(true)); }
+                        try { reportFiles.Save(save.FileName, preview.Text); }
                         catch (Exception ex) { copyStatus.Text = ex.Message; copyStatus.ForeColor = LiquidGlassTheme.Danger; }
                     }
                 };

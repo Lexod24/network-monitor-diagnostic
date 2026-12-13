@@ -30,13 +30,19 @@ namespace NetworkMonitorApp
             List<string> results = new List<string>();
             TestCleanupAndProcessSafety(results);
             TestSystemAndWidget(results);
+            TestHardwareLogic(results);
             TestGameProfilesAndBenchmarks(results);
+            TestGameLogic(results);
+            TestCleanupLogic(results);
             TestWorkspaceAndMaintenance(results);
             TestNetworkTelemetry(results);
+            TestMainFormLogic(results);
             TestConnectionDiagnosis(results);
             TestReportsAndUpdates(results);
             TestAiIntegration(results);
+            TestPlanLogic(results);
             TestConnectionHistoryAndAlerts(results);
+            TestLocalizationRules(results);
             TestSpeedTestAndDashboard(results);
             string text = String.Join(Environment.NewLine, results.ToArray());
             if (!String.IsNullOrWhiteSpace(outputPath))

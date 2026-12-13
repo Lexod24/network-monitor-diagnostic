@@ -40,26 +40,6 @@ namespace NetworkMonitorApp
             return new ProbeResult { Status = status, LatencyMs = latency };
         }
 
-        private static double? RollingTargetLoss(IList<Sample> samples)
-        {
-            int attempted = 0;
-            int failed = 0;
-            foreach (Sample sample in samples)
-            {
-                if (sample.InternetTargetResults != null && sample.InternetTargetResults.Count > 0)
-                {
-                    attempted += sample.InternetTargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status != "Unavailable"; });
-                    failed += sample.InternetTargetResults.Count(delegate(InternetTargetObservation result) { return result != null && result.Status != "Unavailable" && result.Status != "Success"; });
-                }
-                else if (sample.InternetPingStatus != "Unavailable" && sample.InternetPingStatus != "NoGateway" && sample.InternetPingStatus != "NotChecked")
-                {
-                    attempted++;
-                    if (sample.InternetPingStatus != "Success") failed++;
-                }
-            }
-            return attempted == 0 ? (double?)null : Math.Round(100.0 * failed / attempted, 1);
-        }
-
         internal static string FormatInternetTargets(IList<InternetTargetObservation> results, AppLanguage language)
         {
             if (results == null || results.Count == 0) return Localization.Get(language, "Unavailable");

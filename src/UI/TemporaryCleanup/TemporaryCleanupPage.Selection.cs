@@ -89,18 +89,18 @@ namespace NetworkMonitorApp
 
         private string GetCategoryCountText(CleanupCategory category)
         {
-            if (category.Files.Count == 0) return hasScanned ? "0" : "—";
-            return category.Files.Count.ToString("N0", CultureInfo.CurrentCulture) + " · " + MemoryOptimizerPolicy.FormatBytes(category.Files.Sum(delegate(CleanupFileCandidate file) { return (double)file.Length; }), language) + LimitNotice(category.Files.Count, language);
+            return CleanupText.Count(category, hasScanned, language);
         }
 
         private void UpdateSelectionSummary()
         {
             List<CleanupCategory> selected = categories.Where(delegate(CleanupCategory item) { return item.Selected != null && item.Selected.Checked; }).ToList();
-            int count = selected.Sum(delegate(CleanupCategory item) { return item.Files.Count; });
-            long bytes = selected.SelectMany(delegate(CleanupCategory item) { return item.Files; }).Sum(delegate(CleanupFileCandidate file) { return file.Length; });
-            selectedValue.Text = MemoryOptimizerPolicy.FormatBytes(bytes, language);
-            selectedDetails.Text = String.Format(Localization.CultureFor(language), Localization.Pair(language, "{0} of {1} categories · {2} files · {3}", "{0} din {1} categorii · {2} fișiere · {3}"), selected.Count.ToString(Localization.CultureFor(language)), categories.Count.ToString(Localization.CultureFor(language)), count.ToString("N0", Localization.CultureFor(language)), (hasScanned ? Localization.Pair(language, "selected to clean", "selectate pentru curățare") : Localization.Pair(language, "not scanned", "nescanate")));
-            bool allSelected = categories.Where(c => !c.ConfirmCookies && !c.ConfirmHistory).All(c => c.Selected.Checked);
+            int count;
+            string amount;
+            string details = CleanupText.Selection(selected, categories.Count, hasScanned, language, out count, out amount);
+            selectedValue.Text = amount;
+            selectedDetails.Text = details;
+            bool allSelected = categories.Where(CleanupSelection.IncludedByDefault).All(c => c.Selected.Checked);
             selectAllCheckBox.Text = allSelected
                 ? Localization.Pair(language, "Deselect all", "Deselectează tot")
                 : Localization.Pair(language, "Select all", "Selectează tot");
@@ -118,7 +118,7 @@ namespace NetworkMonitorApp
         {
             if (synchronizingSelectAll || busy) return;
             bool select = selectAllCheckBox.Checked;
-            foreach (CleanupCategory category in categories) if (category.Selected != null && (!select || (!category.ConfirmCookies && !category.ConfirmHistory))) category.Selected.Checked = select;
+            foreach (CleanupCategory category in categories) if (category.Selected != null && (!select || CleanupSelection.IncludedByDefault(category))) category.Selected.Checked = select;
             UpdateSelectionSummary();
         }
 
@@ -130,19 +130,7 @@ namespace NetworkMonitorApp
 
         internal static string PreviewFiles(CleanupCategory category, AppLanguage language)
         {
-            IEnumerable<CleanupFileCandidate> files = category.Files.OrderByDescending(delegate(CleanupFileCandidate file) { return file.Length; });
-            StringBuilder builder = new StringBuilder();
-            int shown = 0;
-            foreach (CleanupFileCandidate file in files)
-            {
-                if (shown >= 250) break;
-                shown++;
-                builder.Append(MemoryOptimizerPolicy.FormatBytes(file.Length, language).PadRight(12));
-                builder.Append(file.LastWriteUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture).PadRight(22));
-                builder.AppendLine(file.Path);
-            }
-            if (category.Files.Count > shown) builder.AppendLine(String.Format(Localization.CultureFor(language), Localization.Pair(language, "… {0} more files", "… încă {0} fișiere"), (category.Files.Count - shown).ToString(Localization.CultureFor(language))));
-            return builder.ToString();
+            return CleanupText.PreviewFiles(category, language);
         }
     }
 }

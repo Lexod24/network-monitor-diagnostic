@@ -15,34 +15,7 @@ using Microsoft.Win32.SafeHandles;
 namespace NetworkMonitorApp
 {
     internal sealed partial class GameBoosterPage
-    {
-        private string BenchmarkOutcomeLabel(BenchmarkOutcome outcome)
-        {
-            switch (outcome)
-            {
-                case BenchmarkOutcome.Better:
-                    return T("Improvement observed", "Îmbunătățire observată", "Amélioration observée", "Mejora observada", "Miglioramento osservato", "Verbesserung beobachtet", "Melhoria observada");
-                case BenchmarkOutcome.Worse:
-                    return T("Regression observed", "Înrăutățire observată", "Dégradation observée", "Empeoramiento observado", "Peggioramento osservato", "Verschlechterung beobachtet", "Piora observada");
-                case BenchmarkOutcome.Mixed:
-                    return T("Mixed results", "Rezultate mixte", "Résultats mitigés", "Resultados mixtos", "Risultati misti", "Gemischte Ergebnisse", "Resultados mistos");
-                case BenchmarkOutcome.NoClearChange:
-                    return T("No clear difference", "Fără diferență clară", "Pas de différence claire", "Sin diferencia clara", "Nessuna differenza chiara", "Kein klarer Unterschied", "Sem diferença clara");
-                default:
-                    return T("Need 3 runs in each mode", "Sunt necesare 3 probe pentru fiecare mod", "3 essais requis par mode", "Se necesitan 3 pruebas por modo", "Servono 3 prove per modalità", "3 Läufe pro Modus erforderlich", "São necessários 3 testes por modo");
-            }
-        }
-
-        private string BenchmarkLabel(BenchmarkMode mode)
-        {
-            if (mode == BenchmarkMode.Priority)
-                return T("Game priority", "Prioritate joc", "Priorité du jeu", "Prioridad del juego", "Priorità del gioco", "Spielpriorität", "Prioridade do jogo");
-            if (mode == BenchmarkMode.PowerPlan)
-                return T("Power plan", "Plan de energie", "Mode d’alimentation", "Plan de energía", "Piano energetico", "Energieplan", "Plano de energia");
-            return T("Reference (no boosts)", "Referință (fără optimizări)", "Référence (sans optimisation)", "Referencia (sin mejoras)", "Riferimento (senza ottimizzazioni)", "Referenz (ohne Optimierung)", "Referência (sem otimizações)");
-        }
-
-        private void RenderBenchmark()
+    {        private void RenderBenchmark()
         {
             LoadBenchmarkRuns();
             bool running = benchmarkCapture != null;
@@ -57,15 +30,15 @@ namespace NetworkMonitorApp
                 : T("Compare modes", "Compară modurile", "Comparer", "Comparar modos", "Confronta", "Modi vergleichen", "Comparar modos");
             comparisonBenchmark.Text = T("Run comparison", "Testează modul", "Tester le mode", "Probar modo", "Prova modalità", "Modus testen", "Testar modo");
             resetBenchmark.Text = T("Reset results", "Șterge rezultatele", "Effacer résultats", "Borrar resultados", "Cancella risultati", "Ergebnisse löschen", "Limpar resultados");
-            benchmarkButton.Enabled = Active && PresentMonCapture.IsSupported;
-            comparisonToggle.Enabled = !running && PresentMonCapture.IsSupported;
+            benchmarkButton.Enabled = Active && runtime.CaptureSupported;
+            comparisonToggle.Enabled = !running && runtime.CaptureSupported;
             comparisonBenchmark.Enabled = !running && benchmarkButton.Enabled;
-            benchmarkModeSelector.Enabled = !running && PresentMonCapture.IsSupported;
-            resetBenchmark.Enabled = !running && benchmarkRuns.Count > 0;
+            benchmarkModeSelector.Enabled = !running && runtime.CaptureSupported;
+            resetBenchmark.Enabled = !running && history.Runs.Count > 0;
             boostPriority.Enabled = !running;
             boostPowerPlan.Enabled = !running;
 
-            if (!PresentMonCapture.IsSupported)
+            if (!runtime.CaptureSupported)
             {
                 benchmarkSummary.Text = CaptureArchitectureText();
                 return;
@@ -87,45 +60,12 @@ namespace NetworkMonitorApp
             }
             var lines = new List<string>();
             if (!String.IsNullOrEmpty(benchmarkFeedback)) lines.Add(benchmarkFeedback);
-            GameBenchmarkRun latest = benchmarkRuns.LastOrDefault(run => run.Mode == BenchmarkMode.Current);
+            GameBenchmarkRun latest = history.Runs.LastOrDefault(run => run.Mode == BenchmarkMode.Current);
             if (latest != null)
                 lines.Add(T("Last test average", "Media la ultima probă", "Moyenne du dernier test", "Media de la última prueba", "Media dell’ultima prova", "Durchschnitt im letzten Test", "Média do último teste")
-                    + "  ·  " + Metric(latest.Fps, " FPS"));
-            if (comparisonExpanded) AddComparisonResults(lines);
+                    + "  ·  " + GamePeaks.Metric(latest.Fps, " FPS"));
+            if (comparisonExpanded) comparison.AddComparisonResults(lines);
             benchmarkSummary.Text = String.Join(Environment.NewLine, lines);
-        }
-
-        private void AddComparisonResults(List<string> lines)
-        {
-            GameBenchmarkRun lastComparison = benchmarkRuns.LastOrDefault(run => run.Mode != BenchmarkMode.Current);
-            if (lastComparison == null)
-            {
-                lines.Add(T("Repeat the same scene in each mode to compare results.", "Repetă aceeași scenă în fiecare mod ca să compari rezultatele.", "Rejouez la même scène dans chaque mode pour comparer les résultats.", "Repite la misma escena en cada modo para comparar los resultados.", "Ripeti la stessa scena in ogni modalità per confrontare i risultati.", "Wiederhole dieselbe Szene in jedem Modus, um die Ergebnisse zu vergleichen.", "Repita a mesma cena em cada modo para comparar os resultados."));
-                return;
-            }
-            string context = lastComparison.Context;
-            var reference = BenchmarkSamples(context, BenchmarkMode.Reference);
-            var priority = BenchmarkSamples(context, BenchmarkMode.Priority);
-            var power = BenchmarkSamples(context, BenchmarkMode.PowerPlan);
-            string referenceLabel = T("Reference", "Referință", "Référence", "Referencia", "Riferimento", "Referenz", "Referência");
-            lines.Add(BenchmarkLine(referenceLabel, reference, null));
-            lines.Add(BenchmarkLine(BenchmarkLabel(BenchmarkMode.Priority), priority, reference));
-            lines.Add(BenchmarkLine(BenchmarkLabel(BenchmarkMode.PowerPlan), power, reference));
-        }
-
-        private GameBenchmarkRun[] BenchmarkSamples(string context, BenchmarkMode mode)
-        {
-            return benchmarkRuns.AsEnumerable().Reverse().Where(run => run.Context == context && run.Mode == mode).Take(5).ToArray();
-        }
-
-        private string BenchmarkLine(string label, GameBenchmarkRun[] samples, GameBenchmarkRun[] reference)
-        {
-            string line = label + " (" + samples.Length + ")";
-            if (samples.Length > 0)
-                line += "  ·  " + Metric(GameBenchmarkRun.Median(samples.Select(run => run.Fps)), " FPS") +
-                    "  ·  p99 " + Metric(GameBenchmarkRun.Median(samples.Select(run => run.P99)), " ms");
-            if (reference != null) line += "  ·  " + BenchmarkOutcomeLabel(GameBenchmarkRun.Compare(reference, samples));
-            return line;
         }
     }
 }

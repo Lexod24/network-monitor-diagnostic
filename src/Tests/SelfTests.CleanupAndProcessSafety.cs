@@ -27,22 +27,23 @@ namespace NetworkMonitorApp
     {
         private static void TestCleanupAndProcessSafety(List<string> results)
         {
+            TestMemoryLogic(results);
             bool blocked = TemporaryCleanupPage.MayBeRunning(new[] { "test" }, name => { throw new UnauthorizedAccessException(); });
             results.Add((blocked ? "PASS" : "FAIL") + " | cleanup preserves files when process state is unknown");
             using (Process current = Process.GetCurrentProcess())
             {
                 long ticks = current.StartTime.ToUniversalTime().Ticks;
-                bool identity = MemoryManagementPage.MatchesCreationTime(current.Handle, ticks) && !MemoryManagementPage.MatchesCreationTime(current.Handle, ticks + 1);
+                bool identity = WindowsMemory.MatchesCreationTime(current.Handle, ticks) && !WindowsMemory.MatchesCreationTime(current.Handle, ticks + 1);
                 results.Add((identity ? "PASS" : "FAIL") + " | RAM trim verifies identity on the actual process handle");
             }
             using (Process self = Process.GetCurrentProcess())
             {
-                string executable = GameBoosterPage.ProcessPath.Read(self.Id);
+                string executable = ProcessPath.Read(self.Id);
                 var paths = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-                var detected = GameBoosterPage.ScanGames(new[] { executable }, paths, 0, null);
-                var tracked = GameBoosterPage.ScanGames(new[] { executable }, paths, detected.ProcessId, detected.Executable);
+                var detected = GameDetection.ScanGames(new GameProcesses(), new[] { executable }, paths, 0, null);
+                var tracked = GameDetection.ScanGames(new GameProcesses(), new[] { executable }, paths, detected.ProcessId, detected.Executable);
                 string unrelated = Path.Combine(Path.GetTempPath(), Path.GetFileName(executable));
-                var rejected = GameBoosterPage.ScanGames(new[] { unrelated }, paths, 0, null);
+                var rejected = GameDetection.ScanGames(new GameProcesses(), new[] { unrelated }, paths, 0, null);
                 bool valid = detected.ProcessId == self.Id && tracked.ProcessId == self.Id && rejected.ProcessId == 0;
                 results.Add((valid ? "PASS" : "FAIL") + " | game detection, active session and same-name path rejection");
             }

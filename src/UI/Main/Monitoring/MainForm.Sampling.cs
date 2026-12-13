@@ -27,59 +27,10 @@ namespace NetworkMonitorApp
     {
         private void SampleTick(object state)
         {
-            if (!monitoring || Interlocked.Exchange(ref sampling, 1) != 0) return;
-            Sample sample = null;
-            try
-            {
-                DateTimeOffset now = DateTimeOffset.Now;
-                bool checkDns = now >= nextDnsCheck;
-                if (checkDns) nextDnsCheck = now.AddSeconds(60);
-
-                List<Sample> previous;
-                lock (samplesGate)
-                    previous = samples.Skip(Math.Max(0, samples.Count - NetworkProbe.LatencySpikeHistorySamples)).ToList();
-                sample = NetworkProbe.Capture(previous, now, checkDns);
-                AppendSessionSample(sample);
-                CsvLogger.Write(sample);
-            }
-            catch
-            {
-                sample = new Sample();
-                sample.Timestamp = DateTimeOffset.Now;
-                sample.WifiState = "Unavailable";
-                sample.GatewayPingStatus = "Unavailable";
-                sample.InternetPingStatus = "Unavailable";
-                sample.HttpsStatus = "Unavailable";
-                sample.DnsStatus = "Unavailable";
-                sample.Connectivity = "Degraded";
-                sample.Events = "ProbeError";
-                AppendSessionSample(sample);
-                try { CsvLogger.Write(sample); } catch { }
-            }
-            finally
-            {
-                Interlocked.Exchange(ref sampling, 0);
-            }
-
-            if (sample != null && monitoring)
-            {
-                Sample captured = sample;
+            if (!monitoring) return;
+            Sample captured = session.Capture();
+            if (captured != null && monitoring)
                 SafeBeginInvoke(delegate { AddSampleToUi(captured); });
-            }
-        }
-
-        private void AppendSessionSample(Sample sample)
-        {
-            lock (samplesGate)
-            {
-                samples.Add(sample);
-                if (samples.Count > MaximumRetainedSessionSamples)
-                {
-                    int remove = Math.Min(SessionSamplePruneBatch, samples.Count);
-                    samples.RemoveRange(0, remove);
-                    sessionSamplesTruncated = true;
-                }
-            }
         }
 
         private void AddSampleToUi(Sample sample)
@@ -100,8 +51,7 @@ namespace NetworkMonitorApp
                 overviewSummary.Text = SampleDisplayFormatter.NextStepSummary(sample, language);
                 grid.Rows.Insert(0, SampleDisplayFormatter.FormatSampleGridRow(sample, language));
                 if (grid.Rows.Count > 1000) grid.Rows.RemoveAt(grid.Rows.Count - 1);
-                List<Sample> chartSamples;
-                lock (samplesGate) chartSamples = samples.Skip(Math.Max(0, samples.Count - 60)).ToList();
+                List<Sample> chartSamples = session.Chart();
                 latencyChart.SetSamples(chartSamples);
                 lastMonitorSampleRendered = sample.Timestamp;
             }
