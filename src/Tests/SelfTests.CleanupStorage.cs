@@ -107,20 +107,104 @@ namespace NetworkMonitorApp
                     (storage.Inspect(hidden.Path).Attributes & FileAttributes.Hidden) != 0 &&
                     (storage.Inspect(system.Path).Attributes & FileAttributes.System) != 0, "inspection preserves attributes");
 
+                var normal = box.Create(box.Root, "normal.tmp");
+                var both = box.Create(box.Root, "both.tmp");
+                File.SetAttributes(both.Path, FileAttributes.Hidden | FileAttributes.ReadOnly);
+                var exact = new CleanupCategory { Id = "exact", Roots = new string[0] };
+                exact.ExactFiles.AddRange(new[] { hidden.Path, system.Path, both.Path, normal.Path });
+                bool running;
+                var scanner = new CleanupScanner(storage, box.Runtime);
+                var listed = scanner.Scan(new[] { exact }, out running)[exact.Id];
+                box.Check(listed.Count == 1 && listed[0].Path == normal.Path, "exact scan excludes protected files");
+
                 var category = new CleanupCategory { Id = "fixture", Roots = new[] { box.Root } };
-                new CleanupScanner(storage, box.Runtime).ScanDirectory(box.Root, box.Root, box.Cutoff, category.Files);
+                scanner.ScanDirectory(box.Root, box.Root, box.Cutoff, category.Files);
+                box.Check(category.Files.Count == 2 && category.Files.Any(f => f.Path == readOnly.Path) &&
+                    category.Files.Any(f => f.Path == normal.Path), "directory scan excludes protected files");
                 var outcome = new CleanupRemoval(storage, box.Runtime).DeleteCategoryFiles(new[] { category }, category.Files);
                 box.Check(File.Exists(readOnly.Path) && (File.GetAttributes(readOnly.Path) & FileAttributes.ReadOnly) != 0 &&
                     !outcome.DeletedPaths.Contains(readOnly.Path) && outcome.Skipped == 1, "read-only file retained");
-                // Characterization of current behavior, not a recommendation to delete these attributes.
-                box.Check(!File.Exists(hidden.Path) && outcome.DeletedPaths.Contains(hidden.Path), "hidden alone does not block deletion");
-                box.Check(!File.Exists(system.Path) && outcome.DeletedPaths.Contains(system.Path), "system alone does not block deletion");
-                box.Check(outcome.Freed == 2 && outcome.DeletedPaths.Count == 2, "only successful deletes counted");
+                box.Check(File.Exists(hidden.Path) && !outcome.DeletedPaths.Contains(hidden.Path), "hidden retained");
+                box.Check(File.Exists(system.Path) && !outcome.DeletedPaths.Contains(system.Path), "system retained");
+                box.Check(File.Exists(both.Path) && !outcome.DeletedPaths.Contains(both.Path), "hidden read-only retained");
+                box.Check(!File.Exists(normal.Path) && outcome.DeletedPaths.Contains(normal.Path), "normal sibling removed");
+                box.Check(outcome.Freed == normal.Length && outcome.DeletedPaths.Count == 1, "only successful deletes counted");
+            }
+            TestChangedCleanupAttributes(results, false);
+            TestChangedCleanupAttributes(results, true);
+        }
+
+        private static void TestChangedCleanupAttributes(List<string> results, bool automatic)
+        {
+            using (var box = new CleanupSandbox(results))
+            {
+                box.Folder(box.Root);
+                var storage = new WindowsCleanupStorage();
+                var removal = new CleanupRemoval(storage, box.Runtime);
+                var category = new CleanupCategory { Id = "fixture", Roots = new[] { box.Root } };
+                var hidden = box.Create(box.Root, "late-hidden.tmp");
+                var system = box.Create(box.Root, "late-system.tmp");
+                var normal = box.Create(box.Root, "normal.tmp");
+                new CleanupScanner(storage, box.Runtime).ScanDirectory(box.Root, box.Root, box.Cutoff, category.Files);
+                string flow = automatic ? "automatic" : "manual";
+                box.Check(category.Files.Count == 3, flow + " initially scans all three files");
+                File.SetAttributes(hidden.Path, FileAttributes.Hidden);
+                File.SetAttributes(system.Path, FileAttributes.System);
+                if (automatic)
+                {
+                    var status = new AutomaticCleanupResult();
+                    removal.DeleteAutomaticFiles(false, category.Files, CancellationToken.None, status, () => false);
+                    box.Check(status.DeletedFiles == 1 && status.SkippedBrowserCategories == 0, "automatic counts only normal file");
+                }
+                else
+                {
+                    var outcome = removal.DeleteCategoryFiles(new[] { category }, category.Files);
+                    box.Check(outcome.Skipped == 2, "manual skips two changed files");
+                    box.Check(outcome.Freed == normal.Length, "manual frees only normal bytes");
+                    box.Check(outcome.DeletedPaths.SetEquals(new[] { normal.Path }), "manual reports only normal path");
+                }
+                box.Check(File.Exists(hidden.Path), flow + " retains newly hidden file");
+                box.Check(File.Exists(system.Path), flow + " retains newly system file");
+                box.Check(!File.Exists(normal.Path), flow + " removes unchanged normal sibling");
+            }
+        }
+
+        private static void TestCleanupDirectoryAttributes(List<string> results)
+        {
+            using (var box = new CleanupSandbox(results))
+            {
+                box.Folder(box.Root);
+                string hidden = Path.Combine(box.Root, "first");
+                string system = Path.Combine(box.Root, "second");
+                string normal = Path.Combine(box.Root, "third");
+                box.Folder(hidden);
+                box.Folder(system);
+                box.Folder(normal);
+                var first = box.Create(hidden, "eligible.tmp");
+                var second = box.Create(system, "eligible.tmp");
+                var third = box.Create(normal, "eligible.tmp");
+                try
+                {
+                    File.SetAttributes(hidden, FileAttributes.Hidden);
+                    File.SetAttributes(system, FileAttributes.System);
+                    var files = new List<CleanupFileCandidate>();
+                    new CleanupScanner(new WindowsCleanupStorage(), box.Runtime)
+                        .ScanDirectory(box.Root, box.Root, box.Cutoff, files);
+                    box.Check(!files.Any(f => f.Path == first.Path), "folder scan skips Hidden directory");
+                    box.Check(!files.Any(f => f.Path == second.Path), "folder scan skips System directory");
+                    box.Check(files.Count(f => f.Path == third.Path) == 1, "folder scan includes normal sibling once");
+                }
+                finally
+                {
+                    File.SetAttributes(hidden, FileAttributes.Normal);
+                    File.SetAttributes(system, FileAttributes.Normal);
+                }
             }
         }
 
         private static void TestCleanupBoundaries(List<string> results)
         {
+            TestCleanupDirectoryAttributes(results);
             using (var box = new CleanupSandbox(results))
             {
                 box.Folder(box.Root);
