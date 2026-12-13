@@ -5,11 +5,7 @@ namespace NetworkMonitorApp
 {
     internal static class KeyTranslations
     {
-        internal static Dictionary<string, string[]> Translations
-        {
-            get
-            {
-                return new Dictionary<string, string[]>(StringComparer.Ordinal)
+        internal static readonly Dictionary<string, string[]> Translations = new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     { "ApplicationSettings", new[] { "Paramètres de l’application", "Ajustes de la aplicación", "Impostazioni applicazione", "App-Einstellungen", "Definições da aplicação" } },
                     { "ConnectionAlertsEnabled", new[] { "M’avertir des interruptions de connexion et du rétablissement", "Avisarme de las interrupciones de conexión y de la recuperación", "Avvisami delle interruzioni della connessione e del ripristino", "Bei Verbindungsunterbrechungen und Wiederherstellung benachrichtigen", "Notificar-me sobre interrupções e recuperação da ligação" } },
@@ -153,7 +149,5 @@ namespace NetworkMonitorApp
                     { "Save", new[] { "Enregistrer", "Guardar", "Salva", "Speichern", "Guardar" } },
                     { "Cancel", new[] { "Annuler", "Cancelar", "Annulla", "Abbrechen", "Cancelar" } }
                 };
-            }
-        }
     }
 }

@@ -27,6 +27,7 @@ param([string]$Root)
     'src\Localization\Rules\TranslationLookup.cs'
     'src\Localization\Rules\LanguageFormat.cs'
     'src\Localization\Rules\NetworkMessages.cs'
+    'src\Localization\Rules\NetworkTranslations.cs'
     'src\Tests\SelfTests.LocalizationRules.cs'
     'src\Models\InternetTargetDefinition.cs'
     'src\Models\InternetTargetObservation.cs'

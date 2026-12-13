@@ -82,6 +82,21 @@ namespace NetworkMonitorApp
             string[] languages = { "Language:", "Limba:", "Langue :", "Idioma:", "Lingua:", "Sprache:", "Idioma:" };
             string[] select = { "Select all", "Selectează tot", "Tout sélectionner", "Seleccionar todo",
                 "Seleziona tutto", "Alles auswählen", "Selecionar tudo" };
+            check(Object.ReferenceEquals(KeyTranslations.Translations, KeyTranslations.Translations), "Reuse key dictionary");
+            check(Object.ReferenceEquals(TextTranslations.EnglishTextTranslations, TextTranslations.EnglishTextTranslations), "Reuse text dictionary");
+            check(NetworkTranslations.Labels.Values.All(row => row.Length == 5 && row.All(x => !String.IsNullOrWhiteSpace(x))), "Network translation columns");
+            string[] timeoutLabels = { "Délai dépassé", "Tiempo de espera agotado", "Tempo scaduto", "Zeitüberschreitung", "Tempo limite excedido" };
+            for (int i = 0; i < timeoutLabels.Length; i++)
+            {
+                AppLanguage lang = (AppLanguage)((int)fr + i);
+                check(events.All(code => Localization.Event(lang, code) != Localization.Event(en, code)
+                    && Localization.Event(lang, code) != code), lang + " network events");
+                check(statuses.All(code => code == "OK" || (Localization.Status(lang, code) != Localization.Status(en, code)
+                    && Localization.Status(lang, code) != code)), lang + " network statuses");
+                check(Localization.Status(lang, "Timeout") == timeoutLabels[i] && Localization.Status(lang, "TimedOut") == timeoutLabels[i], lang + " timeout");
+                check(Localization.Event(lang, "WindowsDnsTimeout:003") == Localization.Event(lang, "WindowsDnsTimeout") + " ×3", lang + " event count");
+                check(Localization.Event(lang, "Connected") == "Connected" && Localization.Status(lang, "DNSFailure") == "DNSFailure", lang + " unknown codes");
+            }
             foreach (AppLanguage language in Enum.GetValues(typeof(AppLanguage)))
             {
                 check(Localization.CultureFor(language).Name == cultures[(int)language], language + " culture");
