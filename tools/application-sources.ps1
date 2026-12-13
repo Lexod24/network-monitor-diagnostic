@@ -178,6 +178,8 @@ param([string]$Root)
     'src\Memory\MemoryHelper.cs'
     'src\Memory\WorkingSetPass.cs'
     'src\Tests\SelfTests.MemoryLogic.cs'
+    'src\Tests\SelfTests.MemoryChild.cs'
+    'src\Tests\SelfTests.MemoryBoundaries.cs'
     'src\UI\MemoryManagement\MemoryManagementPage.Notifications.cs'
     'src\UI\MemoryManagement\MemoryManagementPage.Optimization.cs'
     'src\UI\MemoryManagement\MemoryManagementPage.ProcessList.cs'

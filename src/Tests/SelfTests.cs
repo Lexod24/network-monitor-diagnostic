@@ -27,8 +27,14 @@ namespace NetworkMonitorApp
     {
         public static int Run(string outputPath)
         {
+            string childToken = Environment.GetEnvironmentVariable(ChildMarker + "_ID");
+            if (childToken != null) return RunMemoryChild(childToken);
             List<string> results = new List<string>();
             TestCleanupAndProcessSafety(results);
+            TestMemoryChildClose(results);
+            TestMemoryClosePolicy(results);
+            TestMemoryPassExclusions(results);
+            TestMemoryScheduleBoundaries(results);
             TestSystemAndWidget(results);
             TestHardwareLogic(results);
             TestGameProfilesAndBenchmarks(results);
