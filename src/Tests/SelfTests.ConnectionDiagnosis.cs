@@ -27,6 +27,7 @@ namespace NetworkMonitorApp
     {
         private static void TestConnectionDiagnosis(List<string> results)
         {
+            TestDiagnosticRules(results);
             Test(results, "healthy window", HealthyWindow(), "Nu s-au detectat intreruperi");
             Test(results, "wifi disconnect", WindowWith(delegate(Sample s) { s.WifiState = "Disconnected"; }), "Wi-Fi");
             Test(results, "weak signal", WindowWith(delegate(Sample s) { s.WifiSignalPercent = 20; }), "Semnal Wi-Fi");

@@ -1,29 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
-using System.Diagnostics.Eventing.Reader;
-using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
-using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.RegularExpressions;
-using System.Web.Script.Serialization;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Forms;
-using Microsoft.Win32;
 
 namespace NetworkMonitorApp
 {
-    internal static partial class DiagnosticEngine
+    internal static class SegmentAssessment
     {
         internal static string AssessLikelySegment(IList<Sample> samples, AppLanguage language)
         {
@@ -105,12 +87,12 @@ namespace NetworkMonitorApp
             return sample.GatewayPingStatus != "Unavailable" && sample.GatewayPingStatus != "NoGateway" && sample.GatewayPingStatus != "NotChecked";
         }
 
-        private static bool IsWifiRelevantSample(Sample sample)
+        internal static bool IsWifiRelevantSample(Sample sample)
         {
             return sample != null && (sample.WifiRelevant || String.Equals(sample.ActiveInterfaceType, "Wi-Fi", StringComparison.OrdinalIgnoreCase));
         }
 
-        private static bool HasEvent(Sample sample, string code)
+        internal static bool HasEvent(Sample sample, string code)
         {
             return sample != null && (sample.Events ?? "").Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries)
                 .Contains(code, StringComparer.Ordinal);
@@ -121,7 +103,7 @@ namespace NetworkMonitorApp
             return IsGatewayAttempt(sample) && sample.GatewayPingStatus != "Success";
         }
 
-        private static int ExternalSuccesses(Sample sample)
+        internal static int ExternalSuccesses(Sample sample)
         {
             return NetworkProbe.CountExternalSuccesses(sample);
         }

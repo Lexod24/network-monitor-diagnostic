@@ -1,38 +1,20 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
-using System.Diagnostics.Eventing.Reader;
-using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
-using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.RegularExpressions;
-using System.Web.Script.Serialization;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Forms;
-using Microsoft.Win32;
 
 namespace NetworkMonitorApp
 {
-    internal static partial class DiagnosticEngine
+    internal static class DiagnosticStatistics
     {
-        private static double? Average(IEnumerable<double> values)
+        internal static double? Average(IEnumerable<double> values)
         {
             List<double> list = values.ToList();
             if (list.Count == 0) return null;
             return list.Average();
         }
 
-        private static string FormatLatencyStatistics(IEnumerable<double?> values, AppLanguage language)
+        internal static string FormatLatencyStatistics(IEnumerable<double?> values, AppLanguage language)
         {
             LatencyStatistics stats = LatencyStatistics.Calculate(values);
             if (stats.Count == 0) return Localization.Get(language, "NoValue") + " (" + Localization.Get(language, "NoSuccessfulSamples") + ")";
@@ -43,7 +25,7 @@ namespace NetworkMonitorApp
                 stats.Jitter.HasValue ? stats.Jitter.Value.ToString("0.0", CultureInfo.InvariantCulture) + " ms" : Localization.Get(language, "NoValue"));
         }
 
-        private static string FormatInterfaceStats(IList<Sample> samples, AppLanguage language)
+        internal static string FormatInterfaceStats(IList<Sample> samples, AppLanguage language)
         {
             string[] types = new string[] { "Wi-Fi", "Ethernet", "Tunnel", "Other", "Unavailable" };
             return String.Join(", ", types.Select(delegate(string type)
@@ -56,7 +38,7 @@ namespace NetworkMonitorApp
             }).ToArray());
         }
 
-        private static string FormatInternetTargetStats(IList<Sample> samples, AppLanguage language)
+        internal static string FormatInternetTargetStats(IList<Sample> samples, AppLanguage language)
         {
             string[] names = new string[] { "Cloudflare", "Google", "Quad9", "Cloudflare IPv6", "Google IPv6", "Quad9 IPv6" };
             List<string> formatted = new List<string>();
@@ -88,7 +70,7 @@ namespace NetworkMonitorApp
             return String.Join("; ", formatted.ToArray());
         }
 
-        private static string FormatEndpointStats(IList<Sample> samples, bool https, AppLanguage language)
+        internal static string FormatEndpointStats(IList<Sample> samples, bool https, AppLanguage language)
         {
             string[] hosts = https
                 ? new string[] { "www.msftconnecttest.com", "www.google.com", "cp.cloudflare.com" }
@@ -116,7 +98,7 @@ namespace NetworkMonitorApp
             return String.Join(", ", output.ToArray()) + (language == AppLanguage.Romanian ? " (reușite/încercări)" : " (success/attempts)");
         }
 
-        private static double? AverageIntervalSeconds(IList<Sample> samples)
+        internal static double? AverageIntervalSeconds(IList<Sample> samples)
         {
             if (samples == null || samples.Count < 2) return null;
             double total = 0;
@@ -125,12 +107,12 @@ namespace NetworkMonitorApp
             return total / (samples.Count - 1);
         }
 
-        private static string Format(double? value, string suffix)
+        internal static string Format(double? value, string suffix)
         {
             return value.HasValue ? value.Value.ToString("0.0", CultureInfo.InvariantCulture) + suffix : "n/a";
         }
 
-        private static string FormatLocalized(double? value, string suffix, AppLanguage language)
+        internal static string FormatLocalized(double? value, string suffix, AppLanguage language)
         {
             return value.HasValue ? value.Value.ToString("0.0", CultureInfo.InvariantCulture) + suffix : Localization.Get(language, "NoValue");
         }

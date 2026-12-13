@@ -1,31 +1,13 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
-using System.Diagnostics.Eventing.Reader;
-using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
-using System.Reflection;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.RegularExpressions;
-using System.Web.Script.Serialization;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Forms;
-using Microsoft.Win32;
 
 namespace NetworkMonitorApp
 {
-    internal static partial class DiagnosticEngine
+    internal static class DiagnosticEvidence
     {
-        private static string FormatLoadComparison(IList<Sample> samples, AppLanguage language)
+        internal static string FormatLoadComparison(IList<Sample> samples, AppLanguage language)
         {
             LoadLatencyComparison comparison = LoadLatencyAnalysis.Compare(samples);
             bool ro = language == AppLanguage.Romanian;
@@ -41,7 +23,7 @@ namespace NetworkMonitorApp
                 : String.Format(CultureInfo.InvariantCulture, "Observed comparison (not a controlled test): IPv4 ICMP median was {0:0.0} ms during quiet periods ({1} samples) and {2:0.0} ms while this PC exceeded 1 Mbps traffic ({3} samples), a {4:+0.0;-0.0;0.0} ms difference.{5} Correlation does not prove bufferbloat and excludes traffic from other devices.", comparison.QuietMedianMs.Value, comparison.QuietSamples, comparison.ActiveMedianMs.Value, comparison.ActiveSamples, delta, localComparison);
         }
 
-        private static string FormatWifiTelemetry(IList<Sample> samples, AppLanguage language)
+        internal static string FormatWifiTelemetry(IList<Sample> samples, AppLanguage language)
         {
             bool ro = language == AppLanguage.Romanian;
             Sample latest = (samples ?? new List<Sample>()).LastOrDefault(delegate(Sample sample)
@@ -53,8 +35,8 @@ namespace NetworkMonitorApp
             string band = String.IsNullOrWhiteSpace(latest.WifiBand) ? (ro ? "indisponibilă" : "unavailable") : latest.WifiBand;
             string radio = String.IsNullOrWhiteSpace(latest.WifiRadioType) ? (ro ? "indisponibil" : "unavailable") : latest.WifiRadioType;
             string details = ro
-                ? "Detalii radio Wi-Fi (ultima citire): canal " + channel + ", bandă " + band + ", radio " + radio + ", rate link recepție/transmisie " + FormatLocalized(latest.WifiReceiveRateMbps, " Mbps", language) + "/" + FormatLocalized(latest.WifiTransmitRateMbps, " Mbps", language) + ". Ratele linkului nu reprezintă viteza Internetului."
-                : "Wi-Fi radio details (latest reading): channel " + channel + ", band " + band + ", radio " + radio + ", receive/transmit link rate " + Format(latest.WifiReceiveRateMbps, " Mbps") + "/" + Format(latest.WifiTransmitRateMbps, " Mbps") + ". Link rates are not Internet throughput.";
+                ? "Detalii radio Wi-Fi (ultima citire): canal " + channel + ", bandă " + band + ", radio " + radio + ", rate link recepție/transmisie " + DiagnosticStatistics.FormatLocalized(latest.WifiReceiveRateMbps, " Mbps", language) + "/" + DiagnosticStatistics.FormatLocalized(latest.WifiTransmitRateMbps, " Mbps", language) + ". Ratele linkului nu reprezintă viteza Internetului."
+                : "Wi-Fi radio details (latest reading): channel " + channel + ", band " + band + ", radio " + radio + ", receive/transmit link rate " + DiagnosticStatistics.Format(latest.WifiReceiveRateMbps, " Mbps") + "/" + DiagnosticStatistics.Format(latest.WifiTransmitRateMbps, " Mbps") + ". Link rates are not Internet throughput.";
             details += ro
                 ? Environment.NewLine + "Sursă și precizie: semnal — " + EvidenceSource(latest.WifiSignalSource, latest.WifiSignalPrecision, language) + "; canal — " + EvidenceSource(latest.WifiChannelSource, latest.WifiChannelPrecision, language) + "; bandă — " + EvidenceSource(latest.WifiBandSource, latest.WifiBandPrecision, language) + "; radio — " + EvidenceSource(latest.WifiRadioSource, latest.WifiRadioPrecision, language) + "; rate — " + EvidenceSource(latest.WifiRateSource, latest.WifiRatePrecision, language) + "."
                 : Environment.NewLine + "Source and precision: signal — " + EvidenceSource(latest.WifiSignalSource, latest.WifiSignalPrecision, language) + "; channel — " + EvidenceSource(latest.WifiChannelSource, latest.WifiChannelPrecision, language) + "; band — " + EvidenceSource(latest.WifiBandSource, latest.WifiBandPrecision, language) + "; radio — " + EvidenceSource(latest.WifiRadioSource, latest.WifiRadioPrecision, language) + "; link rate — " + EvidenceSource(latest.WifiRateSource, latest.WifiRatePrecision, language) + ".";
@@ -68,7 +50,7 @@ namespace NetworkMonitorApp
             return source + "; " + (precision ?? (ro ? "precizie nedeterminată" : "precision not reported"));
         }
 
-        private static string FormatWindowsEventSummary(IList<Sample> samples, AppLanguage language)
+        internal static string FormatWindowsEventSummary(IDiagnosticEventContext context, IList<Sample> samples, AppLanguage language)
         {
             bool ro = language == AppLanguage.Romanian;
             Dictionary<string, int> totals = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -83,8 +65,7 @@ namespace NetworkMonitorApp
                 if (!totals.ContainsKey(key)) totals[key] = 0;
                 totals[key] += count;
             }
-            string access = Localization.Get(language, WindowsNetworkEvents.AccessStatusKey(WindowsNetworkEvents.EnabledThisSession,
-                WindowsNetworkEvents.AccessDeniedThisSession, WindowsNetworkEvents.ReadableThisSession));
+            string access = Localization.Get(language, context.AccessKey());
             List<string> summary = totals.OrderBy(delegate(KeyValuePair<string, int> item) { return item.Key; })
                 .Select(delegate(KeyValuePair<string, int> item) { return Localization.Event(language, item.Key + ":" + item.Value.ToString(CultureInfo.InvariantCulture)); }).ToList();
             List<WindowsEventObservation> timeline = (samples ?? new List<Sample>()).SelectMany(delegate(Sample sample) { return sample.WindowsEventMarkers ?? new List<WindowsEventObservation>(); })
@@ -93,7 +74,7 @@ namespace NetworkMonitorApp
             string timelineText = timeline.Count == 0 ? (ro ? " Nu au fost găsite evenimente Windows relevante în interval." : " No relevant Windows event was found in the interval.")
                 : " " + (ro ? "Cronologie Windows: " : "Windows event timeline: ") + String.Join("; ", timeline.Select(delegate(WindowsEventObservation item)
                 {
-                    return item.Timestamp.ToLocalTime().ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + " " + Localization.Event(language, item.Category) + " (ID " + item.EventId.ToString(CultureInfo.InvariantCulture) + ", " + item.ChannelCategory + ")";
+                    return context.LocalTime(item.Timestamp).ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) + " " + Localization.Event(language, item.Category) + " (ID " + item.EventId.ToString(CultureInfo.InvariantCulture) + ", " + item.ChannelCategory + ")";
                 }).ToArray()) + ".";
             return access + (summary.Count == 0 ? timelineText : " " + (ro ? "Număr observat pe categorii: " : "Observed category totals: ") + String.Join("; ", summary.ToArray()) + "." + timelineText);
         }
