@@ -135,6 +135,7 @@ param([string]$Root)
     'src\SystemHealth\HardwareUsage.cs'
     'src\SystemHealth\HardwareDrives.cs'
     'src\SystemHealth\HardwareAlerts.cs'
+    'src\SystemHealth\HardwareRefreshGate.cs'
     'src\SystemHealth\HardwareText.cs'
     'src\Tests\SelfTests.HardwareLogic.cs'
     'src\UI\SystemHealth\SystemHealthPage.Layout.cs'

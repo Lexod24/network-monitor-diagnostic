@@ -96,7 +96,24 @@ namespace NetworkMonitorApp
             check(text.Contains("Wireless: WLAN; Radio" + Environment.NewLine)
                 && text.Contains("Wired network: LAN" + Environment.NewLine)
                 && text.Contains("Other network adapters: Other"), "network groups and wireless precedence");
-            check(text.Contains("USB detected: 2") && text.Contains("7devices") && text.Contains("HDMI/USB-C"), "USB inventory and port disclaimer");
+            check(text.Contains("USB detected: 2 controllers, 7 devices") && text.Contains("HDMI/USB-C"), "USB inventory and port disclaimer");
+            check(config.BuildConfiguration(AppLanguage.Romanian).Contains("2 controlere, 7 dispozitive"), "USB Romanian");
+            check(config.BuildConfiguration(AppLanguage.French).Contains("2 contr\u00f4leurs, 7 appareils"), "USB French");
+            check(config.BuildConfiguration(AppLanguage.Spanish).Contains("2 controladores, 7 dispositivos"), "USB Spanish");
+            check(config.BuildConfiguration(AppLanguage.Italian).Contains("2 controller, 7 dispositivi"), "USB Italian");
+            check(config.BuildConfiguration(AppLanguage.German).Contains("2 Controller, 7 Ger\u00e4te"), "USB German");
+            check(config.BuildConfiguration(AppLanguage.Portuguese).Contains("2 controladores, 7 dispositivos"), "USB Portuguese");
+
+            var gate = new HardwareRefreshGate();
+            System.Threading.WaitCallback work = delegate { gate.Complete(); };
+            check(!gate.TryQueue(delegate { return false; }, work), "Rejected refresh");
+            check(gate.TryQueue(delegate { return true; }, work), "Retry after rejection");
+            check(!gate.TryQueue(delegate { return true; }, work), "Prevent concurrent refresh");
+            work(null);
+            check(!gate.TryQueue(delegate { throw new NotSupportedException(); }, work), "Unsupported queue");
+            check(!gate.TryQueue(delegate { throw new InvalidOperationException(); }, work), "Unavailable queue");
+            check(gate.TryQueue(delegate { return true; }, work), "Retry after queue exception");
+            work(null);
             for (int i = 1; i <= 9; i++)
             {
                 f.Add("Win32_SoundDevice", "Name", "Audio" + i);

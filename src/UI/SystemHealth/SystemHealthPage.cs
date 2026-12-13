@@ -30,7 +30,7 @@ namespace NetworkMonitorApp
         private readonly HardwareAlerts alerts;
         private readonly IHardwareClock clock;
         private AppLanguage language = AppLanguage.English;
-        private int refreshInProgress;
+        private readonly HardwareRefreshGate refreshGate = new HardwareRefreshGate();
         private int configurationHeight = 138;
         private double? currentCpuUsage, currentGpuUsage;
         private List<DriveMetric> latestDrives = new List<DriveMetric>();
