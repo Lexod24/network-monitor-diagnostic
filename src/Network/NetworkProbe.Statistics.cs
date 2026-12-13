@@ -31,17 +31,6 @@ namespace NetworkMonitorApp
         private const int LatencySpikeDeltaMs = 50;
         private const double LatencySpikeRelativeIncrease = 0.5;
 
-        private static double? RollingLoss(List<Sample> samples, Func<Sample, string> status)
-        {
-            List<string> attempted = samples.Select(status).Where(delegate(string value)
-            {
-                return value != "Unavailable" && value != "NoGateway" && value != "NotChecked";
-            }).ToList();
-            if (attempted.Count == 0) return null;
-            int failed = attempted.Count(delegate(string value) { return value != "Success"; });
-            return Math.Round(100.0 * failed / attempted.Count, 1);
-        }
-
         internal static bool IsLatencySpike(double? currentMs, IEnumerable<double?> history)
         {
             if (!currentMs.HasValue || currentMs.Value < LatencySpikeMinimumMs) return false;

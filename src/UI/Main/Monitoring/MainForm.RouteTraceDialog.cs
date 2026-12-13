@@ -27,13 +27,12 @@ namespace NetworkMonitorApp
     {
         private void ShowRouteTraceResult(string result)
         {
-            List<RouteTraceHop> hops = RouteTrace.ParseHops(result);
-            string target = RouteTrace.SelectedTarget;
-            string summary = RouteTrace.Summarize(hops, target, language);
-            bool reachedTarget = hops.Count > 0 && hops[hops.Count - 1].Responded &&
-                !String.IsNullOrWhiteSpace(hops[hops.Count - 1].Address) &&
-                hops[hops.Count - 1].Address.IndexOf(target, StringComparison.OrdinalIgnoreCase) >= 0;
-            bool anyResponse = hops.Any(delegate(RouteTraceHop hop) { return hop.Responded; });
+            RouteSummary route = new RouteSummary(result, language, routeProbe);
+            List<RouteTraceHop> hops = route.Hops;
+            string target = route.Target;
+            string summary = route.Summary;
+            bool reachedTarget = route.ReachedTarget;
+            bool anyResponse = route.AnyResponse;
             using (Form dialog = new Form())
             {
                 dialog.Text = Localization.Get(language, "RouteTraceDialogTitle") + " - " + target;

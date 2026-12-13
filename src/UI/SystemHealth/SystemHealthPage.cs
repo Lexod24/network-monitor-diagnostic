@@ -5,7 +5,6 @@ using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Management;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -25,10 +24,13 @@ namespace NetworkMonitorApp
         private readonly MemoryManagementPage memoryPage;
         private readonly GlassButton performanceWidgetButton;
         private readonly System.Windows.Forms.Timer refreshTimer;
-        private readonly Dictionary<string, int> alertLevels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, DateTime> alertTimes = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly HardwareUsage usage;
+        private readonly HardwareDrives driveReader;
+        private readonly HardwareConfiguration configuration;
+        private readonly HardwareAlerts alerts;
+        private readonly IHardwareClock clock;
         private AppLanguage language = AppLanguage.English;
-        private int refreshInProgress;
+        private readonly HardwareRefreshGate refreshGate = new HardwareRefreshGate();
         private int configurationHeight = 138;
         private double? currentCpuUsage, currentGpuUsage;
         private List<DriveMetric> latestDrives = new List<DriveMetric>();
@@ -56,7 +58,19 @@ namespace NetworkMonitorApp
         }
 
         internal SystemHealthPage(NotifyIcon sharedNotifications, MemoryManagementPage memoryPage)
+            : this(sharedNotifications, memoryPage, new WindowsHardware()) { }
+
+        private SystemHealthPage(NotifyIcon sharedNotifications, MemoryManagementPage memoryPage, WindowsHardware windows)
+            : this(sharedNotifications, memoryPage, windows, windows, windows) { }
+
+        internal SystemHealthPage(NotifyIcon sharedNotifications, MemoryManagementPage memoryPage,
+            IHardwareQuery source, IHardwareVolumes volumes, IHardwareClock clock)
         {
+            this.clock = clock;
+            usage = new HardwareUsage(source);
+            driveReader = new HardwareDrives(volumes);
+            configuration = new HardwareConfiguration(source);
+            alerts = new HardwareAlerts(clock);
             if (memoryPage == null) throw new ArgumentNullException("memoryPage");
             this.memoryPage = memoryPage;
             Dock = DockStyle.Fill; AutoScroll = true; BackColor = LiquidGlassTheme.Window;

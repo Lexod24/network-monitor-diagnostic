@@ -25,8 +25,6 @@ namespace NetworkMonitorApp
 {
     internal sealed partial class MainForm : Form
     {
-        private const int MaximumRetainedSessionSamples = 24 * 60 * 60 / 5;
-        private const int SessionSamplePruneBatch = 256;
         private readonly GlassButton startStopButton;
         private readonly GlassButton openLogsButton;
         private readonly GlassButton connectionHistoryButton;
@@ -115,26 +113,27 @@ namespace NetworkMonitorApp
         private bool deferLanguageChange;
         private bool connectionAlertsEnabled = true;
         private readonly ConnectionAlertTracker connectionAlertTracker = new ConnectionAlertTracker();
-        private readonly object samplesGate = new object();
-        private readonly List<Sample> samples = new List<Sample>();
-        private bool sessionSamplesTruncated;
+        private readonly SamplingWait samplingWait = new SamplingWait(new SystemSamplingDelay());
+        private readonly IRouteProbe routeProbe;
+        private readonly IAnalysisClient ai;
+        private readonly IMonitorPreferences preferences;
+        private readonly ReportFiles reportFiles;
+        private readonly SessionReportText reportText;
+        private readonly MonitoringSession session;
         private DateTimeOffset? lastMonitorSampleRendered;
         private System.Threading.Timer timer;
-        private int sampling;
         private long lastStartStopActionTicks;
         private volatile bool monitoring;
         private bool exitCleanupInProgress;
         private bool exitCleanupCompleted;
         private bool awaitingInitialSample;
-        private DateTimeOffset nextDnsCheck;
         private bool updateCheckStarted;
         private bool updateInstallStarted;
         private UpdateProgressStage updateProgressStage;
         private Version updateProgressVersion;
         private System.Windows.Forms.Timer updateCheckTimer;
-        private UpdateManifest pendingUpdate;
-        private Version lastPromptedUpdateVersion;
-        private Version lastMonitoringNoticeVersion;
+        private readonly UpdateOffers offers = new UpdateOffers();
+        private readonly IMonitorUpdates updates;
         private bool reportPreparing;
         private bool reportReady;
         private bool aiSignInInProgress;
@@ -142,15 +141,7 @@ namespace NetworkMonitorApp
         private bool aiAnalysisInProgress;
         private bool routeTraceInProgress;
         private bool loadLatencyInProgress;
-        private DateTime lastOpenLogsLaunchUtc = DateTime.MinValue;
-        private readonly List<LoadLatencySessionMarker> loadLatencyMarkers = new List<LoadLatencySessionMarker>();
-        private string reportAiExplanation;
-        private string reportAiProvider;
-        private string reportAiFailureDetails;
         private bool reportAiDismissed;
-        private bool reportAiAttempted;
-        private bool reportAiFailed;
-        private AppLanguage reportAiLanguage = AppLanguage.English;
 
         private void SafeBeginInvoke(MethodInvoker action)
         {

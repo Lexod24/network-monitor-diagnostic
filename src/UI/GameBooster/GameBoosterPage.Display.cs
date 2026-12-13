@@ -24,7 +24,7 @@ namespace NetworkMonitorApp
             int previousMode = Math.Max(0, benchmarkModeSelector.SelectedIndex);
             benchmarkModeSelector.AccessibleName = T("Benchmark mode", "Mod de măsurare", "Mode de mesure", "Modo de medición", "Modalità di misurazione", "Messmodus", "Modo de medição");
             benchmarkModeSelector.Items.Clear();
-            benchmarkModeSelector.Items.AddRange(new[] { BenchmarkLabel(BenchmarkMode.Reference), BenchmarkLabel(BenchmarkMode.Priority), BenchmarkLabel(BenchmarkMode.PowerPlan) });
+            benchmarkModeSelector.Items.AddRange(new[] { comparison.BenchmarkLabel(BenchmarkMode.Reference), comparison.BenchmarkLabel(BenchmarkMode.Priority), comparison.BenchmarkLabel(BenchmarkMode.PowerPlan) });
             benchmarkModeSelector.SelectedIndex = previousMode;
             title.Text = T("Game Booster", "Amplificator jocuri", "Optimisation des jeux", "Optimizador de juegos", "Ottimizzazione giochi", "Spieleoptimierung", "Otimização de jogos");
             subtitle.Text = T("Open a saved game as usual. Game Booster starts automatically.", "Deschide un joc salvat ca de obicei. Game Booster pornește automat.", "Lancez un jeu enregistré comme d’habitude. L’optimisation démarre automatiquement.", "Abre un juego guardado como de costumbre. La optimización se activa automáticamente.", "Avvia un gioco salvato come al solito. L’ottimizzazione si attiva automaticamente.", "Starte ein gespeichertes Spiel wie gewohnt. Die Optimierung startet automatisch.", "Abra um jogo guardado como de costume. A otimização inicia automaticamente.");
@@ -35,26 +35,16 @@ namespace NetworkMonitorApp
             note.Text = T("Game mode pauses this app's RAM optimizer. Optional priority and power-plan changes are temporary; Windows/game support varies, and FPS gains are not guaranteed.", "Modulul suspendă optimizarea RAM a aplicației. Prioritatea și planul de energie sunt opționale și temporare; compatibilitatea variază, iar creșterea FPS nu este garantată.", "Le module suspend l'optimiseur RAM de l'application. Priorité et mode d'alimentation sont facultatifs et temporaires ; compatibilité variable, sans gain FPS garanti.", "El módulo pausa el optimizador de RAM de la aplicación. Prioridad y plan de energía son opcionales y temporales; compatibilidad variable, sin FPS garantizados.", "Il modulo sospende l'ottimizzatore RAM dell'app. Priorità e piano energetico sono facoltativi e temporanei; compatibilità variabile, FPS non garantiti.", "Der Modus pausiert den RAM-Optimizer der App. Priorität und Energieplan sind optional und temporär; Unterstützung variiert, FPS-Zuwächse sind nicht garantiert.", "O modo pausa o otimizador de RAM da aplicação. Prioridade e plano de energia são opcionais e temporários; o suporte varia e não há garantia de mais FPS.");
             Render();
         }
-
-        private static double? Peak(double? old, double? sample)
-        {
-            return sample.HasValue && (!old.HasValue || sample > old) ? sample : old;
-        }
-
         internal void ObserveHardware(double? cpu, double? gpu, int? ram)
         {
-            if (!Active) return;
-            cpuPeak = Peak(cpuPeak, cpu);
-            gpuPeak = Peak(gpuPeak, gpu);
-            ramPeak = Peak(ramPeak, ram);
+            if (Active) peaks.ObserveHardware(cpu, gpu, ram);
         }
+
         internal void ObserveNetwork(Sample sample)
         {
-            if (!Active || sample.Timestamp < sessionStarted) return;
-            gatewayPeak = Peak(gatewayPeak, sample.GatewayLatencyMs);
-            internetPeak = Peak(internetPeak, sample.InternetLatencyMs);
+            if (Active) peaks.ObserveNetwork(sample);
         }
-        private static string Metric(double? value, string unit) { return value.HasValue ? value.Value.ToString("0.#") + unit : "—"; }
+
         private string CaptureArchitectureText()
         {
             return T("Frame measurement requires Windows support for x64 applications.",
@@ -98,16 +88,16 @@ namespace NetworkMonitorApp
             launch.Enabled = !Active && !String.IsNullOrEmpty(path);
             status.Text = Active ? T("Playing · the app pauses its RAM optimizer", "Joc activ · optimizarea RAM a aplicației este suspendată", "Jeu actif · l'optimiseur RAM de l'application est suspendu", "Juego activo · el optimizador de RAM de la aplicación está en pausa", "Gioco attivo · l'ottimizzatore RAM dell'app è in pausa", "Spiel aktiv · die RAM-Optimierung der App ist pausiert", "Jogo ativo · a otimização de RAM da aplicação está em pausa") :
                 detectionWarning ?? (String.IsNullOrEmpty(path) ? T("Choose a game executable to create a profile", "Alege executabilul jocului pentru a crea un profil", "Choisissez l'exécutable du jeu pour créer un profil", "Elige el ejecutable del juego para crear un perfil", "Scegli l'eseguibile del gioco per creare un profilo", "Wähle die Spieldatei, um ein Profil anzulegen", "Escolha o executável do jogo para criar um perfil") : T("Waiting for game", "În așteptarea jocului", "En attente du jeu", "Esperando el juego", "In attesa del gioco", "Warte auf das Spiel", "A aguardar o jogo"));
-            string boostState = String.Join(Environment.NewLine, new[] { priorityBoostStatus, powerPlanBoostStatus }.Where(delegate(string item) { return !String.IsNullOrWhiteSpace(item); }).ToArray());
+            string boostState = String.Join(Environment.NewLine, new[] { priorityBoost.Status, powerPlan.Status }.Where(delegate(string item) { return !String.IsNullOrWhiteSpace(item); }).ToArray());
             string gameLabel = lastName;
-            if (Active && !Matches(path, sessionExecutable))
+            if (Active && !GameDetection.Matches(path, sessionExecutable))
                 gameLabel += "  ·  " + Path.GetFileName(Path.GetDirectoryName(sessionExecutable)) + "\\" + Path.GetFileName(sessionExecutable);
-            report.Text = lastName == null ? boostState : (String.IsNullOrWhiteSpace(boostState) ? "" : boostState + Environment.NewLine) + gameLabel + "   ·   " + (Active ? duration.Elapsed : lastDuration).ToString(@"hh\:mm\:ss") +
+            report.Text = lastName == null ? boostState : (String.IsNullOrWhiteSpace(boostState) ? "" : boostState + Environment.NewLine) + gameLabel + "   ·   " + (Active ? runtime.Elapsed : lastDuration).ToString(@"hh\:mm\:ss") +
                 Environment.NewLine + T("System peaks while the game was running", "Maximele sistemului cât timp jocul a rulat", "Pics du système pendant le jeu", "Máximos del sistema durante el juego", "Picchi del sistema durante il gioco", "Systemspitzen während des Spiels", "Máximos do sistema enquanto o jogo esteve em execução") +
-                Environment.NewLine + "CPU   " + Metric(cpuPeak, "%") + "      GPU   " + Metric(gpuPeak, "%") + "      RAM   " + Metric(ramPeak, "%") +
-                Environment.NewLine + "Gateway   " + Metric(gatewayPeak, " ms") + "      Internet IPv4   " + Metric(internetPeak, " ms") +
-                Environment.NewLine + T("Average present rate", "Rată medie de prezentare", "Fréquence moyenne de présentation", "Tasa media de presentación", "Frequenza media di presentazione", "Durchschnittliche Present-Rate", "Taxa média de apresentação") + "   " + Metric(averageFps, " FPS") +
-                "      " + T("95th percentile frame time", "Timp cadru percentila 95", "Temps d'image au 95e centile", "Tiempo de fotograma percentil 95", "Tempo fotogramma percentile 95", "95. Perzentil Framezeit", "Tempo de fotograma percentil 95") + "   " + Metric(p95FrameTimeMs, " ms") +
+                Environment.NewLine + "CPU   " + GamePeaks.Metric(peaks.Cpu, "%") + "      GPU   " + GamePeaks.Metric(peaks.Gpu, "%") + "      RAM   " + GamePeaks.Metric(peaks.Ram, "%") +
+                Environment.NewLine + "Gateway   " + GamePeaks.Metric(peaks.Gateway, " ms") + "      Internet IPv4   " + GamePeaks.Metric(peaks.Internet, " ms") +
+                Environment.NewLine + T("Average present rate", "Rată medie de prezentare", "Fréquence moyenne de présentation", "Tasa media de presentación", "Frequenza media di presentazione", "Durchschnittliche Present-Rate", "Taxa média de apresentação") + "   " + GamePeaks.Metric(averageFps, " FPS") +
+                "      " + T("95th percentile frame time", "Timp cadru percentila 95", "Temps d'image au 95e centile", "Tiempo de fotograma percentil 95", "Tempo fotogramma percentile 95", "95. Perzentil Framezeit", "Tempo de fotograma percentil 95") + "   " + GamePeaks.Metric(p95FrameTimeMs, " ms") +
                 "      " + T("Frames captured", "Cadre capturate", "Images capturées", "Fotogramas capturados", "Fotogrammi acquisiti", "Erfasste Frames", "Fotogramas capturados") + "   " + capturedFrames.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) +
                 (frameCaptureStatus == null ? "" : Environment.NewLine + LocalizeFrameCaptureError(frameCaptureStatus));
         }

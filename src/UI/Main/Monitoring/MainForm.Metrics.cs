@@ -40,22 +40,18 @@ namespace NetworkMonitorApp
 
         private void UpdateMetricValues(Sample sample)
         {
-            wifiLabel.Text = Localization.Status(language, sample.WifiState) + " · " + (sample.WifiSignalPercent.HasValue ? sample.WifiSignalPercent.Value.ToString(CultureInfo.InvariantCulture) + "%" : Localization.Get(language, "NoValue"));
-            gatewayLabel.Text = SampleDisplayFormatter.FormatProbe(sample.GatewayLatencyMs, sample.GatewayPingStatus, language);
-            internetLabel.Text = SampleDisplayFormatter.FormatInternetCardValue(sample, language);
-            internetDetailLabel.Text = SampleDisplayFormatter.FormatInternetCardDetail(sample, language);
-            Sample dnsSample = sample;
-            if (sample.DnsStatus == "NotChecked")
-            {
-                lock (samplesGate)
-                    dnsSample = samples.LastOrDefault(delegate(Sample item) { return item.DnsStatus != "NotChecked" && item.DnsStatus != "Unavailable"; }) ?? sample;
-            }
-            dnsLabel.Text = Localization.Status(language, dnsSample.DnsStatus);
-            downloadLabel.Text = sample.DownloadMbps.HasValue ? SampleDisplayFormatter.Format(sample.DownloadMbps) + " Mbps" : Localization.Get(language, "NoValue");
-            uploadLabel.Text = sample.UploadMbps.HasValue ? SampleDisplayFormatter.Format(sample.UploadMbps) + " Mbps" : Localization.Get(language, "NoValue");
+            MetricValues values = new MetricValues(sample, language, session);
+            Sample dnsSample = values.DnsSample;
+            wifiLabel.Text = values.Wifi;
+            gatewayLabel.Text = values.Gateway;
+            internetLabel.Text = values.Internet;
+            internetDetailLabel.Text = values.Detail;
+            dnsLabel.Text = values.Dns;
+            downloadLabel.Text = values.Download;
+            uploadLabel.Text = values.Upload;
             routePanel.SetSample(sample, language, dnsSample);
             gatewayLabel.ForeColor = sample.GatewayLatencyMs.HasValue ? LiquidGlassTheme.Text : LiquidGlassTheme.MutedText;
-            internetLabel.ForeColor = NetworkProbe.CountExternalSuccesses(sample) > 0 || sample.HttpsStatus == "Success" ? LiquidGlassTheme.Good : LiquidGlassTheme.Danger;
+            internetLabel.ForeColor = values.InternetAvailable ? LiquidGlassTheme.Good : LiquidGlassTheme.Danger;
             dnsLabel.ForeColor = dnsSample.DnsStatus == "AllFailed" ? LiquidGlassTheme.Danger : LiquidGlassTheme.Text;
         }
 

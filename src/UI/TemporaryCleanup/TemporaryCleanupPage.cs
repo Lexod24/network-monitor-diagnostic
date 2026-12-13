@@ -34,15 +34,23 @@ namespace NetworkMonitorApp
         private AppLanguage language = AppLanguage.English;
         private bool busy;
         private bool hasScanned;
-        private static readonly string[] SupportedBrowserProcesses = { "chrome", "msedge", "brave", "vivaldi", "opera", "opera_gx", "chromium", "firefox", "browser" };
+        private readonly ICleanupRuntime runtime;
+        private readonly CleanupScanner scanner;
+        private readonly CleanupRemoval removal;
+        internal bool IsBusy { get { return busy; } }
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
             LiquidBackdropPainter.Paint(e.Graphics, ClientRectangle);
         }
 
-        internal TemporaryCleanupPage()
+        internal TemporaryCleanupPage() : this(new WindowsCleanupStorage(), new CleanupRuntime()) { }
+
+        internal TemporaryCleanupPage(ICleanupStorage storage, ICleanupRuntime runtime)
         {
+            this.runtime = runtime;
+            scanner = new CleanupScanner(storage, runtime);
+            removal = new CleanupRemoval(storage, runtime);
             Dock = DockStyle.Fill;
             AutoScroll = true;
             BackColor = LiquidGlassTheme.Window;
@@ -85,7 +93,7 @@ namespace NetworkMonitorApp
 
             categoryList = new Panel { Location = new Point(0, 322), Size = new Size(content.Width, 510), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, AutoScroll = true, BackColor = Color.Transparent };
             content.Controls.Add(categoryList);
-            CreateCategories();
+            scanner.Catalog.CreateCategories(categories);
             CreateCategoryCards();
 
             SoftSurfacePanel previewCard = new SoftSurfacePanel { Location = new Point(0, 848), Size = new Size(content.Width, 240), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, CornerRadius = 16, Padding = new Padding(14) };
