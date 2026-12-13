@@ -37,12 +37,12 @@ namespace NetworkMonitorApp
             }
             using (Process self = Process.GetCurrentProcess())
             {
-                string executable = GameBoosterPage.ProcessPath.Read(self.Id);
+                string executable = ProcessPath.Read(self.Id);
                 var paths = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-                var detected = GameBoosterPage.ScanGames(new[] { executable }, paths, 0, null);
-                var tracked = GameBoosterPage.ScanGames(new[] { executable }, paths, detected.ProcessId, detected.Executable);
+                var detected = GameDetection.ScanGames(new GameProcesses(), new[] { executable }, paths, 0, null);
+                var tracked = GameDetection.ScanGames(new GameProcesses(), new[] { executable }, paths, detected.ProcessId, detected.Executable);
                 string unrelated = Path.Combine(Path.GetTempPath(), Path.GetFileName(executable));
-                var rejected = GameBoosterPage.ScanGames(new[] { unrelated }, paths, 0, null);
+                var rejected = GameDetection.ScanGames(new GameProcesses(), new[] { unrelated }, paths, 0, null);
                 bool valid = detected.ProcessId == self.Id && tracked.ProcessId == self.Id && rejected.ProcessId == 0;
                 results.Add((valid ? "PASS" : "FAIL") + " | game detection, active session and same-name path rejection");
             }

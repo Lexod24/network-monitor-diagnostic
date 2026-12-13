@@ -27,9 +27,9 @@ namespace NetworkMonitorApp
     {
         private static void TestGameProfilesAndBenchmarks(List<string> results)
         {
-            bool gameProfileMatching = GameBoosterPage.Matches(@"C:\Games\WorldOfTanks\WorldOfTanks.exe", @"c:\games\worldoftanks\worldoftanks.EXE") && !GameBoosterPage.Matches(@"C:\Games\WorldOfTanks\WorldOfTanks.exe", @"D:\Other\WorldOfTanks.exe") && !GameBoosterPage.Matches(null, @"C:\Games\game.exe");
+            bool gameProfileMatching = GameDetection.Matches(@"C:\Games\WorldOfTanks\WorldOfTanks.exe", @"c:\games\worldoftanks\worldoftanks.EXE") && !GameDetection.Matches(@"C:\Games\WorldOfTanks\WorldOfTanks.exe", @"D:\Other\WorldOfTanks.exe") && !GameDetection.Matches(null, @"C:\Games\game.exe");
             results.Add((gameProfileMatching ? "PASS" : "FAIL") + " | game profile process matching | configured executable path is matched case-insensitively and rejects a different install path");
-            List<string> normalizedGameProfiles = GameBoosterPage.NormalizeProfiles(new[] { @"C:\Games\A.exe", @"c:\games\a.EXE", "", @"C:\Games\readme.txt" });
+            List<string> normalizedGameProfiles = GameProfiles.NormalizeProfiles(new[] { @"C:\Games\A.exe", @"c:\games\a.EXE", "", @"C:\Games\readme.txt" });
             bool gameProfiles = normalizedGameProfiles.Count == 1 && String.Equals(normalizedGameProfiles[0], @"C:\Games\A.exe", StringComparison.OrdinalIgnoreCase);
             results.Add((gameProfiles ? "PASS" : "FAIL") + " | multiple game profile validation | de-duplicates paths case-insensitively and rejects non-executable entries");
             VerifyInstalledGameDiscovery(results);
@@ -41,23 +41,23 @@ namespace NetworkMonitorApp
             results.Add((updateProgressStrip ? "PASS" : "FAIL") + " | update progress strip | localized stage text fits from compact to wide windows");
             bool comboPopupBounds = VerifyGlassComboPopupBounds();
             results.Add((comboPopupBounds ? "PASS" : "FAIL") + " | selector popup bounds | wide, compact and secondary-monitor lists stay inside the owning window");
-            bool boostDefaults = GameBoosterPage.ResolveBoostSetting(null) && GameBoosterPage.ResolveBoostSetting(1) &&
-                !GameBoosterPage.ResolveBoostSetting(0) && !GameBoosterPage.ResolveBoostSetting("invalid");
+            bool boostDefaults = GameProfiles.ResolveBoostSetting(null) && GameProfiles.ResolveBoostSetting(1) &&
+                !GameProfiles.ResolveBoostSetting(0) && !GameProfiles.ResolveBoostSetting("invalid");
             results.Add((boostDefaults ? "PASS" : "FAIL") + " | default Game Booster options | both options default to enabled and explicit opt-outs are preserved");
-            bool gamePriorityPolicy = GameBoosterPage.CanPromotePriority(ProcessPriorityClass.Normal) && GameBoosterPage.CanPromotePriority(ProcessPriorityClass.BelowNormal) &&
-                !GameBoosterPage.CanPromotePriority(ProcessPriorityClass.Idle) && !GameBoosterPage.CanPromotePriority(ProcessPriorityClass.AboveNormal) &&
-                !GameBoosterPage.CanPromotePriority(ProcessPriorityClass.High) && !GameBoosterPage.CanPromotePriority(ProcessPriorityClass.RealTime);
+            bool gamePriorityPolicy = GamePriority.CanPromotePriority(ProcessPriorityClass.Normal) && GamePriority.CanPromotePriority(ProcessPriorityClass.BelowNormal) &&
+                !GamePriority.CanPromotePriority(ProcessPriorityClass.Idle) && !GamePriority.CanPromotePriority(ProcessPriorityClass.AboveNormal) &&
+                !GamePriority.CanPromotePriority(ProcessPriorityClass.High) && !GamePriority.CanPromotePriority(ProcessPriorityClass.RealTime);
             results.Add((gamePriorityPolicy ? "PASS" : "FAIL") + " | game priority boost policy | only Normal or BelowNormal can be temporarily raised; elevated and Idle priorities remain unchanged");
             string priorityRoundTrip = VerifyGamePriorityRoundTrip();
             results.Add(priorityRoundTrip + " | native game priority round trip | exercises only the running self-test process");
-            bool powerPlanRestorePolicy = GameBoosterPage.ShouldRestorePowerPlan(new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"), new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")) &&
-                !GameBoosterPage.ShouldRestorePowerPlan(new Guid("381b4222-f694-41f0-9685-ff5bb260df2e"), new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"));
+            bool powerPlanRestorePolicy = GamePowerPlan.ShouldRestorePowerPlan(new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"), new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")) &&
+                !GamePowerPlan.ShouldRestorePowerPlan(new Guid("381b4222-f694-41f0-9685-ff5bb260df2e"), new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"));
             results.Add((powerPlanRestorePolicy ? "PASS" : "FAIL") + " | temporary game power plan restore policy | restores only while the app's temporary plan is still active, preserving a user-changed plan");
             Guid originalScheme = new Guid("381b4222-f694-41f0-9685-ff5bb260df2e");
-            bool powerRecoveryRecord = GameBoosterPage.ParsePowerRecovery(originalScheme.ToString("D")) == originalScheme &&
-                GameBoosterPage.ParsePowerRecovery("unknown") == null &&
-                GameBoosterPage.ParsePowerRecovery("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") == null &&
-                GameBoosterPage.ParsePowerRecovery(Guid.Empty.ToString("D")) == null;
+            bool powerRecoveryRecord = GamePowerPlan.ParsePowerRecovery(originalScheme.ToString("D")) == originalScheme &&
+                GamePowerPlan.ParsePowerRecovery("unknown") == null &&
+                GamePowerPlan.ParsePowerRecovery("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") == null &&
+                GamePowerPlan.ParsePowerRecovery(Guid.Empty.ToString("D")) == null;
             results.Add((powerRecoveryRecord ? "PASS" : "FAIL") + " | game power plan recovery record | reads a saved previous plan and rejects invalid or temporary plan values");
             string[] boosterTabNames = Enum.GetValues(typeof(AppLanguage)).Cast<AppLanguage>().Select(delegate(AppLanguage value) { return Localization.Get(value, "GameBoosterTab"); }).ToArray();
             bool boosterNavigationLocalized = boosterTabNames.Length == 7 && boosterTabNames.All(delegate(string value) { return !String.IsNullOrWhiteSpace(value); }) && boosterTabNames.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 7;

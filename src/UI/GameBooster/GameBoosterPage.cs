@@ -15,10 +15,18 @@ using Microsoft.Win32.SafeHandles;
 namespace NetworkMonitorApp
 {
     internal sealed partial class GameBoosterPage : LiquidBackdropPanel
-    {
-        private const string Key = @"HKEY_CURRENT_USER\Software\NetworkSystemMonitor\GameBooster";
-        private static readonly string PowerRecoveryValue = "PreviousPowerScheme." + Environment.MachineName;
-        private static readonly Guid HighPerformanceScheme = new Guid("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+    {        private readonly IGameSettings settings;
+        private readonly IGameRuntime runtime;
+        private readonly IGameProcesses discovery;
+        private readonly IGamePriority processes;
+        private readonly IGamePower supply;
+        private readonly GamePowerPlan powerPlan;
+        private readonly GamePriority priorityBoost;
+        private readonly GameProfiles catalog;
+        private readonly GamePeaks peaks = new GamePeaks();
+        private readonly BenchmarkHistory history;
+        private readonly BenchmarkSummary comparison;
+        private List<string> profiles { get { return catalog.Items; } }
         private readonly Timer timer = new Timer { Interval = 3000 };
         private readonly GlassButton choose = new GlassButton();
         private readonly GlassButton launch = new GlassButton();
@@ -35,9 +43,6 @@ namespace NetworkMonitorApp
         private readonly ToolTip boostPowerPlanTip = new ToolTip();
         private readonly Label title = new Label(), subtitle = new Label(), profile = new Label(), status = new Label(), report = new Label(), note = new Label();
         private readonly Label benchmarkTitle = new Label(), benchmarkHelp = new Label(), benchmarkSummary = new Label();
-        private readonly Stopwatch duration = new Stopwatch();
-        private readonly List<string> profiles = new List<string>();
-        private readonly Dictionary<string, string> profileNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string[]> runtimePaths = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         private string path, lastName, sessionExecutable;
         private int trackedProcessId;
@@ -45,8 +50,6 @@ namespace NetworkMonitorApp
         private bool scanningGames;
         private int profileRevision;
         private TimeSpan lastDuration;
-        private DateTimeOffset sessionStarted;
-        private double? cpuPeak, gpuPeak, ramPeak, gatewayPeak, internetPeak;
         private double? averageFps, p95FrameTimeMs;
         private long capturedFrames;
         private string frameCaptureStatus;
@@ -55,23 +58,33 @@ namespace NetworkMonitorApp
         private PresentMonCapture frameCapture;
         private PresentMonCapture benchmarkCapture;
         private BenchmarkConfiguration benchmarkConfiguration;
-        private BenchmarkMode? benchmarkModeOverride;
-        private bool resumePriorityBoost, resumePowerBoost, comparisonExpanded;
-        private string benchmarkPath;
+        private readonly BenchmarkBoost benchmarkBoost;
+        private bool comparisonExpanded;
         private string benchmarkFeedback;
-        private readonly List<GameBenchmarkRun> benchmarkRuns = new List<GameBenchmarkRun>();
-        private SafeProcessHandle priorityBoostHandle;
-        private ProcessPriorityClass originalPriority;
-        private string priorityBoostStatus;
-        private Guid? originalPowerScheme;
-        private bool powerRestorePending;
-        private string powerPlanBoostStatus;
         private AppLanguage language;
         internal bool Active { get; private set; }
         internal event Action<bool> GameSessionChanged;
 
         internal GameBoosterPage(bool enableSessionMonitoring)
+            : this(enableSessionMonitoring, new GameSettings(), new GameRuntime(), new GameProcesses(),
+                new WindowsGamePriority(), new WindowsGamePower())
         {
+        }
+
+        internal GameBoosterPage(bool enableSessionMonitoring, IGameSettings settings, IGameRuntime runtime,
+            IGameProcesses discovery, IGamePriority processes, IGamePower supply)
+        {
+            this.settings = settings;
+            this.runtime = runtime;
+            this.discovery = discovery;
+            this.processes = processes;
+            this.supply = supply;
+            powerPlan = new GamePowerPlan(supply, settings, T);
+            priorityBoost = new GamePriority(processes, T);
+            benchmarkBoost = new BenchmarkBoost(priorityBoost, powerPlan);
+            catalog = new GameProfiles(settings);
+            history = new BenchmarkHistory(settings);
+            comparison = new BenchmarkSummary(history, T);
             Dock = DockStyle.Fill;
             AutoScroll = true;
             var content = new Panel { Name = "GameBoosterContent", Dock = DockStyle.Top, BackColor = LiquidGlassTheme.Window };
@@ -90,31 +103,31 @@ namespace NetworkMonitorApp
             benchmarkButton.ForeColor = Color.FromArgb(9, 15, 24);
             profileCard.Controls.Add(profile); profileCard.Controls.Add(gameSelector); profileCard.Controls.Add(choose); profileCard.Controls.Add(launch); profileCard.Controls.Add(remove);
             remove.Name = "RemoveGameProfile";
-            boostPriority.Location = new Point(20, 143); boostPriority.Size = new Size(600, 24); boostPriority.AutoSize = false; boostPriority.Checked = ReadPriorityBoostSetting(); boostPriority.Font = new Font("Segoe UI", 8.5F); boostPriority.ForeColor = LiquidGlassTheme.Text; boostPriority.BackColor = Color.FromArgb(255, 25, 38, 57); boostPriority.Cursor = Cursors.Hand;
+            boostPriority.Location = new Point(20, 143); boostPriority.Size = new Size(600, 24); boostPriority.AutoSize = false; boostPriority.Checked = catalog.ReadPriorityBoostSetting(); boostPriority.Font = new Font("Segoe UI", 8.5F); boostPriority.ForeColor = LiquidGlassTheme.Text; boostPriority.BackColor = Color.FromArgb(255, 25, 38, 57); boostPriority.Cursor = Cursors.Hand;
             profileCard.Controls.Add(boostPriority);
-            boostPowerPlan.Location = new Point(20, 168); boostPowerPlan.Size = new Size(600, 24); boostPowerPlan.AutoSize = false; boostPowerPlan.Checked = ReadPowerPlanSetting(); boostPowerPlan.Font = new Font("Segoe UI", 8.5F); boostPowerPlan.ForeColor = LiquidGlassTheme.Text; boostPowerPlan.BackColor = Color.FromArgb(255, 25, 38, 57); boostPowerPlan.Cursor = Cursors.Hand;
+            boostPowerPlan.Location = new Point(20, 168); boostPowerPlan.Size = new Size(600, 24); boostPowerPlan.AutoSize = false; boostPowerPlan.Checked = catalog.ReadPowerPlanSetting(); boostPowerPlan.Font = new Font("Segoe UI", 8.5F); boostPowerPlan.ForeColor = LiquidGlassTheme.Text; boostPowerPlan.BackColor = Color.FromArgb(255, 25, 38, 57); boostPowerPlan.Cursor = Cursors.Hand;
             profileCard.Controls.Add(boostPowerPlan);
             boostPriorityTip.AutoPopDelay = 12000; boostPriorityTip.InitialDelay = 400; boostPriorityTip.ReshowDelay = 200;
             boostPriority.CheckedChanged += delegate
             {
-                try { Registry.SetValue(Key, "TemporaryAboveNormalPriority", boostPriority.Checked ? 1 : 0, RegistryValueKind.DWord); }
-                catch (Exception ex) { priorityBoostStatus = ex.Message; }
+                try { settings.Write("TemporaryAboveNormalPriority", boostPriority.Checked ? 1 : 0, RegistryValueKind.DWord); }
+                catch (Exception ex) { priorityBoost.Status = ex.Message; }
                 if (Active)
                 {
-                    if (boostPriority.Checked) ApplyGamePriority(trackedProcessId);
-                    else RestoreGamePriority();
+                    if (boostPriority.Checked) priorityBoost.Apply(trackedProcessId, WantsGamePriority, sessionExecutable);
+                    else priorityBoost.Restore();
                 }
                 if (Visible) Render();
             };
             boostPowerPlanTip.AutoPopDelay = 12000; boostPowerPlanTip.InitialDelay = 400; boostPowerPlanTip.ReshowDelay = 200;
             boostPowerPlan.CheckedChanged += delegate
             {
-                try { Registry.SetValue(Key, "TemporaryHighPerformancePlan", boostPowerPlan.Checked ? 1 : 0, RegistryValueKind.DWord); }
-                catch (Exception ex) { powerPlanBoostStatus = ex.Message; }
+                try { settings.Write("TemporaryHighPerformancePlan", boostPowerPlan.Checked ? 1 : 0, RegistryValueKind.DWord); }
+                catch (Exception ex) { powerPlan.Status = ex.Message; }
                 if (Active)
                 {
-                    if (boostPowerPlan.Checked) ApplyGamePowerPlan();
-                    else RestoreGamePowerPlan();
+                    if (boostPowerPlan.Checked) powerPlan.Apply(WantsGamePowerPlan);
+                    else powerPlan.Restore();
                 }
                 if (Visible) Render();
             };
@@ -211,8 +224,8 @@ namespace NetworkMonitorApp
             };
             launch.Click += delegate
             {
-                if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) { status.Text = T("Select an installed game executable first", "Alege mai întâi executabilul unui joc instalat", "Sélectionnez d'abord l'exécutable d'un jeu installé", "Selecciona primero el ejecutable de un juego instalado", "Seleziona prima l'eseguibile di un gioco installato", "Wähle zuerst die ausführbare Datei eines installierten Spiels", "Selecione primeiro o executável de um jogo instalado"); return; }
-                try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) }); }
+                if (String.IsNullOrWhiteSpace(path) || !runtime.Exists(path)) { status.Text = T("Select an installed game executable first", "Alege mai întâi executabilul unui joc instalat", "Sélectionnez d'abord l'exécutable d'un jeu installé", "Selecciona primero el ejecutable de un juego instalado", "Seleziona prima l'eseguibile di un gioco installato", "Wähle zuerst die ausführbare Datei eines installierten Spiels", "Selecione primeiro o executável de um jogo instalado"); return; }
+                try { runtime.Launch(path); }
                 catch (Exception ex) { status.Text = ex.Message; }
             };
             remove.Click += delegate { RemoveSelectedProfile(); };
@@ -223,34 +236,13 @@ namespace NetworkMonitorApp
                 path = selected == null ? null : selected.Path;
                 if (Visible) Render();
             };
-            try
-            {
-                string[] saved = Registry.GetValue(Key, "Executables", null) as string[];
-                profiles.AddRange(NormalizeProfiles(saved));
-                string[] names = Registry.GetValue(Key, "ProfileDisplayNames", null) as string[];
-                foreach (string entry in names ?? new string[0])
-                {
-                    int separator = entry.IndexOf('\t');
-                    if (separator <= 0 || separator == entry.Length - 1) continue;
-                    string savedPath = entry.Substring(0, separator);
-                    if (profiles.Exists(value => Matches(value, savedPath)))
-                        profileNames[savedPath] = entry.Substring(separator + 1);
-                }
-                if (profiles.Count == 0)
-                {
-                    string legacy = Registry.GetValue(Key, "Executable", "") as string;
-                    profiles.AddRange(NormalizeProfiles(new[] { legacy }));
-                    if (profiles.Count > 0 && enableSessionMonitoring) SaveProfiles();
-                }
-            }
-            catch (Exception ex) { if (!IsRegistryError(ex)) throw; }
+            catalog.Load(enableSessionMonitoring);
             RefreshSelector(profiles.Count > 0 ? profiles[0] : null);
             timer.Tick += delegate { Poll(); };
             if (enableSessionMonitoring)
             {
-                originalPowerScheme = ReadPowerRecovery();
-                powerRestorePending = originalPowerScheme.HasValue;
-                Poll(!powerRestorePending);
+                powerPlan.Recover();
+                Poll(!powerPlan.Pending);
             }
         }
 
@@ -258,9 +250,9 @@ namespace NetworkMonitorApp
         {
             if (disposing)
             {
-                RestoreGamePowerPlan();
-                RestoreGamePriority();
-                ClearPriorityRestoreState();
+                powerPlan.Restore();
+                priorityBoost.Restore();
+                priorityBoost.ClearPriorityRestoreState();
                 timer.Stop();
                 timer.Dispose();
                 boostPriorityTip.Dispose();

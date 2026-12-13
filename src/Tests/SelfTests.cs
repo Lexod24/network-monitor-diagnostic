@@ -31,6 +31,7 @@ namespace NetworkMonitorApp
             TestCleanupAndProcessSafety(results);
             TestSystemAndWidget(results);
             TestGameProfilesAndBenchmarks(results);
+            TestGameLogic(results);
             TestWorkspaceAndMaintenance(results);
             TestNetworkTelemetry(results);
             TestConnectionDiagnosis(results);
