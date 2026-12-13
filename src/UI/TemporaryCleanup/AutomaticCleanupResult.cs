@@ -15,6 +15,7 @@ namespace NetworkMonitorApp
     internal sealed class AutomaticCleanupResult
     {
         internal int DeletedFiles;
+        internal int Skipped;
         internal int SkippedBrowserCategories;
     }
 }
