@@ -29,15 +29,18 @@ namespace NetworkMonitorApp
 
         internal static ProbeResult Execute(string address)
         {
+            return Execute(address, SystemProbeIO.Instance);
+        }
+
+        internal static ProbeResult Execute(string address, IProbeIO io)
+        {
             try
             {
-                using (Ping ping = new Ping())
-                {
-                    PingReply reply = ping.Send(address, TimeoutMs);
-                    if (reply.Status == IPStatus.Success)
-                        return new ProbeResult { Status = "Success", LatencyMs = reply.RoundtripTime };
-                    return new ProbeResult { Status = reply.Status.ToString(), LatencyMs = null };
-                }
+                long elapsed;
+                IPStatus status = io.Send(address, TimeoutMs, out elapsed);
+                if (status == IPStatus.Success)
+                    return new ProbeResult { Status = "Success", LatencyMs = elapsed };
+                return new ProbeResult { Status = status.ToString(), LatencyMs = null };
             }
             catch
             {

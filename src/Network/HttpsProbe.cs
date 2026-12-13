@@ -29,6 +29,11 @@ namespace NetworkMonitorApp
 
         internal static ProbeResult Execute(string url)
         {
+            return Execute(url, SystemProbeIO.Instance);
+        }
+
+        internal static ProbeResult Execute(string url, IProbeIO io)
+        {
             Stopwatch watch = Stopwatch.StartNew();
             HttpWebRequest request = null;
             bool usedProxy = false;
@@ -40,8 +45,8 @@ namespace NetworkMonitorApp
                 request.ReadWriteTimeout = TimeoutMs;
                 request.AllowAutoRedirect = false;
                 request.UserAgent = "Windows-Network-Monitor/1.0";
-                usedProxy = IsUsingProxy(request.Proxy, new Uri(url));
-                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                usedProxy = IsUsingProxy(io.Proxy(request), new Uri(url));
+                using (HttpWebResponse response = io.Receive(request))
                 {
                     string status = ClassifyHttpsResponse(url, response);
                     watch.Stop();

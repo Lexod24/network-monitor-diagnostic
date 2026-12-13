@@ -36,6 +36,11 @@ namespace NetworkMonitorApp
 
         internal static List<ProbeResult> Execute()
         {
+            return Execute(SystemProbeIO.Instance);
+        }
+
+        internal static List<ProbeResult> Execute(IProbeIO io)
+        {
             Task<ProbeResult>[] tasks = DnsProbeHosts.Select(delegate(string host)
             {
                 return Task.Factory.StartNew(delegate
@@ -43,7 +48,7 @@ namespace NetworkMonitorApp
                     Stopwatch watch = Stopwatch.StartNew();
                     try
                     {
-                        IPAddress[] addresses = Dns.GetHostAddresses(host);
+                        IPAddress[] addresses = io.Resolve(host);
                         return new ProbeResult { Status = addresses != null && addresses.Length > 0 ? "Success" : "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds };
                     }
                     catch { return new ProbeResult { Status = "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds }; }
