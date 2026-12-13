@@ -5,7 +5,6 @@ using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Management;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -22,10 +21,10 @@ namespace NetworkMonitorApp
             {
                 try
                 {
-                    double? cpu = ReadCpuUsage(), gpu = ReadGpuUsage();
+                    double? cpu = usage.ReadCpuUsage(), gpu = usage.ReadGpuUsage();
                     List<HardwareAlert> diskAlerts = new List<HardwareAlert>();
-                    List<DriveMetric> drives = BuildDriveSummary(requestedLanguage, diskAlerts);
-                    string config = BuildConfiguration(requestedLanguage);
+                    List<DriveMetric> drives = driveReader.BuildDriveSummary(requestedLanguage, diskAlerts);
+                    string config = configuration.BuildConfiguration(requestedLanguage);
                     if (IsDisposed || !IsHandleCreated)
                     {
                         Interlocked.Exchange(ref refreshInProgress, 0);
@@ -44,7 +43,7 @@ namespace NetworkMonitorApp
                                 latestDrives = drives;
                                 latestConfiguration = config;
                                 latestHardwareError = null;
-                                latestHardwareUpdate = DateTime.Now;
+                                latestHardwareUpdate = clock.Now;
                                 hasHardwareSnapshot = true;
                                 UpdateNotificationTooltip(cpu, gpu);
                                 Action<double?, double?> usageUpdated = UsageUpdated;
@@ -103,8 +102,8 @@ namespace NetworkMonitorApp
             }
             if (!hasHardwareSnapshot) return;
 
-            cpuValue.Text = FormatPercent(currentCpuUsage);
-            gpuValue.Text = FormatPercent(currentGpuUsage);
+            cpuValue.Text = HardwareText.FormatPercent(currentCpuUsage);
+            gpuValue.Text = HardwareText.FormatPercent(currentGpuUsage);
             cpuUsageBar.SetValue(currentCpuUsage);
             gpuUsageBar.SetValue(currentGpuUsage);
             int previousDriveCount = diskValue.DriveCount;
@@ -114,7 +113,7 @@ namespace NetworkMonitorApp
             int availableConfigWidth = Math.Max(320, ClientSize.Width - 48 - (VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0) - 24);
             configurationHeight = configValue.PreferredHeight(availableConfigWidth) + 24;
             if (previousDriveCount != diskValue.DriveCount || configurationHeight != configSurface.Height) ArrangeLayout();
-            statusValue.Text = Localization.Pair(language, "Automatically updated ", "Actualizat automat ") + latestHardwareUpdate.ToString("HH:mm:ss", CultureInfo.CurrentCulture);
+            statusValue.Text = HardwareText.Updated(language, latestHardwareUpdate);
             hardwareUiNeedsRefresh = false;
         }
 
@@ -122,8 +121,8 @@ namespace NetworkMonitorApp
         {
             if (notifications == null) return;
             int? ram = memoryPage.CurrentUsagePercent;
-            string text = "CPU " + FormatPercent(cpu) + " · GPU " + FormatPercent(gpu) + " · RAM " + (ram.HasValue ? ram.Value.ToString(CultureInfo.CurrentCulture) + "%" : "—");
-            try { notifications.Text = text.Length > 63 ? text.Substring(0, 63) : text; }
+            string text = HardwareText.Tooltip(cpu, gpu, ram);
+            try { notifications.Text = text; }
             catch { }
         }
     }

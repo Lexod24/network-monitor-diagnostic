@@ -30,6 +30,7 @@ namespace NetworkMonitorApp
             List<string> results = new List<string>();
             TestCleanupAndProcessSafety(results);
             TestSystemAndWidget(results);
+            TestHardwareLogic(results);
             TestGameProfilesAndBenchmarks(results);
             TestWorkspaceAndMaintenance(results);
             TestNetworkTelemetry(results);
