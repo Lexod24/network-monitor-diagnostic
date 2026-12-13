@@ -169,8 +169,42 @@ namespace NetworkMonitorApp
             }
         }
 
+        private static void TestCleanupDirectoryAttributes(List<string> results)
+        {
+            using (var box = new CleanupSandbox(results))
+            {
+                box.Folder(box.Root);
+                string hidden = Path.Combine(box.Root, "first");
+                string system = Path.Combine(box.Root, "second");
+                string normal = Path.Combine(box.Root, "third");
+                box.Folder(hidden);
+                box.Folder(system);
+                box.Folder(normal);
+                var first = box.Create(hidden, "eligible.tmp");
+                var second = box.Create(system, "eligible.tmp");
+                var third = box.Create(normal, "eligible.tmp");
+                try
+                {
+                    File.SetAttributes(hidden, FileAttributes.Hidden);
+                    File.SetAttributes(system, FileAttributes.System);
+                    var files = new List<CleanupFileCandidate>();
+                    new CleanupScanner(new WindowsCleanupStorage(), box.Runtime)
+                        .ScanDirectory(box.Root, box.Root, box.Cutoff, files);
+                    box.Check(!files.Any(f => f.Path == first.Path), "folder scan skips Hidden directory");
+                    box.Check(!files.Any(f => f.Path == second.Path), "folder scan skips System directory");
+                    box.Check(files.Count(f => f.Path == third.Path) == 1, "folder scan includes normal sibling once");
+                }
+                finally
+                {
+                    File.SetAttributes(hidden, FileAttributes.Normal);
+                    File.SetAttributes(system, FileAttributes.Normal);
+                }
+            }
+        }
+
         private static void TestCleanupBoundaries(List<string> results)
         {
+            TestCleanupDirectoryAttributes(results);
             using (var box = new CleanupSandbox(results))
             {
                 box.Folder(box.Root);
