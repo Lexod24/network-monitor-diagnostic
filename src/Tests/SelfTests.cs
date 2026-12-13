@@ -37,6 +37,7 @@ namespace NetworkMonitorApp
             TestReportsAndUpdates(results);
             TestAiIntegration(results);
             TestConnectionHistoryAndAlerts(results);
+            TestLocalizationRules(results);
             TestSpeedTestAndDashboard(results);
             string text = String.Join(Environment.NewLine, results.ToArray());
             if (!String.IsNullOrWhiteSpace(outputPath))

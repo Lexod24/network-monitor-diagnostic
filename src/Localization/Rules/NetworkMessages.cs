@@ -1,12 +1,11 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 
 namespace NetworkMonitorApp
 {
-    internal static partial class Localization
+    internal static class NetworkMessages
     {
-        public static string Event(AppLanguage language, string code)
+        internal static string Event(AppLanguage language, string code)
         {
             bool ro = language == AppLanguage.Romanian;
             string count = "";
@@ -49,21 +48,21 @@ namespace NetworkMonitorApp
                 case "WindowsEventAccessDenied": return ro ? "Jurnalele Windows: acces refuzat de Windows pentru cel puțin un jurnal; probele active au continuat fără drepturi de administrator." : "Windows logs: Windows denied access to at least one channel; active probes continued without administrator rights.";
                 case "WindowsEventAccessUnavailable": return ro ? "Jurnalele Windows: jurnale dezactivate, lipsă sau indisponibile; probele active au continuat." : "Windows logs: channels were disabled, missing, or unavailable; active probes continued.";
                 case "WindowsEventAccessReadable": return ro ? "Jurnalele Windows: cel puțin un canal permis a fost citit cu drepturile utilizatorului curent." : "Windows logs: at least one permitted channel was read with current-user permissions.";
-                case "ProbeError": return Localization.Get(language, "ProbeError");
+                case "ProbeError": return TranslationLookup.Get(language, "ProbeError");
                 default: return code;
             }
         }
 
-        public static string Status(AppLanguage language, string status)
+        internal static string Status(AppLanguage language, string status)
         {
             bool ro = language == AppLanguage.Romanian;
-            if (status == "Connected") return Get(language, "Connected");
-            if (status == "Disconnected") return Get(language, "Disconnected");
-            if (status == "Unavailable" || status == "NoGateway") return Get(language, "Unavailable");
-            if (status == "OK") return Get(language, "OK");
-            if (status == "Degraded") return Get(language, "Degraded");
+            if (status == "Connected") return TranslationLookup.Get(language, "Connected");
+            if (status == "Disconnected") return TranslationLookup.Get(language, "Disconnected");
+            if (status == "Unavailable" || status == "NoGateway") return TranslationLookup.Get(language, "Unavailable");
+            if (status == "OK") return TranslationLookup.Get(language, "OK");
+            if (status == "Degraded") return TranslationLookup.Get(language, "Degraded");
             if (status == "Outage") return ro ? "Intrerupere suspectata" : "Outage suspected";
-            if (status == "OutageSuspected") return Get(language, "OutageSuspected");
+            if (status == "OutageSuspected") return TranslationLookup.Get(language, "OutageSuspected");
             if (status == "AllFailed") return ro ? "Toate probele au esuat" : "All probes failed";
             if (status == "Partial") return ro ? "Raspuns partial" : "Partial response";
             if (status == "Success") return ro ? "Reusit" : "Success";

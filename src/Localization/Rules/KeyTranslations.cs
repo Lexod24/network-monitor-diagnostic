@@ -1,12 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 
 namespace NetworkMonitorApp
 {
-    internal static partial class Localization
+    internal static class KeyTranslations
     {
-        private static Dictionary<string, string[]> Translations
+        internal static Dictionary<string, string[]> Translations
         {
             get
             {

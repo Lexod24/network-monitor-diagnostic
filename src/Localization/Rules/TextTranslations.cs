@@ -1,12 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 
 namespace NetworkMonitorApp
 {
-    internal static partial class Localization
+    internal static class TextTranslations
     {
-        private static Dictionary<string, string[]> EnglishTextTranslations
+        internal static Dictionary<string, string[]> EnglishTextTranslations
         {
             get { return new Dictionary<string, string[]>(StringComparer.Ordinal)
             {
