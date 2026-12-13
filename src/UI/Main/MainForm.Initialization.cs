@@ -26,11 +26,25 @@ namespace NetworkMonitorApp
     internal sealed partial class MainForm
     {
         public MainForm(bool enableGameBoosterMonitoring = true)
+            : this(enableGameBoosterMonitoring, new WindowsSampleSource(), new WindowsReportStorage(),
+                new WindowsAnalysisClient(), new WindowsPreferences(), new WindowsUpdates(), new WindowsRouteProbe())
         {
-            language = ApplicationPreferences.LoadPreferredLanguage();
+        }
+
+        internal MainForm(bool enableGameBoosterMonitoring, ISampleSource source, IReportStorage storage,
+            IAnalysisClient ai, IMonitorPreferences preferences, IMonitorUpdates updates, IRouteProbe routeProbe)
+        {
+            this.ai = ai;
+            this.preferences = preferences;
+            this.updates = updates;
+            this.routeProbe = routeProbe;
+            session = new MonitoringSession(source);
+            reportFiles = new ReportFiles(storage);
+            reportText = new SessionReportText(session);
+            language = preferences.LoadPreferredLanguage();
             GlassMessageDialog.SetLanguage(language);
-            ApplicationPreferences.EnsureDefaultStartupSetting();
-            connectionAlertsEnabled = ApplicationPreferences.IsConnectionAlertsEnabled();
+            preferences.EnsureDefaultStartupSetting();
+            connectionAlertsEnabled = preferences.IsConnectionAlertsEnabled();
             try { this.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch { }
             Text = Localization.Get(language, "AppTitle") + " · v" + AppVersion.Current;
@@ -420,7 +434,7 @@ namespace NetworkMonitorApp
 
             footerLabel.Text = Localization.Get(language, "Footer") + " · v" + AppVersion.Current;
             aiStatusLabel.Text = Localization.Get(language, CurrentAiStatusKey());
-            disconnectAiButton.Enabled = ChatGptPlanClient.IsConnected;
+            disconnectAiButton.Enabled = ai.Connected;
             ApplyLanguage();
             GlassMessageDialog.SetLanguage(language);
             LiquidGlassTheme.ApplyTree(this, startStopButton);

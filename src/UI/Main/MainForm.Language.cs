@@ -28,15 +28,9 @@ namespace NetworkMonitorApp
         private void LanguageChanged(object sender, EventArgs e)
         {
             if (deferLanguageChange) return;
-            language = LanguageFromIndex(languageSelector.SelectedIndex);
+            language = MonitorLabels.LanguageFromIndex(languageSelector.SelectedIndex);
             GlassMessageDialog.SetLanguage(language);
             ApplyLanguage();
-        }
-
-        private static AppLanguage LanguageFromIndex(int index)
-        {
-            AppLanguage[] languages = new[] { AppLanguage.English, AppLanguage.Romanian, AppLanguage.French, AppLanguage.Spanish, AppLanguage.Italian, AppLanguage.German, AppLanguage.Portuguese };
-            return index >= 0 && index < languages.Length ? languages[index] : AppLanguage.English;
         }
 
         private static void PopulateLanguageOptions(GlassComboBox selector, AppLanguage displayLanguage)
@@ -65,8 +59,7 @@ namespace NetworkMonitorApp
 
         private void ApplyLanguage()
         {
-            List<Sample> copy;
-            lock (samplesGate) copy = new List<Sample>(samples);
+            List<Sample> copy = this.session.Snapshot();
             Sample latest = copy.Count == 0 ? null : copy[copy.Count - 1];
 
             Text = Localization.Get(language, "AppTitle") + " · v" + AppVersion.Current;
@@ -89,7 +82,7 @@ namespace NetworkMonitorApp
             disconnectAiButton.Text = Localization.Get(language, "DisconnectChatGPT");
             aiStatusLabel.Text = Localization.Get(language, aiSignInInProgress ? "AISigningIn" : aiDisconnectInProgress ? "AIDisconnecting" : aiAnalysisInProgress ? "AIAnalyzingStatus" : CurrentAiStatusKey());
             aiButton.Enabled = !aiSignInInProgress && !aiDisconnectInProgress;
-            disconnectAiButton.Enabled = ChatGptPlanClient.IsConnected && !aiSignInInProgress && !aiDisconnectInProgress;
+            disconnectAiButton.Enabled = ai.Connected && !aiSignInInProgress && !aiDisconnectInProgress;
             updateProgress.Render(language, updateProgressStage, updateProgressVersion);
             if (routeTraceInProgress) statusLabel.Text = Localization.Get(language, "RouteTraceRunning");
             else if (reportPreparing) statusLabel.Text = Localization.Get(language, "Stopping");
@@ -158,7 +151,7 @@ namespace NetworkMonitorApp
             grid.Columns[7].HeaderText = Localization.Get(language, "State");
             grid.Columns[8].HeaderText = Localization.Get(language, "Events");
             RebuildSampleGrid(copy);
-            if (samples.Count == 0)
+            if (session.Empty)
             {
                 ResetMetrics();
                 diagnosisBox.Text = Localization.Get(language, "InitialDiagnosis") + Environment.NewLine + Environment.NewLine + Localization.Get(language, "AIDataNotice");
@@ -167,7 +160,7 @@ namespace NetworkMonitorApp
             {
                 UpdateMetricValues(copy[copy.Count - 1]);
                 if (reportPreparing) diagnosisBox.Text = Localization.Get(language, "ReportPreparing");
-                else if (reportReady) diagnosisBox.Text = BuildLocalizedLocalReport(copy);
+                else if (reportReady) diagnosisBox.Text = reportText.BuildLocalizedLocalReport(copy, language);
                 else if (!monitoring) diagnosisBox.Text = DiagnosticEngine.Analyze(copy, language) + Environment.NewLine + Environment.NewLine +
                     Localization.Get(language, "AIDataNotice");
             }

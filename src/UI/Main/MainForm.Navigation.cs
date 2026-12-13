@@ -128,8 +128,7 @@ namespace NetworkMonitorApp
         private void SynchronizeMonitorView()
         {
             if (!monitorPage.Visible) return;
-            List<Sample> snapshot;
-            lock (samplesGate) snapshot = new List<Sample>(samples);
+            List<Sample> snapshot = this.session.Snapshot();
             if (snapshot.Count == 0) return;
 
             Sample latest = snapshot[snapshot.Count - 1];

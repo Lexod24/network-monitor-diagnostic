@@ -52,14 +52,8 @@ namespace NetworkMonitorApp
                     if (!resumeMonitoring) return true;
                     if (timer != null) timer.Change(Timeout.Infinite, Timeout.Infinite);
                     statusLabel.Text = Localization.Get(language, "LoadPreparing");
-                    int wait = 0;
-                    while (Interlocked.CompareExchange(ref sampling, 0, 0) != 0 && wait < 30000)
-                    {
-                        await Task.Delay(100);
-                        wait += 100;
-                    }
-                    if (Interlocked.CompareExchange(ref sampling, 0, 0) != 0 || IsDisposed) return false;
-                    lock (samplesGate) loadLatencyMarkers.Add(new LoadLatencySessionMarker { Timestamp = DateTimeOffset.Now, Kind = "start", Outcome = "running" });
+                    if (!await samplingWait.BeforeLoadTest(delegate { return session.Busy; }) || IsDisposed) return false;
+                    session.Mark("start", "running");
                     sessionMarkerStarted = true;
                     return true;
                 };
@@ -79,7 +73,7 @@ namespace NetworkMonitorApp
             {
                 if (resumeMonitoring && sessionMarkerStarted)
                 {
-                    lock (samplesGate) loadLatencyMarkers.Add(new LoadLatencySessionMarker { Timestamp = DateTimeOffset.Now, Kind = "end", Outcome = outcome });
+                    session.Mark("end", outcome);
                 }
                 if (resumeMonitoring && monitoring && timer != null) timer.Change(5000, 5000);
                 loadLatencyInProgress = false;
@@ -93,7 +87,7 @@ namespace NetworkMonitorApp
                     openLogsButton.Enabled = true;
                     aiSettingsButton.Enabled = true;
                     aiButton.Enabled = !aiSignInInProgress && !aiDisconnectInProgress;
-                    disconnectAiButton.Enabled = ChatGptPlanClient.IsConnected && !aiSignInInProgress && !aiDisconnectInProgress;
+                    disconnectAiButton.Enabled = ai.Connected && !aiSignInInProgress && !aiDisconnectInProgress;
                     languageSelector.Enabled = true;
                     monitorViewButton.Enabled = true;
                     reportViewButton.Enabled = true;
@@ -114,7 +108,7 @@ namespace NetworkMonitorApp
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string result;
-                try { result = RouteTrace.Run(language); }
+                try { result = routeProbe.Run(language); }
                 catch (Exception) { result = Localization.Get(language, "RouteTraceError"); }
                 SafeBeginInvoke(delegate
                 {

@@ -27,7 +27,7 @@ namespace NetworkMonitorApp
     {
         private void MainFormClosing(object sender, FormClosingEventArgs e)
         {
-            if (!exitCleanupCompleted && ApplicationPreferences.IsAutomaticCleanupOnExitEnabled())
+            if (!exitCleanupCompleted && preferences.IsAutomaticCleanupOnExitEnabled())
             {
                 e.Cancel = true;
                 if (exitCleanupInProgress) return;
@@ -74,10 +74,10 @@ namespace NetworkMonitorApp
             Panel body = new Panel { Dock = DockStyle.Fill, BackColor = LiquidGlassTheme.Window, Margin = Padding.Empty };
             Panel accent = new Panel { BackColor = LiquidGlassTheme.Good, Location = new Point(0, 0), Size = new Size(3, 150), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left };
             Label eyebrow = new Label { Text = Localization.Pair(language, "SYSTEM TASK", "SARCINĂ DE SISTEM"), Location = new Point(24, 12), Size = new Size(450, 16), ForeColor = LiquidGlassTheme.Good, BackColor = LiquidGlassTheme.Window, Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold) };
-            Label heading = new Label { Text = GetExitCleanupText("title"), Location = new Point(24, 31), Size = new Size(460, 28), ForeColor = LiquidGlassTheme.Text, BackColor = LiquidGlassTheme.Window, Font = new Font("Segoe UI Semibold", 14F, FontStyle.Bold), AutoEllipsis = true };
-            Label message = new Label { Text = GetExitCleanupText("working"), Location = new Point(25, 68), Size = new Size(470, 32), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = LiquidGlassTheme.Window, AutoEllipsis = true };
+            Label heading = new Label { Text = MonitorLabels.ExitText(language, "title"), Location = new Point(24, 31), Size = new Size(460, 28), ForeColor = LiquidGlassTheme.Text, BackColor = LiquidGlassTheme.Window, Font = new Font("Segoe UI Semibold", 14F, FontStyle.Bold), AutoEllipsis = true };
+            Label message = new Label { Text = MonitorLabels.ExitText(language, "working"), Location = new Point(25, 68), Size = new Size(470, 32), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = LiquidGlassTheme.Window, AutoEllipsis = true };
             PearlProgressTrack bar = new PearlProgressTrack { Location = new Point(25, 106), Size = new Size(470, 16), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            Label privacy = new Label { Text = GetExitCleanupText("privacy"), Location = new Point(25, 128), Size = new Size(470, 16), ForeColor = LiquidGlassTheme.MutedText, BackColor = LiquidGlassTheme.Window, Font = new Font("Segoe UI", 8F), AutoEllipsis = true };
+            Label privacy = new Label { Text = MonitorLabels.ExitText(language, "privacy"), Location = new Point(25, 128), Size = new Size(470, 16), ForeColor = LiquidGlassTheme.MutedText, BackColor = LiquidGlassTheme.Window, Font = new Font("Segoe UI", 8F), AutoEllipsis = true };
             body.Controls.Add(accent);
             body.Controls.Add(eyebrow);
             body.Controls.Add(heading);
@@ -86,7 +86,7 @@ namespace NetworkMonitorApp
             body.Controls.Add(privacy);
 
             Panel footer = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 9, 16, 9), BackColor = LiquidGlassTheme.WindowRaised, Margin = Padding.Empty };
-            GlassButton cancel = new GlassButton { Text = GetExitCleanupText("cancel"), Size = new Size(112, 38), CornerRadius = 14, BackColor = LiquidGlassTheme.GlassInset, Anchor = AnchorStyles.Right | AnchorStyles.Top };
+            GlassButton cancel = new GlassButton { Text = MonitorLabels.ExitText(language, "cancel"), Size = new Size(112, 38), CornerRadius = 14, BackColor = LiquidGlassTheme.GlassInset, Anchor = AnchorStyles.Right | AnchorStyles.Top };
             footer.Controls.Add(cancel);
             footer.Resize += delegate { cancel.Location = new Point(Math.Max(0, footer.ClientSize.Width - footer.Padding.Right - cancel.Width), (footer.ClientSize.Height - cancel.Height) / 2); };
 
@@ -97,13 +97,13 @@ namespace NetworkMonitorApp
             accent.BringToFront();
             CancellationTokenSource cancellation = new CancellationTokenSource();
             bool workerFinished = false;
-            cancel.AccessibleName = GetExitCleanupText("cancel");
+            cancel.AccessibleName = MonitorLabels.ExitText(language, "cancel");
             MethodInvoker requestCancellation = delegate
             {
                 if (workerFinished || cancellation.IsCancellationRequested) return;
                 cancel.Enabled = false;
                 close.Enabled = false;
-                message.Text = GetExitCleanupText("cancelling");
+                message.Text = MonitorLabels.ExitText(language, "cancelling");
                 cancellation.Cancel();
             };
             cancel.Click += delegate { requestCancellation(); };
@@ -124,7 +124,7 @@ namespace NetworkMonitorApp
                     cleanupPage.CleanAutomaticOnExit(cancellation.Token, delegate(string phase)
                     {
                         if (progress.IsDisposed || !progress.IsHandleCreated) return;
-                        string text = GetExitCleanupText(phase);
+                        string text = MonitorLabels.ExitText(language, phase);
                         try { progress.BeginInvoke((MethodInvoker)delegate { if (!progress.IsDisposed) message.Text = text; }); }
                         catch (InvalidOperationException) { }
                     });
@@ -151,23 +151,5 @@ namespace NetworkMonitorApp
             progress.Dispose();
         }
 
-        private string GetExitCleanupText(string key)
-        {
-            int index = key == "title" ? 0 : key == "working" ? 1 : key == "cancelling" ? 2 : key == "cancel" ? 3 : key == "user-temp" ? 4 : key == "browser-cache" ? 5 : key == "complete" ? 6 : key == "privacy" ? 7 : 3;
-            string english = new[] { "Automatic cleanup on exit", "Cleaning eligible temporary files…", "Stopping safely…", "Cancel", "Cleaning user temporary files…", "Checking browser temporary cache…", "Cleanup finished.", "Only eligible temporary files are removed." }[index];
-            string[] romanian = { "Curățare automată la închidere", "Se curăță fișierele temporare eligibile…", "Se oprește în siguranță…", "Anulează", "Se curăță fișierele temporare ale utilizatorului…", "Se verifică memoria cache temporară a browserului…", "Curățarea s-a încheiat.", "Sunt eliminate doar fișierele temporare eligibile." };
-            string[] french = { "Nettoyage automatique à la fermeture", "Nettoyage des fichiers temporaires concernés…", "Arrêt en toute sécurité…", "Annuler", "Nettoyage des fichiers temporaires utilisateur…", "Vérification du cache temporaire du navigateur…", "Nettoyage terminé.", "Seuls les fichiers temporaires éligibles sont supprimés." };
-            string[] spanish = { "Limpieza automática al cerrar", "Limpiando archivos temporales aplicables…", "Deteniendo de forma segura…", "Cancelar", "Limpiando archivos temporales del usuario…", "Comprobando la caché temporal del navegador…", "Limpieza completada.", "Solo se eliminan archivos temporales aptos." };
-            string[] italian = { "Pulizia automatica alla chiusura", "Pulizia dei file temporanei idonei…", "Arresto sicuro in corso…", "Annulla", "Pulizia dei file temporanei utente…", "Verifica della cache temporanea del browser…", "Pulizia completata.", "Vengono rimossi solo i file temporanei idonei." };
-            string[] german = { "Automatische Bereinigung beim Beenden", "Zulässige temporäre Dateien werden bereinigt…", "Sicheres Beenden…", "Abbrechen", "Benutzer-Temporärdateien werden bereinigt…", "Browser-Cache wird überprüft…", "Bereinigung abgeschlossen.", "Es werden nur geeignete temporäre Dateien entfernt." };
-            string[] portuguese = { "Limpeza automática ao fechar", "Limpando ficheiros temporários elegíveis…", "A parar em segurança…", "Cancelar", "Limpando ficheiros temporários do utilizador…", "A verificar a cache temporária do navegador…", "Limpeza concluída.", "Só são removidos ficheiros temporários elegíveis." };
-            if (language == AppLanguage.Romanian) return romanian[index];
-            if (language == AppLanguage.French) return french[index];
-            if (language == AppLanguage.Spanish) return spanish[index];
-            if (language == AppLanguage.Italian) return italian[index];
-            if (language == AppLanguage.German) return german[index];
-            if (language == AppLanguage.Portuguese) return portuguese[index];
-            return english;
-        }
     }
 }

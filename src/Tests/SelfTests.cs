@@ -33,6 +33,7 @@ namespace NetworkMonitorApp
             TestGameProfilesAndBenchmarks(results);
             TestWorkspaceAndMaintenance(results);
             TestNetworkTelemetry(results);
+            TestMainFormLogic(results);
             TestConnectionDiagnosis(results);
             TestReportsAndUpdates(results);
             TestAiIntegration(results);

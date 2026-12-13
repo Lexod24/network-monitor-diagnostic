@@ -32,20 +32,17 @@ namespace NetworkMonitorApp
             ThreadPool.QueueUserWorkItem(delegate
             {
                 UpdateManifest update = null;
-                try { update = AutoUpdater.CheckForUpdate(); }
+                try { update = updates.Check(); }
                 catch { }
                 SafeBeginInvoke(delegate
                 {
                     updateCheckStarted = false;
                     if (IsDisposed || update == null || updateInstallStarted) return;
-                    pendingUpdate = update;
+                    bool notify = offers.Receive(update, monitoring);
                     if (monitoring)
                     {
-                        if (lastMonitoringNoticeVersion == null || lastMonitoringNoticeVersion != update.Version)
-                        {
-                            lastMonitoringNoticeVersion = update.Version;
+                        if (notify)
                             GlassMessageDialog.Show(this, Localization.Get(language, "UpdateDuringMonitoring"), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        }
                         return;
                     }
                     OfferPendingUpdate();
@@ -55,11 +52,8 @@ namespace NetworkMonitorApp
 
         private void OfferPendingUpdate()
         {
-            if (monitoring || updateInstallStarted || pendingUpdate == null) return;
-            UpdateManifest update = pendingUpdate;
-            pendingUpdate = null;
-            if (lastPromptedUpdateVersion != null && lastPromptedUpdateVersion == update.Version) return;
-            lastPromptedUpdateVersion = update.Version;
+            UpdateManifest update = offers.Take(monitoring, updateInstallStarted);
+            if (update == null) return;
             OfferUpdate(update);
         }
 
@@ -68,7 +62,7 @@ namespace NetworkMonitorApp
             if (IsDisposed || update == null) return;
             if (monitoring)
             {
-                pendingUpdate = update;
+                offers.Defer(update);
                 GlassMessageDialog.Show(this, Localization.Get(language, "UpdateDuringMonitoring"), Localization.Get(language, "UpdateAvailableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -85,7 +79,7 @@ namespace NetworkMonitorApp
             {
                 try
                 {
-                    string staged = AutoUpdater.DownloadAndExtract(update, stage => SafeBeginInvoke(delegate
+                    string staged = updates.Stage(update, stage => SafeBeginInvoke(delegate
                     {
                         if (!IsDisposed && updateInstallStarted && updateProgressStage == UpdateProgressStage.Downloading)
                             SetUpdateProgress(stage);
@@ -95,7 +89,7 @@ namespace NetworkMonitorApp
                         if (IsDisposed) return;
                         try
                         {
-                            AutoUpdater.StartApplyAndExit(staged, Process.GetCurrentProcess().Id, Application.ExecutablePath);
+                            updates.Apply(staged);
                             SetUpdateProgress(UpdateProgressStage.Restarting);
                             Close();
                         }
@@ -125,8 +119,7 @@ namespace NetworkMonitorApp
         private void ShowUpdateFailure(UpdateManifest update, Exception error)
         {
             updateInstallStarted = false;
-            pendingUpdate = update;
-            lastPromptedUpdateVersion = null;
+            offers.Retry(update);
             SetUpdateProgress(UpdateProgressStage.Hidden);
             startStopButton.Enabled = !awaitingInitialSample && !reportPreparing;
             loadLatencyButton.Enabled = !loadLatencyInProgress && !reportPreparing;
