@@ -142,16 +142,14 @@ namespace NetworkMonitorApp
                 var outcome = new CleanupRemoval(storage, box.Runtime).DeleteCategoryFiles(new[] { category }, category.Files);
                 box.Check(outcome.Skipped == 3 && outcome.Freed == 0 && outcome.DeletedPaths.Count == 0 &&
                     File.Exists(original) && File.Exists(keep.Path), "invalid and escaped paths skipped");
-                var automatic = new AutomaticCleanupResult();
-                bool invalidRejected = false;
-                try
-                {
-                    new CleanupRemoval(storage, box.Runtime).DeleteAutomaticFiles(false,
-                        new[] { invalid }, CancellationToken.None, automatic, () => false);
-                }
-                catch (ArgumentException) { invalidRejected = true; }
-                box.Check(invalidRejected && automatic.DeletedFiles == 0 && File.Exists(keep.Path),
-                    "current automatic path propagates invalid input without deleting");
+                var after = box.Create(box.Root, "after.tmp");
+                var before = box.Create(box.Root, "before.tmp");
+                var last = box.Create(box.Root, "last.tmp");
+                var otherInvalid = new CleanupFileCandidate { Root = box.Root, Path = box.Root + "\0second" };
+                CheckAutomaticBatch(box, "invalid-valid", after, 1, invalid, after);
+                CheckAutomaticBatch(box, "valid-invalid", before, 1, before, invalid);
+                CheckAutomaticBatch(box, "invalid-invalid-valid", last, 2, invalid, otherInvalid, last);
+                box.Check(File.Exists(keep.Path) && File.Exists(original), "automatic batch leaves unrelated files intact");
                 box.Runtime.Downloads = box.Other;
                 box.Check(paths.ProtectedTempLocation(box.Other) && paths.ProtectedTempLocation(box.Home) &&
                     !paths.ProtectedTempLocation(box.Root), "redirected downloads and its parent protected");
@@ -160,6 +158,24 @@ namespace NetworkMonitorApp
                 var profile = box.Create(protectedDir, "settings.tmp");
                 box.Check(!paths.DeleteReviewedFile(profile) && File.Exists(profile.Path), "protected app folder retained");
             }
+        }
+
+        private static void CheckAutomaticBatch(CleanupSandbox box, string order, CleanupFileCandidate valid,
+            int expectedSkipped, params CleanupFileCandidate[] candidates)
+        {
+            var result = new AutomaticCleanupResult();
+            bool completed = false;
+            try
+            {
+                new CleanupRemoval(new WindowsCleanupStorage(), box.Runtime).DeleteAutomaticFiles(
+                    false, candidates, CancellationToken.None, result, () => false);
+                completed = true;
+            }
+            catch (ArgumentException) { }
+            string label = "automatic batch " + order;
+            box.Check(completed, label + " completes without exception");
+            box.Check(result.Skipped == expectedSkipped, label + " counts invalid paths");
+            box.Check(result.DeletedFiles == 1 && !File.Exists(valid.Path), label + " deletes only valid file");
         }
 
         private static void TestCleanupChanges(List<string> results)

@@ -72,7 +72,7 @@ namespace NetworkMonitorApp
 
         internal bool DeleteReviewedFile(CleanupFileCandidate file)
         {
-            if (IsProtectedAppPath(file.Path) || !IsWithinRoot(file.Path, file.Root) || !SafeDirectoryTree(Path.GetDirectoryName(file.Path))) return false;
+            if (!IsWithinRoot(file.Path, file.Root) || IsProtectedAppPath(file.Path) || !SafeDirectoryTree(Path.GetDirectoryName(file.Path))) return false;
             var current = storage.Inspect(file.Path);
             if (!current.Exists || (current.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
                 current.Length != file.Length || current.LastWriteTimeUtc != file.LastWriteUtc || current.LastWriteTimeUtc >= file.CutoffUtc) return false;

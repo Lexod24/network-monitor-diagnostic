@@ -65,7 +65,11 @@ namespace NetworkMonitorApp
                     if (browserRunning()) { result.SkippedBrowserCategories++; return; }
                     check.Restart();
                 }
-                try { if (paths.DeleteReviewedFile(file)) result.DeletedFiles++; }
+                try
+                {
+                    if (paths.DeleteReviewedFile(file)) result.DeletedFiles++;
+                    else result.Skipped++;
+                }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
                 catch (System.Security.SecurityException) { }
