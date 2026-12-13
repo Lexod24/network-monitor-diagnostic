@@ -97,7 +97,7 @@ namespace NetworkMonitorApp
             try
             {
                 FileAttributes directoryAttributes = storage.Attributes(directory);
-                if ((directoryAttributes & FileAttributes.Directory) == 0 || (directoryAttributes & FileAttributes.ReparsePoint) != 0) return;
+                if ((directoryAttributes & FileAttributes.Directory) == 0 || (directoryAttributes & (FileAttributes.ReparsePoint | FileAttributes.System | FileAttributes.Hidden)) != 0) return;
             }
             catch { return; }
 
