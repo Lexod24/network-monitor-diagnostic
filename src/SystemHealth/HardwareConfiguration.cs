@@ -31,7 +31,7 @@ namespace NetworkMonitorApp
             AddNetworkDeviceLines(lines, currentLanguage);
             int usbControllers = CountDevices("SELECT DeviceID FROM Win32_USBController");
             int usbDevices = CountDevices("SELECT DeviceID FROM Win32_PnPEntity WHERE PNPDeviceID LIKE 'USB%'");
-            lines.Add(Localization.Pair(currentLanguage, "USB detected: ", "USB detectat: ") + usbControllers.ToString(CultureInfo.CurrentCulture) + Localization.Pair(currentLanguage, "controllers, ", "controlere, ") + usbDevices.ToString(CultureInfo.CurrentCulture) + Localization.Pair(currentLanguage, "devices (not a physical port count)", "dispozitive (nu reprezintă numărul mufelor fizice)"));
+            lines.Add(Localization.Pair(currentLanguage, "USB detected: ", "USB detectat: ") + usbControllers.ToString(CultureInfo.CurrentCulture) + " " + Localization.Pair(currentLanguage, "controllers, ", "controlere, ").TrimStart() + usbDevices.ToString(CultureInfo.CurrentCulture) + " " + Localization.Pair(currentLanguage, "devices (not a physical port count)", "dispozitive (nu reprezintă numărul mufelor fizice)").TrimStart());
             lines.Add(Localization.Pair(currentLanguage, "Physical HDMI/USB-C port counts are not reliably exposed by Windows.", "Numărul mufelor HDMI/USB-C nu este expus fiabil de Windows."));
             return String.Join(Environment.NewLine, lines.ToArray());
         }

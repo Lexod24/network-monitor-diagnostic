@@ -15,9 +15,9 @@ namespace NetworkMonitorApp
     {
         private void RefreshHardware()
         {
-            if (IsDisposed || Interlocked.Exchange(ref refreshInProgress, 1) != 0) return;
+            if (IsDisposed) return;
             AppLanguage requestedLanguage = language;
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            refreshGate.TryQueue(ThreadPool.QueueUserWorkItem, delegate
             {
                 try
                 {
@@ -27,7 +27,7 @@ namespace NetworkMonitorApp
                     string config = configuration.BuildConfiguration(requestedLanguage);
                     if (IsDisposed || !IsHandleCreated)
                     {
-                        Interlocked.Exchange(ref refreshInProgress, 0);
+                        refreshGate.Complete();
                         return;
                     }
                     bool posted = false;
@@ -52,14 +52,14 @@ namespace NetworkMonitorApp
                                 if (Visible) RenderLatestHardware();
                                 else hardwareUiNeedsRefresh = true;
                             }
-                            finally { Interlocked.Exchange(ref refreshInProgress, 0); }
+                            finally { refreshGate.Complete(); }
                         }));
                         posted = true;
                     }
                     catch (InvalidOperationException) { }
                     finally
                     {
-                        if (!posted) Interlocked.Exchange(ref refreshInProgress, 0);
+                        if (!posted) refreshGate.Complete();
                     }
                 }
                 catch (Exception ex)
@@ -77,7 +77,7 @@ namespace NetworkMonitorApp
                                     hardwareUiNeedsRefresh = true;
                                     if (Visible) RenderLatestHardware();
                                 }
-                                finally { Interlocked.Exchange(ref refreshInProgress, 0); }
+                                finally { refreshGate.Complete(); }
                             }));
                             posted = true;
                         }
@@ -85,7 +85,7 @@ namespace NetworkMonitorApp
                     catch (InvalidOperationException) { }
                     finally
                     {
-                        if (!posted) Interlocked.Exchange(ref refreshInProgress, 0);
+                        if (!posted) refreshGate.Complete();
                     }
                 }
             });
