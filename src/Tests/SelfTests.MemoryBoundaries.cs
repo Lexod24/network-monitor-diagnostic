@@ -67,15 +67,37 @@ namespace NetworkMonitorApp
             apps.ForceClose(selected, false, out exited, out failure);
             check(app.Killed && !exited && app.Wait == 5000, "force timeout does not report exit");
 
-            // Characterize the internal API only. No OS process participates in this probe.
-            var protectedApp = MemoryTestApp(202, "explorer");
+            foreach (string name in ProtectedMemoryNames().Concat(shell))
+            {
+                var protectedApp = MemoryTestApp(202, name);
+                fixture.Apps.Clear();
+                fixture.Apps.Add(protectedApp);
+                var blocked = apps.Largest(fixture.CurrentId).Single();
+                apps.RequestClose(blocked, false, out exited, out ask, out failure);
+                check(!blocked.CanClose && !exited && !ask && failure != null && protectedApp.CloseCalls == 0 &&
+                    !protectedApp.Killed, "protected selection rejects normal close: " + name);
+                apps.ForceClose(blocked, false, out exited, out failure);
+                check(!exited && failure != null && !protectedApp.Killed && protectedApp.CloseCalls == 0,
+                    "protected selection rejects force: " + name);
+            }
+
+            // The UI's earlier decision cannot authorize a now-protected process.
+            var changed = MemoryTestApp(203, "fixture");
             fixture.Apps.Clear();
-            fixture.Apps.Add(protectedApp);
-            var blocked = apps.Largest(fixture.CurrentId).Single();
-            apps.RequestClose(blocked, false, out exited, out ask, out failure);
-            check(!blocked.CanClose && ask && protectedApp.Wait == 5000, "current close relies on caller policy");
-            apps.ForceClose(blocked, false, out exited, out failure);
-            check(!blocked.CanClose && protectedApp.Killed, "current forced close relies on caller policy");
+            fixture.Apps.Add(changed);
+            var allowed = apps.Largest(fixture.CurrentId).Single();
+            changed.ProcessName = "explorer";
+            apps.RequestClose(allowed, false, out exited, out ask, out failure);
+            check(allowed.CanClose && !exited && !ask && failure != null && changed.CloseCalls == 0,
+                "live shell name blocks stale normal close");
+            changed.ProcessName = null;
+            apps.ForceClose(allowed, false, out exited, out failure);
+            check(!exited && failure != null && !changed.Killed, "unknown live name blocks stale force");
+            changed.ProcessName = "fixture";
+            changed.Id = allowed.ProcessId = fixture.CurrentId;
+            apps.RequestClose(allowed, false, out exited, out ask, out failure);
+            apps.ForceClose(allowed, false, out exited, out failure);
+            check(changed.CloseCalls == 0 && !changed.Killed, "current process cannot be closed by stale selection");
         }
 
         private static void TestMemoryPassExclusions(List<string> results)

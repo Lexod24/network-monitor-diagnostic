@@ -47,9 +47,9 @@ namespace NetworkMonitorApp
             public long WorkingSet64 { get; set; }
             public long PrivateMemorySize64 { get { return 42; } }
             internal bool Killed, Reject, Hide, Exit, Disposed;
-            internal int Wait;
+            internal int Wait, CloseCalls;
             public void Refresh() { WorkingSet64 -= 10; }
-            public bool CloseMainWindow() { return !Reject; }
+            public bool CloseMainWindow() { CloseCalls++; return !Reject; }
             public bool WaitForExit(int timeout) { Wait = timeout; if (Hide) HasWindow = false; return Exit; }
             public void Kill() { Killed = true; }
             public void Dispose() { Disposed = true; }

@@ -86,13 +86,14 @@ namespace NetworkMonitorApp
             catch (Exception ex) { failure = ro ? "Oprirea forțată a eșuat: " + ex.Message : "Force stop failed: " + ex.Message; }
         }
 
-        private static bool MatchesSnapshot(IMemoryProcess process, MemoryProcessSnapshot snapshot)
+        private bool MatchesSnapshot(IMemoryProcess process, MemoryProcessSnapshot snapshot)
         {
             try
             {
-                return !process.HasExited && process.Id == snapshot.ProcessId &&
+                int id = process.Id;
+                return snapshot.CanClose && !process.HasExited && id == snapshot.ProcessId &&
                     process.StartTime.ToUniversalTime().Ticks == snapshot.StartTimeUtcTicks &&
-                    process.HasWindow;
+                    MemoryOptimizerPolicy.CanCloseApplication(id, processes.CurrentId, process.ProcessName, process.HasWindow);
             }
             catch { return false; }
         }
