@@ -48,26 +48,9 @@ namespace NetworkMonitorApp
         private void UpdateStatusText()
         {
             if (optimizing) return;
-            bool ro = language == AppLanguage.Romanian;
-            if (gameSessionActive)
-            {
-                stateLabel.Text = ro ? "Optimizarea RAM este suspendată cât timp rulează jocul." : "RAM optimization is paused while the game is running.";
-                return;
-            }
-            if (!autoOptimize.Checked)
-            {
-                stateLabel.Text = ro ? "Optimizarea automată este oprită. Optimizează manual sau activeaz-o pentru curățare la prag." : "Automatic optimization is off. Optimize manually or enable it to trim at the threshold.";
-                return;
-            }
-            if (!workingSetsCheckbox.Checked)
-            {
-                stateLabel.Text = ro ? "Seturile de lucru sunt dezactivate; nu se va elibera automat memoria aplicațiilor." : "Working sets are disabled; app memory will not be trimmed automatically.";
-                return;
-            }
-            if (latestSnapshot == null) return;
-            stateLabel.Text = String.Format(CultureInfo.CurrentCulture,
-                ro ? "Activă: declanșează sub {0}% RAM disponibil timp de {1} secunde; interval minim {2} minute. Nu închide aplicații și ocolește fereastra din prim-plan." : "Armed: triggers below {0}% available RAM for {1} seconds; minimum interval {2} minutes. Apps stay open; the foreground window is skipped.",
-                thresholdInput.Value, MemoryOptimizerPolicy.LowMemoryDurationSeconds, cooldownInput.Value);
+            string status = MemoryText.Status(language, gameSessionActive, autoOptimize.Checked,
+                workingSetsCheckbox.Checked, latestSnapshot != null, thresholdInput.Value, cooldownInput.Value);
+            if (status != null) stateLabel.Text = status;
         }
     }
 }

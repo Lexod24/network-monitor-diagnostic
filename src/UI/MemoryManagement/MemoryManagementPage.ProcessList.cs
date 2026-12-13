@@ -15,43 +15,15 @@ namespace NetworkMonitorApp
         private void RefreshProcessList()
         {
             if (IsDisposed || Interlocked.Exchange(ref processRefreshInProgress, 1) != 0) return;
-            lastProcessRefresh = DateTime.Now;
+            schedule.Refreshed();
             try
             {
-                int currentProcessId;
-                using (Process currentProcess = Process.GetCurrentProcess()) currentProcessId = currentProcess.Id;
+                int currentProcessId = processes.CurrentId;
                 bool queued = ThreadPool.QueueUserWorkItem(delegate
                 {
                     try
                     {
-                        List<MemoryProcessSnapshot> current = new List<MemoryProcessSnapshot>();
-                        foreach (Process process in Process.GetProcesses())
-                        {
-                            try
-                            {
-                                bool hasUserWindow = false;
-                                try { hasUserWindow = process.MainWindowHandle != IntPtr.Zero && !String.IsNullOrWhiteSpace(process.MainWindowTitle); } catch { }
-                                string name = process.ProcessName;
-                                int processId = process.Id;
-                                current.Add(new MemoryProcessSnapshot
-                                {
-                                    ProcessId = processId,
-                                    Name = name,
-                                    WorkingSetBytes = process.WorkingSet64,
-                                    PrivateBytes = process.PrivateMemorySize64,
-                                    StartTimeUtcTicks = process.StartTime.ToUniversalTime().Ticks,
-                                    HasUserWindow = hasUserWindow,
-                                    CanClose = MemoryOptimizerPolicy.CanCloseApplication(processId, currentProcessId, name, hasUserWindow)
-                                });
-                            }
-                            catch { }
-                            finally { try { process.Dispose(); } catch { } }
-                        }
-
-                        List<MemoryProcessSnapshot> topProcesses = current
-                            .OrderByDescending(delegate(MemoryProcessSnapshot item) { return item.WorkingSetBytes; })
-                            .Take(10)
-                            .ToList();
+                        List<MemoryProcessSnapshot> topProcesses = applications.Largest(currentProcessId);
                         if (IsDisposed || !IsHandleCreated)
                         {
                             Interlocked.Exchange(ref processRefreshInProgress, 0);

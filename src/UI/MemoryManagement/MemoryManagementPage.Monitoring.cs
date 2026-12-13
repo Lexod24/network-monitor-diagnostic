@@ -16,7 +16,7 @@ namespace NetworkMonitorApp
 
         private void RefreshSnapshot()
         {
-            MemorySnapshot snapshot = ReadMemorySnapshot();
+            MemorySnapshot snapshot = environment.Read();
             if (snapshot == null)
             {
                 latestSnapshot = null;
@@ -33,35 +33,29 @@ namespace NetworkMonitorApp
                 adminHelperButton.Enabled = true;
                 adminHelperButton.Text = Localization.Pair(language, "Start Admin helper", "Pornește helperul Admin");
             }
-            double availablePercent = snapshot.TotalBytes == 0 ? 0 : snapshot.AvailableBytes * 100.0 / snapshot.TotalBytes;
+            double availablePercent = MemoryText.AvailablePercent(snapshot);
             if (Visible)
             {
-                availableValue.Text = MemoryOptimizerPolicy.FormatBytes(snapshot.AvailableBytes, language) + " " + Localization.Pair(language, "available", "disponibili");
-                totalValue.Text = MemoryOptimizerPolicy.FormatBytes(snapshot.TotalBytes, language) + " " + Localization.Pair(language, "total RAM", "memorie totală");
-                usageValue.Text = Localization.Pair(language, "In use: ", "Utilizată: ") + MemoryOptimizerPolicy.FormatBytes((double)(snapshot.TotalBytes - Math.Min(snapshot.TotalBytes, snapshot.AvailableBytes)), language) + " · " + (100.0 - availablePercent).ToString("0", Localization.CultureFor(language)) + "%";
-                detailsLabel.Text = Localization.Pair(language, "Available memory includes cached pages Windows can reuse without writing them to disk.", "Memoria disponibilă include pagini cache pe care Windows le poate reutiliza fără scriere pe disc.");
-                usageBar.UsedPercent = Math.Max(0, Math.Min(100, 100 - availablePercent));
+                availableValue.Text = MemoryText.Available(snapshot, language);
+                totalValue.Text = MemoryText.Total(snapshot, language);
+                usageValue.Text = MemoryText.Used(snapshot, availablePercent, language);
+                detailsLabel.Text = MemoryText.Details(language);
+                usageBar.UsedPercent = MemoryText.Bar(availablePercent);
             }
-            history.Add(100 - availablePercent);
-            if (history.Count > 60) history.RemoveAt(0);
+            schedule.Record(availablePercent);
             if (Visible)
             {
-                historyChart.Values = history.ToArray();
+                historyChart.Values = schedule.History;
                 UpdateStatusText();
             }
 
-            if ((DateTime.Now - lastProcessRefresh).TotalSeconds >= 5)
+            if (schedule.RefreshDue)
             {
                 RefreshProcessList();
             }
-            EvaluateAutomaticOptimization(snapshot, availablePercent);
+            if (schedule.ShouldRun(availablePercent, thresholdInput.Value, cooldownInput.Value, autoOptimize.Checked))
+                OptimizeWorkingSets(true);
         }
 
-        private static MemorySnapshot ReadMemorySnapshot()
-        {
-            MemoryStatusEx status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf(typeof(MemoryStatusEx)) };
-            if (!GlobalMemoryStatusEx(ref status) || status.TotalPhys == 0) return null;
-            return new MemorySnapshot { TotalBytes = status.TotalPhys, AvailableBytes = Math.Min(status.AvailPhys, status.TotalPhys), LoadPercent = status.MemoryLoad, Timestamp = DateTime.Now };
-        }
     }
 }

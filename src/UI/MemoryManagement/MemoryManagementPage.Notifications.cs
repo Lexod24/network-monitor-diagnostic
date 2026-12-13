@@ -25,7 +25,7 @@ namespace NetworkMonitorApp
             if (!networkAlertsEnabled || notificationIcon == null) return;
             notificationIcon.BalloonTipTitle = title ?? String.Empty;
             string text = message ?? String.Empty;
-            notificationIcon.BalloonTipText = text.Length > 240 ? text.Substring(0, 237) + "..." : text;
+            notificationIcon.BalloonTipText = MemoryText.Balloon(text);
             notificationIcon.ShowBalloonTip(5000);
         }
 

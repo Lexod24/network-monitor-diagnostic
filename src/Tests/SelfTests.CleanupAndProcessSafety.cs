@@ -27,12 +27,13 @@ namespace NetworkMonitorApp
     {
         private static void TestCleanupAndProcessSafety(List<string> results)
         {
+            TestMemoryLogic(results);
             bool blocked = TemporaryCleanupPage.MayBeRunning(new[] { "test" }, name => { throw new UnauthorizedAccessException(); });
             results.Add((blocked ? "PASS" : "FAIL") + " | cleanup preserves files when process state is unknown");
             using (Process current = Process.GetCurrentProcess())
             {
                 long ticks = current.StartTime.ToUniversalTime().Ticks;
-                bool identity = MemoryManagementPage.MatchesCreationTime(current.Handle, ticks) && !MemoryManagementPage.MatchesCreationTime(current.Handle, ticks + 1);
+                bool identity = WindowsMemory.MatchesCreationTime(current.Handle, ticks) && !WindowsMemory.MatchesCreationTime(current.Handle, ticks + 1);
                 results.Add((identity ? "PASS" : "FAIL") + " | RAM trim verifies identity on the actual process handle");
             }
             using (Process self = Process.GetCurrentProcess())

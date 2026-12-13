@@ -1,17 +1,43 @@
 using System;
-using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
-using System.Globalization;
-using System.Linq;
 using System.Runtime.InteropServices;
-using System.Threading;
 using System.Windows.Forms;
 
 namespace NetworkMonitorApp
 {
-    internal sealed partial class MemoryManagementPage
+    internal interface IMemoryEnvironment
     {
+        DateTime Now { get; }
+        MemorySnapshot Read();
+        int ForegroundId { get; }
+        bool FullScreen { get; }
+    }
+
+    internal interface IWorkingSetAccess
+    {
+        IntPtr Open(int pid);
+        bool Matches(IntPtr handle, long ticks);
+        bool Trim(IntPtr handle);
+        void Release(IntPtr handle);
+    }
+
+    internal sealed class WindowsMemory : IMemoryEnvironment, IWorkingSetAccess
+    {
+        public DateTime Now { get { return DateTime.Now; } }
+        public int ForegroundId { get { return GetForegroundProcessId(); } }
+        public bool FullScreen { get { return IsForegroundFullScreen(); } }
+        public IntPtr Open(int pid) { return OpenProcess(0x0100 | 0x1000, false, pid); }
+        public bool Matches(IntPtr handle, long ticks) { return MatchesCreationTime(handle, ticks); }
+        public bool Trim(IntPtr handle) { return EmptyWorkingSet(handle); }
+        public void Release(IntPtr handle) { CloseHandle(handle); }
+
+        public MemorySnapshot Read()
+        {
+            MemoryStatusEx status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf(typeof(MemoryStatusEx)) };
+            if (!GlobalMemoryStatusEx(ref status) || status.TotalPhys == 0) return null;
+            return new MemorySnapshot { TotalBytes = status.TotalPhys, AvailableBytes = Math.Min(status.AvailPhys, status.TotalPhys), LoadPercent = status.MemoryLoad, Timestamp = Now };
+        }
+
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
         private struct MemoryStatusEx
         {

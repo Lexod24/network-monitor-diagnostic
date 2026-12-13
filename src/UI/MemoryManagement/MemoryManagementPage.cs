@@ -31,7 +31,6 @@ namespace NetworkMonitorApp
         private readonly GlassButton closeApplicationButton;
         private readonly ToolTip closeApplicationTip;
         private readonly System.Windows.Forms.Timer refreshTimer;
-        private readonly List<double> history = new List<double>();
         private readonly List<MemoryProcessSnapshot> processSnapshots = new List<MemoryProcessSnapshot>();
         private readonly NotifyIcon notificationIcon;
         private readonly Icon notificationApplicationIcon;
@@ -43,9 +42,6 @@ namespace NetworkMonitorApp
         {
             LiquidBackdropPainter.Paint(e.Graphics, ClientRectangle);
         }
-        private DateTime? lowMemorySince;
-        private DateTime? lastOptimization;
-        private DateTime lastProcessRefresh = DateTime.MinValue;
         private MemorySnapshot latestSnapshot;
         private bool optimizing;
         private bool gameSessionActive;
@@ -56,8 +52,26 @@ namespace NetworkMonitorApp
         private bool closingApplication;
         private bool networkAlertsEnabled;
 
-        internal MemoryManagementPage()
+        private readonly IMemoryProcesses processes;
+        private readonly IMemoryEnvironment environment;
+        private readonly IWorkingSetAccess access;
+        private readonly MemorySchedule schedule;
+        private readonly MemoryApplications applications;
+
+        internal MemoryManagementPage() : this(new WindowsMemory(), new WindowsMemoryProcesses(), new MemoryHelper()) { }
+
+        private MemoryManagementPage(WindowsMemory windows, IMemoryProcesses processes, IMemoryHelper helper)
+            : this(windows, windows, processes, helper) { }
+
+        internal MemoryManagementPage(IMemoryEnvironment environment, IWorkingSetAccess access,
+            IMemoryProcesses processes, IMemoryHelper helper)
         {
+            this.processes = processes;
+            this.environment = environment;
+            this.access = access;
+            adminHelper = helper;
+            schedule = new MemorySchedule(environment);
+            applications = new MemoryApplications(processes);
             Dock = DockStyle.Fill;
             AutoScroll = true;
             BackColor = LiquidGlassTheme.Window;
@@ -117,7 +131,7 @@ namespace NetworkMonitorApp
             Label thresholdCaption = new Label { Location = new Point(16, 76), Size = new Size(autoCard.ClientSize.Width - 32, 20), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 8F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent };
             autoCard.Controls.Add(thresholdCaption);
             thresholdInput = new NumericUpDown { Location = new Point(16, 98), Size = new Size(autoCard.ClientSize.Width - 32, 30), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Minimum = 10, Maximum = 40, Increment = 5, Value = MemoryOptimizerPolicy.DefaultThresholdPercent, BackColor = Color.FromArgb(255, 12, 18, 29), ForeColor = LiquidGlassTheme.Text, BorderStyle = BorderStyle.FixedSingle, TextAlign = HorizontalAlignment.Left, Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
-            thresholdInput.ValueChanged += delegate { lowMemorySince = null; UpdateStatusText(); };
+            thresholdInput.ValueChanged += delegate { schedule.ResetThreshold(); UpdateStatusText(); };
             autoCard.Controls.Add(thresholdInput);
             Label cooldownCaption = new Label { Location = new Point(16, 136), Size = new Size(autoCard.ClientSize.Width - 32, 20), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 8F), ForeColor = LiquidGlassTheme.SecondaryText, BackColor = Color.Transparent };
             autoCard.Controls.Add(cooldownCaption);
@@ -211,7 +225,7 @@ namespace NetworkMonitorApp
                     {
                         if (IsDisposed || !Visible) return;
                         if (processGridNeedsRefresh) RenderProcessGrid(processSnapshots);
-                        if ((DateTime.Now - lastProcessRefresh).TotalSeconds >= 5) RefreshProcessList();
+                        if (schedule.RefreshDue) RefreshProcessList();
                     }));
                 }
                 catch (InvalidOperationException) { }
@@ -237,6 +251,6 @@ namespace NetworkMonitorApp
         private readonly Label adminAreaHeading;
         private readonly Label workingSetsHelp;
         private readonly GlassButton adminHelperButton;
-        private readonly MemoryAdminHelperClient adminHelper = new MemoryAdminHelperClient();
+        private readonly IMemoryHelper adminHelper;
     }
 }
