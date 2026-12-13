@@ -38,6 +38,22 @@ namespace NetworkMonitorApp
             check(SegmentAssessment.AssessLikelySegment(samples, en).StartsWith("Insufficient data"), "signal at threshold");
             foreach (Sample item in samples) item.WifiSignalPercent = 34;
             check(SegmentAssessment.AssessLikelySegment(samples, en).Contains("Wi-Fi link merits checking"), "three weak samples");
+            check(DiagnosticEngine.Analyze(samples, en).Contains("below 35% in 3 samples"), "English Wi-Fi percentage");
+            check(DiagnosticEngine.Analyze(samples, AppLanguage.Romanian).Contains("sub 35% in 3 esantioane"), "Romanian Wi-Fi percentage");
+
+            var session = HealthyWindow();
+            const string portal = "- Captive portal or HTTPS interception suspected in ";
+            const string proxy = "- HTTPS checks used the Windows-configured proxy in ";
+            string healthy = DiagnosticEngine.Analyze(session, en);
+            check(!healthy.Contains(portal) && !healthy.Contains(proxy), "no spurious portal or proxy findings");
+            session[0].CaptivePortalSuspected = true;
+            session[0].HttpsUsedProxy = session[1].HttpsUsedProxy = true;
+            string report = DiagnosticEngine.Analyze(session, en);
+            check(report.Contains(portal + "1 sample(s)") && report.IndexOf(portal, StringComparison.Ordinal) ==
+                report.LastIndexOf(portal, StringComparison.Ordinal), "single portal finding");
+            check(report.Contains(proxy + "2 sample(s)") && report.IndexOf(proxy, StringComparison.Ordinal) ==
+                report.LastIndexOf(proxy, StringComparison.Ordinal), "single proxy finding");
+
             samples[0].ActiveInterfaceChanged = true;
             check(SegmentAssessment.AssessLikelySegment(samples, en).Contains("switched the active route interface"), "route change precedence");
             samples[0].DnsEndpointResults = "bad;WWW.GOOGLE.COM=Success;www.google.com=Failed;other=Success";
