@@ -14,11 +14,13 @@ namespace NetworkMonitorApp
             internal readonly List<string> Calls = new List<string>();
             internal readonly Dictionary<string, object> Values = new Dictionary<string, object>();
             public bool Is64BitOperatingSystem { get; set; }
+            internal Action<RegistryHive, RegistryView> BeforeEnumeration { get; set; }
             internal bool Faults { get; set; }
 
             public string[] SubKeys(RegistryHive hive, RegistryView view)
             {
                 Calls.Add(hive + "/" + view);
+                if (BeforeEnumeration != null) BeforeEnumeration(hive, view);
                 if (Faults) return new[] { "denied", "gone", "missing", "later" };
                 return new[] { Code, "invalid" };
             }
@@ -107,6 +109,37 @@ namespace NetworkMonitorApp
             rows = ApplicationInventory.Read(fake);
             check(rows.Count == 2 && rows.All(x => x.Identity.SubKey == "later"),
                 "continue after denied vanished and missing keys");
+
+            fake = new InventoryFake { Is64BitOperatingSystem = true };
+            fake.BeforeEnumeration = (hive, view) =>
+            {
+                if (hive == RegistryHive.LocalMachine && view == RegistryView.Registry64)
+                    throw new UnauthorizedAccessException();
+            };
+            const string one = "continue after one SubKeys failure";
+            try
+            {
+                rows = ApplicationInventory.Read(fake);
+                check(rows.Count == 6 && rows.All(x => x.Identity.Hive != RegistryHive.LocalMachine ||
+                    x.Identity.View != RegistryView.Registry64) &&
+                    rows.GroupBy(x => new { x.Identity.Hive, x.Identity.View }).Count() == 3, one);
+            }
+            catch (UnauthorizedAccessException) { check(false, one); }
+
+            fake.Calls.Clear();
+            fake.BeforeEnumeration = (hive, view) =>
+            {
+                if (view == RegistryView.Registry32) throw new IOException();
+                throw new System.Security.SecurityException();
+            };
+            const string all = "empty inventory when all SubKeys calls fail";
+            try
+            {
+                rows = ApplicationInventory.Read(fake);
+                check(rows.Count == 0 && fake.Calls.Distinct().Count() == 4, all);
+            }
+            catch (IOException) { check(false, all); }
+            catch (System.Security.SecurityException) { check(false, all); }
         }
     }
 }

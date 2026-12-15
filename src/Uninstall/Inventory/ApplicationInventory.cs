@@ -16,15 +16,23 @@ namespace NetworkMonitorApp
                 : new[] { RegistryView.Registry32 };
             foreach (var hive in new[] { RegistryHive.LocalMachine, RegistryHive.CurrentUser })
             foreach (var view in views)
-            foreach (string key in source.SubKeys(hive, view))
             {
-                IDictionary<string, object> values;
-                try { values = source.Read(hive, view, key); }
+                string[] keys;
+                try { keys = source.SubKeys(hive, view); }
                 catch (UnauthorizedAccessException) { continue; }
                 catch (SecurityException) { continue; }
                 catch (IOException) { continue; }
-                if (values != null)
-                    result.Add(ApplicationEntryParser.Parse(hive, view, key, values));
+
+                foreach (string key in keys)
+                {
+                    IDictionary<string, object> values;
+                    try { values = source.Read(hive, view, key); }
+                    catch (UnauthorizedAccessException) { continue; }
+                    catch (SecurityException) { continue; }
+                    catch (IOException) { continue; }
+                    if (values != null)
+                        result.Add(ApplicationEntryParser.Parse(hive, view, key, values));
+                }
             }
             return result;
         }
