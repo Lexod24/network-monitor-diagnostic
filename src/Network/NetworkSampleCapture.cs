@@ -115,7 +115,8 @@ namespace NetworkMonitorApp
             List<ProbeResult> dnsResults = dnsTask != null && dnsTask.IsCompleted && !dnsTask.IsFaulted ? dnsTask.Result : new List<ProbeResult>();
             int dnsSucceeded = dnsResults.Count(delegate(ProbeResult p) { return p.Status == "Success"; });
             ProbeResult dns = !checkDns ? new ProbeResult { Status = "NotChecked", LatencyMs = null }
-                : new ProbeResult { Status = dnsSucceeded > 0 ? "Success" : "AllFailed", LatencyMs = dnsResults.Select(delegate(ProbeResult p) { return p.LatencyMs ?? 0; }).DefaultIfEmpty().Max() };
+                : new ProbeResult { Status = dnsSucceeded > 0 ? "Success" : "AllFailed",
+                    LatencyMs = dnsResults.Where(p => p.Status == "Success").Max(p => p.LatencyMs) };
 
             Sample sample = new Sample();
             sample.Timestamp = timestamp;

@@ -171,6 +171,7 @@ namespace NetworkMonitorApp
         private sealed class MixedTransport : IProbeTransport
         {
             internal bool Portal;
+            internal List<ProbeResult> DnsAnswers;
             public ProbeResult Ping(string address)
             {
                 return address == "1.1.1.1" || address == "router"
@@ -179,6 +180,7 @@ namespace NetworkMonitorApp
             }
             public List<ProbeResult> Resolve()
             {
+                if (DnsAnswers != null) return DnsAnswers;
                 return new List<ProbeResult> { new ProbeResult { Status = "Success", LatencyMs = 4 },
                     new ProbeResult { Status = "Failed" }, new ProbeResult { Status = "Timeout", LatencyMs = 2500 } };
             }
@@ -202,8 +204,7 @@ namespace NetworkMonitorApp
             check(sample.HttpsUsedProxy && sample.HttpsSucceeded == 1 && sample.HttpsAttempted == 3 &&
                 sample.HttpsLatencyMs == 12, "mixed HTTPS summary");
             check(sample.DnsSucceeded == 1 && sample.DnsAttempted == 3 && sample.DnsStatus == "Success", "mixed DNS counts");
-            // Current aggregate includes the failed target's timeout (known_issues_network.md).
-            check(sample.DnsLatencyMs == 2500, "DNS summary includes the timed-out target");
+            check(sample.DnsLatencyMs == 4, "DNS 1/3 excludes the 2500 ms timeout");
             var codes = sample.Events.Split(';');
             check(codes.Contains("InternetTargetDisagreement") && codes.Contains("DNSProbeDisagreement") &&
                 codes.Contains("HTTPSProbeDisagreement"), "disagreement events");
@@ -213,6 +214,36 @@ namespace NetworkMonitorApp
             var portal = capture.Capture(new List<Sample>(), at, true);
             check(portal.CaptivePortalSuspected && portal.Connectivity == "Degraded" &&
                 portal.Events.Split(';').Contains("CaptivePortalSuspected"), "two portal signals take precedence");
+            var io = new OfflineIO { ResolveHost = host => new IPAddress[0] };
+            transport.Portal = false;
+            transport.DnsAnswers = DnsProbe.Execute(io);
+            var failed = capture.Capture(new List<Sample>(), at, true);
+            check(failed.DnsStatus == "AllFailed" && failed.DnsSucceeded == 0 && failed.DnsAttempted == 3,
+                "DNS 0/3 keeps AllFailed");
+            check(!failed.DnsLatencyMs.HasValue, "DNS 0/3 has no latency");
+            var cells = CsvLogger.FormatSampleRow(failed).Split(',');
+            check(CsvLogger.CsvColumnCount == 50 && cells.Length == 50 && cells[39] == "AllFailed" &&
+                cells[40] == "" && cells[41] == failed.DnsEndpointResults && cells[42] == "0" && cells[43] == "3",
+                "DNS CSV leaves column 41 empty and preserves all 50 columns");
+
+            io.ResolveHost = host => new[] { IPAddress.Loopback };
+            transport.DnsAnswers = DnsProbe.Execute(io);
+            transport.DnsAnswers[0].LatencyMs = 4;
+            transport.DnsAnswers[1].LatencyMs = 17;
+            transport.DnsAnswers[2].LatencyMs = 9;
+            var all = capture.Capture(new List<Sample>(), at, true);
+            check(all.DnsStatus == "Success" && all.DnsSucceeded == 3 && all.DnsAttempted == 3 &&
+                all.DnsLatencyMs == 17, "DNS 3/3 uses maximum successful latency");
+
+            io.ResolveHost = host => host == DnsProbe.GetHostName(1) ? new IPAddress[0] : new[] { IPAddress.Loopback };
+            transport.DnsAnswers = DnsProbe.Execute(io);
+            transport.DnsAnswers[0].LatencyMs = 4;
+            transport.DnsAnswers[1].LatencyMs = 93;
+            transport.DnsAnswers[2].LatencyMs = 9;
+            var mixed = capture.Capture(new List<Sample>(), at, true);
+            check(mixed.DnsStatus == "Success" && mixed.DnsSucceeded == 2 && mixed.DnsAttempted == 3 &&
+                mixed.DnsLatencyMs == 9, "DNS 2/3 ignores slower failed resolution");
+
             var en = AppLanguage.English;
             var ro = AppLanguage.Romanian;
             var targets = sample.InternetTargetResults;
