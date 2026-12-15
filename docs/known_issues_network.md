@@ -7,9 +7,6 @@
 - **Impact:** valoarea maximă a tuturor încercărilor poate fi interpretată drept timpul unei rezoluții reușite.
 - **Propunere:** clarifică semnificația metricii. Dacă indică latența răspunsurilor valide, agregă numai reușitele și lasă valoarea absentă când toate eșuează. Păstrează numărul de eșecuri separat.
 
-## Timeout-ul HTTPS fără răspuns pierde motivul eșecului
+## Motivul eșecului HTTPS fără răspuns
 
-- **Loc:** `src/Network/HttpsProbe.cs:56–66` în acest PR.
-- **Reproducere:** `TestOfflineHttps` simulează separat `WebExceptionStatus.Timeout` și `TrustFailure`, fără răspuns HTTP. Ambele produc `ProbeResult.Status = "Failed"`.
-- **Impact:** diagnosticul nu poate distinge expirarea de respingerea certificatului pe baza stării probei.
-- **Propunere:** într-un PR separat, distinge expirarea de eroarea TLS în diagnostic și verifică compatibilitatea cu exportul, traducerile și clasificarea agregată. Păstrează verificarea certificatului activă.
+Motivul este clasificat la nivel de probă prin `ProbeResult.FailureKind`; propagarea către Sample, DiagnosticEngine, CSV și interfață rămâne de făcut într-un PR separat.

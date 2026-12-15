@@ -50,7 +50,8 @@ namespace NetworkMonitorApp
                 {
                     string status = ClassifyHttpsResponse(url, response);
                     watch.Stop();
-                    return new ProbeResult { Status = status, LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy };
+                    return new ProbeResult { Status = status, LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy,
+                        FailureKind = response == null ? ProbeFailureKind.Other : ProbeFailureKind.None };
                 }
             }
             catch (WebException exception)
@@ -63,11 +64,25 @@ namespace NetworkMonitorApp
                     watch.Stop();
                     return new ProbeResult { Status = status, LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy };
                 }
-                return new ProbeResult { Status = "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy };
+                ProbeFailureKind kind;
+                switch (exception.Status)
+                {
+                    case WebExceptionStatus.Timeout:
+                        kind = ProbeFailureKind.Timeout;
+                        break;
+                    case WebExceptionStatus.TrustFailure:
+                    case WebExceptionStatus.SecureChannelFailure:
+                        kind = ProbeFailureKind.TlsOrCertificate;
+                        break;
+                    default:
+                        kind = ProbeFailureKind.Other;
+                        break;
+                }
+                return new ProbeResult { Status = "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy, FailureKind = kind };
             }
             catch
             {
-                return new ProbeResult { Status = "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy };
+                return new ProbeResult { Status = "Failed", LatencyMs = watch.Elapsed.TotalMilliseconds, UsedProxy = usedProxy, FailureKind = ProbeFailureKind.Other };
             }
             finally
             {

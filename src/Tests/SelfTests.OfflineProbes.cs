@@ -44,7 +44,7 @@ namespace NetworkMonitorApp
                 {
                     case "get_StatusCode": value = (HttpStatusCode)code; break;
                     case "get_ContentType": value = mime; break;
-                    case "GetResponseStream": value = new MemoryStream(Encoding.UTF8.GetBytes(body)); break;
+                    case "GetResponseStream": value = body == null ? new BrokenHttpsBody() : new MemoryStream(Encoding.UTF8.GetBytes(body)); break;
                     case "Close":
                     case "Dispose": value = null; break;
                     default: return new ReturnMessage(new NotSupportedException(call.MethodName), call);
@@ -138,6 +138,7 @@ namespace NetworkMonitorApp
 
         private static void TestOfflineHttps(List<string> results)
         {
+            TestHttpsFailures(results);
             var check = ProbeChecks(results);
             const string google = "https://www.google.com/generate_204";
             const string microsoft = "https://www.msftconnecttest.com/connecttest.txt";
@@ -171,6 +172,7 @@ namespace NetworkMonitorApp
         private sealed class MixedTransport : IProbeTransport
         {
             internal bool Portal;
+            internal Func<string, ProbeResult> HttpsAnswer;
             public ProbeResult Ping(string address)
             {
                 return address == "1.1.1.1" || address == "router"
@@ -184,6 +186,7 @@ namespace NetworkMonitorApp
             }
             public ProbeResult Request(string url)
             {
+                if (HttpsAnswer != null) return HttpsAnswer(url);
                 if (url.Contains("google.com")) return new ProbeResult { Status = "Success", LatencyMs = 12 };
                 return new ProbeResult { Status = Portal ? "PortalOrIntercept" : "Failed", UsedProxy = true };
             }

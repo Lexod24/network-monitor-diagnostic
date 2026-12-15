@@ -23,9 +23,12 @@ using Microsoft.Win32;
 
 namespace NetworkMonitorApp
 {
+    internal enum ProbeFailureKind { None = 0, Timeout, TlsOrCertificate, Other }
+
     internal sealed class ProbeResult
     {
         public string Status;
+        public ProbeFailureKind FailureKind = ProbeFailureKind.None;
         public double? LatencyMs;
         public bool UsedProxy;
     }
