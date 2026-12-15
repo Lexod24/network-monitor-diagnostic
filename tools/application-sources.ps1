@@ -235,5 +235,12 @@ param([string]$Root)
     'src\UI\TemporaryCleanup\TemporaryCleanupPage.cs'
     'src\UI\Theme\GlassWindowEffects.cs'
     'src\UI\Theme\LiquidBackdropPainter.cs'
+    'src\Uninstall\Models\ApplicationIdentity.cs'
+    'src\Uninstall\Models\InstalledApplication.cs'
+    'src\Uninstall\Infrastructure\IApplicationRegistry.cs'
+    'src\Tests\SelfTests.UninstallInventory.cs'
+    'src\Uninstall\Inventory\ApplicationInventory.cs'
+    'src\Uninstall\Inventory\ApplicationEntryParser.cs'
+    'src\Uninstall\Infrastructure\WindowsApplicationRegistry.cs'
     'src\UI\Theme\LiquidGlassTheme.cs'
 ) | ForEach-Object { Join-Path $Root $_ }
