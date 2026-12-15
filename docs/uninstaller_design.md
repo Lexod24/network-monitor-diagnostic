@@ -4,6 +4,8 @@
 
 Dacă proprietatea asupra unui element este incertă, îl păstrăm. Selecția în interfață nu înlocuiește autorizarea. Repetăm verificările la executarea fiecărei operații.
 
+Directoarele de date ale Logitech G HUB și Discord au deja protecții dedicate în Cleanup (CleanupPaths.IsProtectedAppPath) și sunt cazuri permanente de regresie pentru detectarea și carantina resturilor: testele din PR 8–11 cer ca aceste locații să nu fie propuse sau mutate fără dovezi de proprietate exclusivă. Dezinstalarea aplicațiilor în sine nu este interzisă.
+
 Modulul folosește mecanisme publice Windows 10/11 și interfața proprie a aplicației. Nu copiază resurse sau implementări din alte produse. Nu modificăm Cleanup, Memory, rețeaua sau validarea certificatelor. Jurnalul local reține identificatori de operație, rezultate, numărători și coduri de eroare, fără date personale, căi, argumente sau telemetrie.
 
 ## Livrare și ordine
@@ -13,11 +15,11 @@ Modulul folosește mecanisme publice Windows 10/11 și interfața proprie a apli
 | PR | Conținut și verificare |
 |---|---|
 | 0 | Acest document. |
-| 1 | Inventar numai pentru citire. Modele, interfață de citire, adaptor Windows, parser și teste în memorie. Fără filtre de politică, interfață grafică sau procese. |
+| 1 | Inventar numai pentru citire. Modele, interfață de citire, adaptor Windows, parser și teste în memorie. Fără filtre de politică, interfață grafică sau procese. După PR 1, raportează pe calculatorul utilizatorului, doar citire, distribuția agregată a formelor de UninstallString (numărătoare pe categorii, fără căi sau nume), ca să calibrăm regula din PR 5. |
 | 2 | Filtrare, deduplicare, identificarea aplicațiilor protejate și teste de refuz. |
 | 3 | Număr rezervat. Localizarea trece integral în PR 4. Nu se deschide un PR separat. |
 | 4 | Pagină de inventar după Curățare, căutare, sortare, detalii și localizarea în cele șapte limbi. Fără acțiuni de dezinstalare. |
-| 5 | Interpretarea și validarea comenzilor EXE și MSI. Numai planuri de execuție, fără lansare. |
+| 5 | Interpretarea și validarea comenzilor EXE și MSI. Numai planuri de execuție, fără lansare. PR 5 inventariază categoriile de dezinstalatoare pe care regulile le vor refuza (de exemplu aplicații Squirrel cu Update.exe în folderul părinte al InstallLocation și pachete Burn din Package Cache), le oferă ca fallback pagina Setări Windows și include teste pentru aceste forme de comandă. |
 | 6 | Execuție oficială, așteptare, interpretarea rezultatului și confirmare independentă. Teste cu procese simulate. |
 | 7 | Confirmarea utilizatorului, progres, anulare, rezultat și verificarea manuală a întregului flux pe Windows. |
 
@@ -36,7 +38,9 @@ Modulul folosește mecanisme publice Windows 10/11 și interfața proprie a apli
 | 12 | Backup verificat, eliminare exactă și restaurare selectivă pentru registry. |
 | 13 | Confirmarea selecției, istoricul, recuperarea și retenția. |
 
-Microsoft Store, eliminarea forțată, operațiile în lot și elevarea proprie pentru HKLM sau Program Files necesită evaluări și PR-uri ulterioare separate. Helperul de memorie nu va executa operații de dezinstalare.
+**Etapa 3 (opțională, condiționată).** Planificăm un helper privilegiat pentru Program Files, ProgramData și HKLM numai dacă detecția din etapa 2 se dovedește fiabilă pe date reale și utilizatorul aprobă explicit această etapă. Aplicația principală transmite doar un identificator de operație. Helperul refuză căi arbitrare și reface independent toate verificările privind rădăcinile permise, proprietatea exclusivă, punctele de reanalizare (reparse points) și politica aplicațiilor protejate. Fiecare operație necesită confirmare UAC. Nu refolosim helperul de memorie.
+
+Microsoft Store, eliminarea forțată și operațiile în lot necesită evaluări și PR-uri ulterioare separate.
 
 ## Structură și testabilitate
 
@@ -103,9 +107,9 @@ După aprobarea începerii PR 8, comparăm observațiile de dinainte și după d
 
 ## Registry și reversibilitate
 
-În PR 12, după aprobarea etapei de eliminare, limităm operațiile la `HKCU\Software\<Editor>\<Aplicație>` și subcheia Uninstall exactă a produsului din HKCU, cu identitate și apartenență demonstrate. Dacă intrarea Uninstall persistă, confirmarea independentă lipsește. Intrarea rămâne doar în raport, fără excepție automată.
+În PR 12, după aprobarea etapei de eliminare, limităm operațiile la `HKCU\Software\<Editor>\<Aplicație>`, cu identitate și apartenență demonstrate. Subcheia Uninstall a produsului nu este eliminată de modul. Dacă persistă după dezinstalare, rămâne doar în raport; curățarea intrărilor orfane este o etapă separată, după aprobare.
 
-Nu eliminăm rădăcini de editor, HKLM, HKCR, HKU, HKCC, Classes, cheile Microsoft în afara excepției exacte, servicii, drivere, politici, autentificare sau înregistrări interne Windows Installer. Verificăm hive-ul, vizualizarea, cheia, subcheile, numele, tipurile și datele valorilor. Orice diferență față de revizuire blochează operația. Fără ștergere recursivă oarbă.
+Nu eliminăm rădăcini de editor, HKLM, HKCR, HKU, HKCC, Classes, cheile Microsoft, servicii, drivere, politici, autentificare sau înregistrări interne Windows Installer. Verificăm hive-ul, vizualizarea, cheia, subcheile, numele, tipurile și datele valorilor. Orice diferență față de revizuire blochează operația. Fără ștergere recursivă oarbă.
 
 - Carantina este privată, pe același volum. Păstrăm un manifest local al etapelor și verificăm mutarea. Pentru registry cerem backup structurat verificat înainte de eliminare, cu protecție DPAPI și export .reg opțional. Dacă backupul eșuează, sursa rămâne intactă.
 - **Manifestul nu este de încredere.** La restaurare reconstruim rădăcinile autorizate din Windows și revalidăm complet fiecare sursă, destinație, cale și cheie față de politicile curente. Nu importăm orbește fișiere .reg. Refuzăm conflictele, reinstalările și suprascrierile. Păstrăm backupul dacă restaurarea eșuează.
