@@ -121,6 +121,7 @@ param([string]$Root)
     'src\Tests\SelfTests.NetworkTelemetry.cs'
     'src\Tests\SelfTests.NetworkCapture.cs'
     'src\Tests\SelfTests.OfflineProbes.cs'
+    'src\Tests\SelfTests.HttpsFailures.cs'
     'src\Tests\SelfTests.ReportsAndUpdates.cs'
     'src\Tests\SelfTests.SpeedTestAndDashboard.cs'
     'src\Tests\SelfTests.SystemAndWidget.cs'
