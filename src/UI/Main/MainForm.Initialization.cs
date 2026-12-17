@@ -179,14 +179,20 @@ namespace NetworkMonitorApp
             cleanupViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             cleanupViewButton.Click += delegate { ShowCleanupView(); };
             navigationMenu.Controls.Add(cleanupViewButton);
+            uninstallViewButton = CreateNavigationButton(Localization.Get(language, "UninstallTab"));
+            uninstallViewButton.Location = new Point(12, 406);
+            uninstallViewButton.Size = cleanupViewButton.Size;
+            uninstallViewButton.Anchor = cleanupViewButton.Anchor;
+            uninstallViewButton.Click += delegate { ShowUninstallView(); };
+            navigationMenu.Controls.Add(uninstallViewButton);
             gameBoosterViewButton = CreateNavigationButton("🎮   " + Localization.Get(language, "GameBoosterTab"));
-            gameBoosterViewButton.Location = new Point(12, 406);
+            gameBoosterViewButton.Location = new Point(12, 467);
             gameBoosterViewButton.Size = new Size(Math.Max(130, navigationMenu.ClientSize.Width - 24), 54);
             gameBoosterViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             gameBoosterViewButton.Click += delegate { ShowGameBoosterView(); };
             navigationMenu.Controls.Add(gameBoosterViewButton);
             settingsViewButton = CreateNavigationButton("⚙   " + Localization.Get(language, "SettingsTab"));
-            settingsViewButton.Location = new Point(12, 467);
+            settingsViewButton.Location = new Point(12, 528);
             settingsViewButton.Size = new Size(Math.Max(130, navigationMenu.ClientSize.Width - 24), 54);
             settingsViewButton.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             settingsViewButton.Click += delegate { ShowSettingsView(); };
@@ -199,7 +205,7 @@ namespace NetworkMonitorApp
                 sidebarBrandTitle.Width = Math.Max(120, navigationHeader.ClientSize.Width - 24);
                 sidebarBrandTitle.Left = (navigationHeader.ClientSize.Width - sidebarBrandTitle.Width) / 2;
                 brandRule.Width = Math.Max(120, navigationHeader.ClientSize.Width - 40);
-                foreach (GlassButton button in new[] { monitorViewButton, reportViewButton, speedTestViewButton, systemViewButton, memoryViewButton, cleanupViewButton, gameBoosterViewButton, settingsViewButton }) button.Width = Math.Max(130, navigationMenu.ClientSize.Width - 24);
+                foreach (GlassButton button in new[] { monitorViewButton, reportViewButton, speedTestViewButton, systemViewButton, memoryViewButton, cleanupViewButton, uninstallViewButton, gameBoosterViewButton, settingsViewButton }) button.Width = Math.Max(130, navigationMenu.ClientSize.Width - 24);
             };
             brandLogo.Width = 84;
             brandLogo.Height = 84;
@@ -242,6 +248,9 @@ namespace NetworkMonitorApp
             viewHost.Controls.Add(systemPage);
             viewHost.Controls.Add(memoryPage);
             viewHost.Controls.Add(cleanupPage);
+            uninstallPage = new UninstallPage(() => System.Threading.Tasks.Task.Run(() =>
+                ApplicationInventoryResult.Read(new WindowsApplicationRegistry(), AppDomain.CurrentDomain.BaseDirectory))) { Visible = false };
+            viewHost.Controls.Add(uninstallPage);
             viewHost.Controls.Add(gameBoosterPage);
             viewHost.Controls.Add(connectionHistoryPage);
             viewHost.Controls.Add(settingsPage);

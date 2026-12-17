@@ -48,6 +48,7 @@ namespace NetworkMonitorApp
             TestNetworkTelemetry(results);
             TestUninstallInventory(results);
             TestUninstallPolicy(results);
+            TestUninstallPage(results);
             TestOfflineDns(results);
             TestOfflineIcmp(results);
             TestOfflineHttps(results);

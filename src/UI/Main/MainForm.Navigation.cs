@@ -208,6 +208,18 @@ namespace NetworkMonitorApp
             StyleNavigationButton(systemViewButton, true);
         }
 
+        private readonly GlassButton uninstallViewButton;
+        private readonly UninstallPage uninstallPage;
+
+        private void ShowUninstallView()
+        {
+            ActivateWorkspacePage(uninstallPage, false);
+            foreach (var button in new[] { monitorViewButton, reportViewButton, speedTestViewButton, systemViewButton,
+                memoryViewButton, cleanupViewButton, gameBoosterViewButton, settingsViewButton })
+                StyleNavigationButton(button, false);
+            uninstallPage.EnsureLoaded();
+        }
+
         private void ShowGameBoosterView()
         {
             ActivateWorkspacePage(gameBoosterPage, false);
@@ -244,6 +256,7 @@ namespace NetworkMonitorApp
 
         private void ActivateWorkspacePage(Control page, bool showOverviewHeader)
         {
+            StyleNavigationButton(uninstallViewButton, page == uninstallPage);
             activeWorkspacePage = WorkspacePageTransition.Activate(activeWorkspacePage, page, viewHost, overviewHeader, showOverviewHeader);
         }
 

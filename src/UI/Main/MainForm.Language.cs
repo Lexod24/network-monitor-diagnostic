@@ -121,6 +121,8 @@ namespace NetworkMonitorApp
             RefreshLanguageSelector();
             memoryPage.Language = language;
             cleanupPage.Language = language;
+            uninstallViewButton.Text = Localization.Get(language, "UninstallTab");
+            uninstallPage.Localize(language);
             connectionHistoryPage.Language = language;
             reportEyebrow.Text = Localization.Get(language, "NetworkTab").ToUpperInvariant();
             reportIntro.Text = Localization.Get(language, "NetworkViewTitle");
