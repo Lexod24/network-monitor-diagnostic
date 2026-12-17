@@ -10,7 +10,8 @@ namespace NetworkMonitorApp
             if (language == AppLanguage.English || language == AppLanguage.Romanian) return ApplicationLabels.Get(language, key);
             string[] translated;
             Dictionary<string, string[]> catalog = KeyTranslations.Translations;
-            if (catalog.TryGetValue(key, out translated) || NetworkTranslations.Labels.TryGetValue(key, out translated))
+            if (catalog.TryGetValue(key, out translated) || UninstallTranslations.Labels.TryGetValue(key, out translated)
+                || NetworkTranslations.Labels.TryGetValue(key, out translated))
             {
                 int index = (int)language - (int)AppLanguage.French;
                 if (index >= 0 && index < translated.Length && !String.IsNullOrWhiteSpace(translated[index])) return translated[index];

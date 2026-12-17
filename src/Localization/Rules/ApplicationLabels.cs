@@ -9,6 +9,34 @@ namespace NetworkMonitorApp
             bool ro = language == AppLanguage.Romanian;
             switch (key)
             {
+                case "UninstallTab": return ro ? "Dezinstalare" : "Uninstaller";
+                case "UninstallSearch": return ro ? "Nume sau editor" : "Name or publisher";
+                case "UninstallAll": return ro ? "Toate aplicațiile" : "All applications";
+                case "UninstallEligible": return ro ? "Eligibile" : "Eligible";
+                case "UninstallBlocked": return ro ? "Blocate" : "Blocked";
+                case "UninstallRefresh": return ro ? "Reîmprospătează" : "Refresh";
+                case "UninstallName": return ro ? "Aplicație" : "Application";
+                case "UninstallPublisher": return ro ? "Editor" : "Publisher";
+                case "UninstallDate": return ro ? "Data instalării" : "Installed on";
+                case "UninstallSize": return ro ? "Dimensiune estimată" : "Estimated size";
+                case "UninstallVersion": return ro ? "Versiune" : "Version";
+                case "UninstallLocation": return ro ? "Locație" : "Location";
+                case "UninstallSource": return ro ? "Sursă" : "Source";
+                case "UninstallLoading": return ro ? "Se încarcă aplicațiile…" : "Loading applications…";
+                case "UninstallEmpty": return ro ? "Nicio aplicație găsită" : "No matching applications";
+                case "UninstallError": return ro ? "Aplicațiile nu au putut fi încărcate" : "Unable to load applications";
+                case "UninstallCount": return ro ? "Aplicații afișate: {0}" : "Applications shown: {0}";
+                case "UninstallUnits": return ro ? "B|KiB|MiB|GiB|TiB" : "B|KiB|MiB|GiB|TiB";
+                case "UninstallNone": return ro ? "Aplicație eligibilă" : "Eligible application";
+                case "UninstallOwnApplication": return ro ? "Aplicația curentă" : "This application";
+                case "UninstallWindowsComponent": return ro ? "Componentă Windows" : "Windows component";
+                case "UninstallRuntime": return ro ? "Mediu de execuție" : "Runtime dependency";
+                case "UninstallDriver": return ro ? "Driver de dispozitiv" : "Device driver";
+                case "UninstallSecurity": return ro ? "Software de securitate" : "Security software";
+                case "UninstallMicrosoftPublisher": return ro ? "Publicată de Microsoft" : "Published by Microsoft";
+                case "UninstallNoRemove": return ro ? "Dezinstalare dezactivată" : "Removal disabled";
+                case "UninstallNoUninstallCommand": return ro ? "Fără dezinstalator înregistrat" : "No uninstaller registered";
+                case "UninstallAmbiguous": return ro ? "Date de instalare neclare" : "Unclear installation data";
                 case "AppTitle": return "Network & System Monitor";
                 case "ApplicationSettings": return ro ? "Setări aplicație" : "Application settings";
                 case "ConnectionAlertsEnabled": return ro ? "Notifică-mă despre întreruperile conexiunii și revenirea ei" : "Notify me about connection interruptions and recovery";
