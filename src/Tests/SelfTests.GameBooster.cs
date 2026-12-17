@@ -126,6 +126,55 @@ namespace NetworkMonitorApp
             }
         }
 
+        private static bool VerifyGameSessionReport()
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(GameBoosterPage);
+            var active = type.GetProperty("Active", flags).GetSetMethod(true);
+            var hints = new HashSet<string>();
+            using (var page = new GameBoosterPage(false))
+            {
+                var card = page.Controls["GameBoosterContent"].Controls["GameBoosterSession"];
+                var close = card.Controls["CloseSessionReport"] as GlassButton;
+                var hint = card.Controls["SessionHint"];
+                var summary = card.Controls["SessionHeading"];
+                var report = (Label)type.GetField("report", flags).GetValue(page);
+                if (close == null || hint == null || summary == null) return false;
+                type.GetField("path", flags).SetValue(page, @"C:\Games\Example.exe");
+                foreach (AppLanguage language in Enum.GetValues(typeof(AppLanguage)))
+                {
+                    page.Localize(language);
+                    if (close.Visible || report.Visible || !hints.Add(hint.Text)) return false;
+                    type.GetField("sessionExecutable", flags).SetValue(page, @"C:\Games\Example.exe");
+                    type.GetField("lastName", flags).SetValue(page, "Example");
+                    active.Invoke(page, new object[] { true });
+                    var priority = (GamePriority)type.GetField("priorityBoost", flags).GetValue(page);
+                    var plan = (GamePowerPlan)type.GetField("powerPlan", flags).GetValue(page);
+                    priority.Status = "Priority active";
+                    plan.Status = "Power active";
+                    page.ObserveHardware(89, 72, 81);
+                    page.ObserveHardware(10, 12, 21);
+                    page.Localize(language);
+                    if (!report.Visible || close.Visible || !hints.Add(hint.Text) || !report.Text.Contains("89%")) return false;
+                    type.GetMethod("EndSession", flags).Invoke(page, null);
+                    page.ObserveHardware(100, 100, 100);
+                    page.Localize(language);
+                    if (!close.Visible || !hints.Add(hint.Text) || !summary.Text.Contains("Example") ||
+                        report.Text.Contains("active") || !report.Text.Contains("89%") || report.Text.Contains("100%")) return false;
+                    foreach (int width in new[] { 1175, 325, 720 })
+                    {
+                        page.Size = new Size(width, 700);
+                        if (summary.Right > close.Left || hint.Top < summary.Bottom ||
+                            report.Top < hint.Bottom || report.Bottom > card.Height) return false;
+                    }
+                    close.PerformClick();
+                    page.Localize(language);
+                    if (report.Visible || summary.Visible || close.Visible) return false;
+                }
+                return true;
+            }
+        }
+
         private static bool VerifyGameBoosterLayout()
         {
             using (var page = new GameBoosterPage(false))

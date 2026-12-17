@@ -33,6 +33,7 @@ namespace NetworkMonitorApp
             bool gameProfiles = normalizedGameProfiles.Count == 1 && String.Equals(normalizedGameProfiles[0], @"C:\Games\A.exe", StringComparison.OrdinalIgnoreCase);
             results.Add((gameProfiles ? "PASS" : "FAIL") + " | multiple game profile validation | de-duplicates paths case-insensitively and rejects non-executable entries");
             VerifyInstalledGameDiscovery(results);
+            results.Add((VerifyGameSessionReport() ? "PASS" : "FAIL") + " | Game Booster session | localized waiting, live peaks, completed report and dismissal");
             bool gameBoosterLayout = VerifyGameBoosterLayout();
             results.Add((gameBoosterLayout ? "PASS" : "FAIL") + " | Game Booster layout | panels and the Remove button stay inside the viewport when shrinking and expanding");
             bool benchmarkModeSelection = VerifyBenchmarkModeSelection();

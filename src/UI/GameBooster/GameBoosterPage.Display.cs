@@ -59,6 +59,11 @@ namespace NetworkMonitorApp
         private string LocalizeFrameCaptureError(string error)
         {
             if (error == null) return "";
+            if (!Active && capturedFrames == 0 && error != "x64 capture unavailable")
+                return T("FPS data was unavailable for this session.", "Datele FPS nu au fost disponibile pentru această sesiune.",
+                    "Les FPS de cette session sont indisponibles.", "No hay datos de FPS para esta sesión.",
+                    "Dati FPS non disponibili per questa sessione.", "Für diese Sitzung liegen keine FPS-Daten vor.",
+                    "Não há dados de FPS para esta sessão.");
             if (error == "x64 capture unavailable") return CaptureArchitectureText();
             if (error.IndexOf("64 MiB", StringComparison.OrdinalIgnoreCase) >= 0)
                 return T("Frame capture reached its 64 MiB limit; metrics cover captured data", "Captura a atins limita de 64 MiB; valorile acoperă datele capturate", "La capture a atteint 64 Mio ; les mesures couvrent les données capturées", "La captura alcanzó el límite de 64 MiB; las métricas cubren los datos capturados", "La cattura ha raggiunto il limite di 64 MiB; le metriche coprono i dati acquisiti", "Die Erfassung erreichte 64 MiB; die Messwerte beziehen sich auf die erfassten Daten", "A captura atingiu o limite de 64 MiB; as métricas abrangem os dados capturados");
@@ -66,6 +71,11 @@ namespace NetworkMonitorApp
                 return T("No frame data arrived within 30 seconds; the game session continues without FPS metrics", "Nu au sosit cadre în 30 de secunde; sesiunea jocului continuă fără valori FPS", "Aucune image reçue en 30 secondes ; la session continue sans mesures FPS", "No llegaron fotogramas en 30 segundos; la sesión continúa sin métricas FPS", "Nessun fotogramma ricevuto in 30 secondi; la sessione continua senza metriche FPS", "30 Sekunden lang keine Frames; die Spielsitzung läuft ohne FPS-Messwerte weiter", "Não chegaram fotogramas em 30 segundos; a sessão continua sem métricas de FPS");
             if (error.IndexOf("exited before producing", StringComparison.OrdinalIgnoreCase) >= 0)
                 return T("Windows or the game did not allow frame capture; the session continues without FPS metrics", "Windows sau jocul nu au permis captura cadrelor; sesiunea continuă fără valori FPS", "Windows ou le jeu a bloqué la capture ; la session continue sans mesures FPS", "Windows o el juego no permitieron capturar fotogramas; la sesión continúa sin métricas FPS", "Windows o il gioco non hanno consentito la cattura; la sessione continua senza metriche FPS", "Windows oder das Spiel haben die Frame-Erfassung verhindert; die Sitzung läuft ohne FPS-Messwerte weiter", "O Windows ou o jogo não permitiram a captura; a sessão continua sem métricas de FPS");
+            if (!Active)
+                return T("Frame capture stopped before the session ended.", "Captura cadrelor s-a oprit înainte de finalul sesiunii.",
+                    "La capture s’est arrêtée avant la fin de la session.", "La captura se detuvo antes de finalizar la sesión.",
+                    "La cattura si è interrotta prima della fine della sessione.", "Die Erfassung endete vor Sitzungsende.",
+                    "A captura parou antes do fim da sessão.");
             return T("Frame capture is unavailable; the game session continues normally", "Captura cadrelor nu este disponibilă; sesiunea jocului continuă normal", "La capture d'images est indisponible ; la session continue normalement", "La captura de fotogramas no está disponible; la sesión continúa con normalidad", "La cattura dei fotogrammi non è disponibile; la sessione continua normalmente", "Die Frame-Erfassung ist nicht verfügbar; die Spielsitzung läuft normal weiter", "A captura de fotogramas não está disponível; a sessão continua normalmente");
         }
 
@@ -86,20 +96,20 @@ namespace NetworkMonitorApp
             gameSelector.Enabled = !Active;
             remove.Enabled = !Active && !String.IsNullOrEmpty(path);
             launch.Enabled = !Active && !String.IsNullOrEmpty(path);
-            status.Text = Active ? T("Playing · the app pauses its RAM optimizer", "Joc activ · optimizarea RAM a aplicației este suspendată", "Jeu actif · l'optimiseur RAM de l'application est suspendu", "Juego activo · el optimizador de RAM de la aplicación está en pausa", "Gioco attivo · l'ottimizzatore RAM dell'app è in pausa", "Spiel aktiv · die RAM-Optimierung der App ist pausiert", "Jogo ativo · a otimização de RAM da aplicação está em pausa") :
+            status.Text = Active ? T("Game Booster active", "Amplificator jocuri activ", "Optimisation des jeux active", "Optimizador de juegos activo", "Ottimizzazione giochi attiva", "Spieloptimierung aktiv", "Otimizador de jogos ativo") :
                 detectionWarning ?? (String.IsNullOrEmpty(path) ? T("Choose a game executable to create a profile", "Alege executabilul jocului pentru a crea un profil", "Choisissez l'exécutable du jeu pour créer un profil", "Elige el ejecutable del juego para crear un perfil", "Scegli l'eseguibile del gioco per creare un profilo", "Wähle die Spieldatei, um ein Profil anzulegen", "Escolha o executável do jogo para criar um perfil") : T("Waiting for game", "În așteptarea jocului", "En attente du jeu", "Esperando el juego", "In attesa del gioco", "Warte auf das Spiel", "A aguardar o jogo"));
             string boostState = String.Join(Environment.NewLine, new[] { priorityBoost.Status, powerPlan.Status }.Where(delegate(string item) { return !String.IsNullOrWhiteSpace(item); }).ToArray());
             string gameLabel = lastName;
             if (Active && !GameDetection.Matches(path, sessionExecutable))
                 gameLabel += "  ·  " + Path.GetFileName(Path.GetDirectoryName(sessionExecutable)) + "\\" + Path.GetFileName(sessionExecutable);
-            report.Text = lastName == null ? boostState : (String.IsNullOrWhiteSpace(boostState) ? "" : boostState + Environment.NewLine) + gameLabel + "   ·   " + (Active ? runtime.Elapsed : lastDuration).ToString(@"hh\:mm\:ss") +
-                Environment.NewLine + T("System peaks while the game was running", "Maximele sistemului cât timp jocul a rulat", "Pics du système pendant le jeu", "Máximos del sistema durante el juego", "Picchi del sistema durante il gioco", "Systemspitzen während des Spiels", "Máximos do sistema enquanto o jogo esteve em execução") +
-                Environment.NewLine + "CPU   " + GamePeaks.Metric(peaks.Cpu, "%") + "      GPU   " + GamePeaks.Metric(peaks.Gpu, "%") + "      RAM   " + GamePeaks.Metric(peaks.Ram, "%") +
+            string details = lastName == null ? boostState : (String.IsNullOrWhiteSpace(boostState) ? "" : boostState + Environment.NewLine) +
+                "CPU   " + GamePeaks.Metric(peaks.Cpu, "%") + "      GPU   " + GamePeaks.Metric(peaks.Gpu, "%") + "      RAM   " + GamePeaks.Metric(peaks.Ram, "%") +
                 Environment.NewLine + "Gateway   " + GamePeaks.Metric(peaks.Gateway, " ms") + "      Internet IPv4   " + GamePeaks.Metric(peaks.Internet, " ms") +
                 Environment.NewLine + T("Average present rate", "Rată medie de prezentare", "Fréquence moyenne de présentation", "Tasa media de presentación", "Frequenza media di presentazione", "Durchschnittliche Present-Rate", "Taxa média de apresentação") + "   " + GamePeaks.Metric(averageFps, " FPS") +
                 "      " + T("95th percentile frame time", "Timp cadru percentila 95", "Temps d'image au 95e centile", "Tiempo de fotograma percentil 95", "Tempo fotogramma percentile 95", "95. Perzentil Framezeit", "Tempo de fotograma percentil 95") + "   " + GamePeaks.Metric(p95FrameTimeMs, " ms") +
                 "      " + T("Frames captured", "Cadre capturate", "Images capturées", "Fotogramas capturados", "Fotogrammi acquisiti", "Erfasste Frames", "Fotogramas capturados") + "   " + capturedFrames.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) +
                 (frameCaptureStatus == null ? "" : Environment.NewLine + LocalizeFrameCaptureError(frameCaptureStatus));
+            PresentSession(gameLabel, details);
         }
     }
 }
