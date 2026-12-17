@@ -9,7 +9,8 @@ namespace NetworkMonitorApp
         private const string Root = @"Software\Microsoft\Windows\CurrentVersion\Uninstall";
         private static readonly string[] Fields = {
             "DisplayName", "Publisher", "DisplayVersion", "InstallDate", "EstimatedSize",
-            "InstallLocation", "UninstallString", "QuietUninstallString", "DisplayIcon", "WindowsInstaller"
+            "InstallLocation", "UninstallString", "QuietUninstallString", "DisplayIcon", "WindowsInstaller",
+            "SystemComponent", "ParentKeyName", "ReleaseType", "NoRemove"
         };
 
         public bool Is64BitOperatingSystem { get { return Environment.Is64BitOperatingSystem; } }

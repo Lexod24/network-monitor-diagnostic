@@ -10,6 +10,11 @@ namespace NetworkMonitorApp
     {
         internal static List<InstalledApplication> Read(IApplicationRegistry source)
         {
+            return Read(source, null);
+        }
+
+        internal static List<InstalledApplication> Read(IApplicationRegistry source, ApplicationDeduplicator duplicates)
+        {
             var result = new List<InstalledApplication>();
             var views = source.Is64BitOperatingSystem
                 ? new[] { RegistryView.Registry32, RegistryView.Registry64 }
@@ -30,7 +35,7 @@ namespace NetworkMonitorApp
                     catch (UnauthorizedAccessException) { continue; }
                     catch (SecurityException) { continue; }
                     catch (IOException) { continue; }
-                    if (values != null)
+                    if (values != null && (duplicates == null || duplicates.Keep(hive, view, key, values)))
                         result.Add(ApplicationEntryParser.Parse(hive, view, key, values));
                 }
             }
