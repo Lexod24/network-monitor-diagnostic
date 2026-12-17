@@ -134,3 +134,25 @@ Nu eliminăm rădăcini de editor, HKLM, HKCR, HKU, HKCC, Classes, cheile Micros
 - Carantina este privată, pe același volum. Păstrăm un manifest local al etapelor și verificăm mutarea. Pentru registry cerem backup structurat verificat înainte de eliminare, cu protecție DPAPI și export .reg opțional. Dacă backupul eșuează, sursa rămâne intactă.
 - **Manifestul nu este de încredere.** La restaurare reconstruim rădăcinile autorizate din Windows și revalidăm complet fiecare sursă, destinație, cale și cheie față de politicile curente. Nu importăm orbește fișiere .reg. Refuzăm conflictele, reinstalările și suprascrierile. Păstrăm backupul dacă restaurarea eșuează.
 - Retenția propusă este de 30 de zile. Eliminarea definitivă necesită confirmare până la validarea separată a expirării. Raportăm distinct spațiul mutat în carantină și cel efectiv eliberat. Restaurarea resturilor nu reinstalează produsul.
+
+## Validare fără mașină virtuală
+
+Pe calculatorul utilizatorului, Windows Home nu oferă Windows Sandbox sau Hyper-V. Nu există o mașină virtuală sau un al doilea calculator. Testăm pe Windows real și limităm riscul prin restricțiile de mai jos.
+
+- **Poarta de test.** Până la acceptarea explicită a utilizatorului, `UninstallExecutionCoordinator` poate lansa numai dezinstalatoarele aplicațiilor de test proprii. Sunt obligatorii atât editorul „NSM Test”, cât și un identificator din lista de test. Restul verificărilor de siguranță rămân obligatorii. Orice alt produs primește `Fallback` către Setări Windows. Testele automate cer zero lansări în afara listei.
+- **Pachete.** Pregătim patru aplicații dummy cu identificatori distincți. Folosim Inno Setup per utilizator și per calculator (cu UAC), plus MSI per utilizator și per calculator. Fiecare instalează un singur fișier de test într-un folder izolat propriu și înregistrează o intrare Uninstall cu editorul „NSM Test”.
+- **Protocol.** Înainte de fiecare serie, utilizatorul creează un punct de restaurare Windows. Testele se fac dintr-un cont local standard dedicat. Utilizatorul acceptă sau refuză UAC conform scenariului. Raportul consemnează rezultatele fără căi sau nume personale.
+- **Scoaterea porții.** Cerem rezultate trecute pe aplicațiile dummy pentru UAC acceptat și refuzat, anularea dezinstalării, proces copil care continuă, lipsa unui handle, MSI 3010, închiderea aplicației și două cereri simultane de dezinstalare. Poarta se elimină numai printr-un PR dedicat, aprobat explicit de utilizator după verificarea rezultatelor.
+
+GPT scrie codul, scripturile și pachetele dummy, rulează build-urile și testele automate și redactează raportul. Utilizatorul activează System Restore, creează punctele de restaurare și contul standard, instalează pachetele și răspunde solicitărilor UAC. GPT nu creează conturi sau puncte de restaurare, nu își ridică privilegiile și nu lansează dezinstalatoare din afara listei. Dacă un pas cere administrator, GPT se oprește și îi cere utilizatorului să îl efectueze.
+
+## Decizii pentru PR 6 și PR 7
+
+Aceste decizii înlocuiesc indicațiile anterioare despre lansarea directă prin ShellExecuteEx și urmărirea descendenților.
+
+- Identificăm executabilul prin volum, ID de fișier, dimensiune și momentul ultimei modificări. Reverificăm strămoșii și respingem punctele de reanalizare. Nu calculăm SHA-256 al conținutului executabilului.
+- Folosim `Process.Start` cu `UseShellExecute=true`. Un rezultat `null` lasă operația neconfirmată. Introducem P/Invoke pentru lansare numai dacă un test real demonstrează o limită.
+- Nu urmărim procesele copil. Repetăm inventarierea la două secunde și cerem două confirmări consecutive ale absenței. Păstrăm verificarea MSI independentă. „Neconfirmat” este o stare normală. În PR 7 oferim opțiunile manuale „Am terminat” și „Continuă să aștept”. Acestea nu înlocuiesc verificările.
+- Nu recuperăm persistent operațiile întrerupte. Jurnalul minimal exclude nume, căi, comenzi și ProductCode.
+- Fereastra de confirmare din PR 7 afișează numele și editorul aplicației, numele fișierului dezinstalatorului și folderul acestuia.
+- Putem uni PR 6B și PR 6C dacă respectăm limitele de fișiere și linii.
