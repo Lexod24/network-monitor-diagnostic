@@ -73,6 +73,26 @@ Identitatea include cheia exactă și contextul instalării. Pentru MSI includem
 
 Din PR 2 filtrăm SystemComponent, ParentKeyName, actualizările Windows și intrările fără nume valid. Respectăm NoRemove. Blocăm cu explicație aplicația proprie, componentele Microsoft/Windows, driverele, produsele de securitate, runtime-urile partajate precum Visual C++ Redistributable și orice identitate incertă.
 
+## Calibrare PR 5: forme de UninstallString
+
+Pe un singur calculator Windows am clasificat 197 de intrări distincte, cu 21 de duplicate HKCU ignorate și 0 citiri omise.
+
+| Forma comenzii | Intrări |
+|---|---:|
+| msiexec | 137 |
+| Executabil sub InstallLocation | 26 |
+| Package Cache (Burn) | 7 |
+| Executabil în Program Files, AppData sau ProgramData fără potrivire cu InstallLocation | 18 |
+| Altă formă sau comandă necunoscută | 3 |
+| Fără comandă | 6 |
+| Executabil în folderul părinte al InstallLocation (Squirrel) | 0 |
+| rundll32 | 0 |
+| cmd sau PowerShell | 0 |
+
+Pentru Squirrel, rundll32 și cmd/PowerShell nu avem exemple în eșantion. Verificăm aceste forme pe un sistem Windows de test. Cifrele includ componente pe care PR 2 le filtrează sau le blochează. După PR 4 repetăm măsurarea pe lista vizibilă în pagină.
+
+**Regulă propusă pentru cele 18 intrări fără potrivire cu InstallLocation.** Pe lângă verificările generale, permitem lansarea numai dacă folderul executabilului se află cu cel puțin un nivel sub o rădăcină cunoscută, niciun alt produs din inventar nu folosește acel folder și calea nu se află pe lista de interdicții. Numele fișierului (de exemplu, `unins000.exe`) nu dovedește apartenența la produs. Dacă o condiție nu este îndeplinită sau nu poate fi verificată, oferim deschiderea paginii Aplicații instalate din Setări Windows. În MVP, pentru Burn/Package Cache oferim întotdeauna această alternativă.
+
 ## Dezinstalator oficial și confirmare
 
 1. Utilizatorul confirmă produsul și editorul. Reverificăm identitatea și politica. Nu executăm automat QuietUninstallString.
