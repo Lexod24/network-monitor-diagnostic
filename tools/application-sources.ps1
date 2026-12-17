@@ -153,6 +153,7 @@ param([string]$Root)
     'src\UI\GameBooster\GameBoosterPage.Display.cs'
     'src\UI\GameBooster\GameBoosterPage.Profiles.cs'
     'src\UI\GameBooster\GameBoosterPage.Session.cs'
+    'src\UI\GameBooster\GameBoosterPage.SessionReport.cs'
     'src\UI\GameBooster\GameBoosterPage.cs'
     'src\UI\Main\ApplicationPreferences.cs'
     'src\UI\Main\MainForm.Exit.cs'

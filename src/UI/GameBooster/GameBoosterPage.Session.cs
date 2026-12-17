@@ -84,6 +84,9 @@ namespace NetworkMonitorApp
             if (benchmarkCapture != null) SetBenchmarkIncomplete();
             DisposeBenchmark();
             benchmarkBoost.Cancel();
+            // Only restoration outcomes should survive the session, never live boost messages.
+            priorityBoost.Status = null;
+            powerPlan.Status = null;
             powerPlan.Restore();
             priorityBoost.Restore();
             if (frameCapture != null) { frameCapture.Dispose(); frameCapture = null; }
