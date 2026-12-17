@@ -14,6 +14,10 @@ namespace NetworkMonitorApp
         internal string UninstallString { get; set; }
         internal string QuietUninstallString { get; set; }
         internal string DisplayIcon { get; set; }
+        internal int? SystemComponent { get; set; }
+        internal string ParentKeyName { get; set; }
+        internal string ReleaseType { get; set; }
+        internal int? NoRemove { get; set; }
         internal int? WindowsInstaller { get; set; }
     }
 }

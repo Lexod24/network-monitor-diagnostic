@@ -35,6 +35,10 @@ namespace NetworkMonitorApp
                 UninstallString = get("UninstallString") as string,
                 QuietUninstallString = get("QuietUninstallString") as string,
                 DisplayIcon = get("DisplayIcon") as string,
+                SystemComponent = get("SystemComponent") as int?,
+                ParentKeyName = get("ParentKeyName") as string,
+                ReleaseType = get("ReleaseType") as string,
+                NoRemove = get("NoRemove") as int?,
                 WindowsInstaller = installer
             };
         }
