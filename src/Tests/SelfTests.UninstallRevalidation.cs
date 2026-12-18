@@ -18,6 +18,7 @@ namespace NetworkMonitorApp
             internal MsiProductState State = MsiProductState.Installed;
             internal string Mode = "";
             internal bool Link;
+            internal string TestKey = "example";
             internal readonly Dictionary<string, object> Values = new Dictionary<string, object> {
                 { "DisplayName", "Sample" }, { "Publisher", "Example" }, { "InstallLocation", Location },
                 { "UninstallString", Location + @"\remove.exe /remove" }
@@ -51,7 +52,7 @@ namespace NetworkMonitorApp
                 if (Mode == "absent" || hive != RegistryHive.CurrentUser ||
                     (view == RegistryView.Registry64 && Mode != "duplicate" && Mode != "conflict"))
                     return new string[0];
-                string key = Values.ContainsKey("WindowsInstaller") ? MsiApiFake.Code : "example";
+                string key = Values.ContainsKey("WindowsInstaller") ? MsiApiFake.Code : TestKey;
                 return Mode == "shared" ? new[] { key, "other" } : new[] { key };
             }
 

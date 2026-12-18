@@ -107,7 +107,7 @@ namespace NetworkMonitorApp
                 Regex.IsMatch(path, @"(?i)\\(windows|temp|tmp|downloads|windowsapps|common files|package cache|microsoft)(\\|$)");
         }
 
-        private static string Fingerprint(InstalledApplication app)
+        internal static string Fingerprint(InstalledApplication app)
         {
             var id = app.Identity;
             using (var buffer = new MemoryStream())
