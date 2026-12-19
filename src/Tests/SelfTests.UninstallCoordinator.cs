@@ -77,6 +77,7 @@ namespace NetworkMonitorApp
             changed("disappeared", c => c.Source.Mode = "absent", RevalidationReason.KeyAbsent);
             changed("incomplete", c => c.Source.Mode = "incomplete", RevalidationReason.Incomplete);
             changed("registry changed", c => c.Source.Values["DisplayVersion"] = "9", RevalidationReason.FingerprintChanged);
+            changed("registry publisher changed", c => c.Source.Values["Publisher"] = "Other", RevalidationReason.FingerprintChanged);
             changed("replaced", c => c.Source.Current = new ExecutableIdentity(9,2,3,4,5), RevalidationReason.FileChanged);
             changed("junction", c => c.Source.Link = true, RevalidationReason.UnsafeFile);
             foreach (MsiProductState state in Enum.GetValues(typeof(MsiProductState)))
