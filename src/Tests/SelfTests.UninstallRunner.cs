@@ -1,3 +1,4 @@
+using System.IO;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -106,6 +107,80 @@ namespace NetworkMonitorApp
             var clock = new StopwatchClock();
             var before = clock.Now;
             check("elapsed advances", SpinWait.SpinUntil(() => clock.Now > before, 1000));
+            TestLeaseFileSystem(results);
+        }
+
+        private static void TestLeaseFileSystem(List<string> results)
+        {
+            string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                var reader = new WindowsExecutableIdentityReader();
+                Action<string, bool, bool, Action<string>> verify = (name, held, expectIOException, operation) =>
+                {
+                    // Independent fixtures keep an unexpected delete or rename from masking later results.
+                    string parent = Path.Combine(root, Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(parent);
+                    string path = Path.Combine(parent, "dummy.exe");
+                    File.WriteAllText(path, "test data only");
+                    string label = " | lease fs | " + name;
+                    using (var lease = reader.Acquire(path))
+                    {
+                        if (lease == null)
+                        {
+                            results.Add("FAIL" + label + " | Acquire returned null");
+                            return;
+                        }
+                        if (!held) lease.Dispose();
+                        try
+                        {
+                            operation(path);
+                            results.Add(expectIOException ? "FAIL" + label + " | operation succeeded" : "PASS" + label);
+                        }
+                        catch (IOException e)
+                        {
+                            bool blocked = !(e is FileNotFoundException || e is DirectoryNotFoundException);
+                            results.Add(expectIOException && blocked ? "PASS" + label :
+                                "FAIL" + label + " | " + e.GetType().Name + " " + e.HResult.ToString("X8"));
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            results.Add("FAIL" + label + " | UnauthorizedAccessException");
+                        }
+                    }
+                };
+
+                Action<string> rename = path => File.Move(path, path + ".renamed");
+                Action<string> renameParent = path =>
+                {
+                    string parent = Path.GetDirectoryName(path);
+                    Directory.Move(parent, parent + ".renamed");
+                };
+                verify("write blocked", true, true, path =>
+                {
+                    using (File.Open(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) { }
+                });
+                verify("delete blocked", true, true, File.Delete);
+                verify("rename blocked", true, true, rename);
+                verify("parent rename blocked", true, true, renameParent);
+                verify("read allowed", true, false, path =>
+                {
+                    using (var stream = File.OpenRead(path))
+                        if (stream.ReadByte() != 't') throw new IOException("Unexpected test data");
+                });
+                verify("rename after dispose", false, false, rename);
+                verify("parent rename after dispose", false, false, renameParent);
+                verify("delete after dispose", false, false, path =>
+                {
+                    File.Delete(path);
+                    if (File.Exists(path)) throw new IOException("Test file still exists");
+                });
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
         }
     }
 }
