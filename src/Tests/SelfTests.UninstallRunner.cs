@@ -200,6 +200,43 @@ namespace NetworkMonitorApp
             catch (IOException e) { return e.HResult == unchecked((int)0x80070020); }
         }
 
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", EntryPoint = "GetShortPathNameW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern uint LeaseShortPath(string path, System.Text.StringBuilder buffer, uint size);
+
+        private static void TestLeaseShortName(string root, WindowsExecutableIdentityReader reader, List<string> results)
+        {
+            string folder = Path.Combine(root, "ShortNameLeaseFixture");
+            Directory.CreateDirectory(folder);
+            string file = Path.Combine(folder, "dummy.exe");
+            File.WriteAllText(file, "test only");
+            var buffer = new System.Text.StringBuilder(32768);
+            uint length = LeaseShortPath(file, buffer, (uint)buffer.Capacity);
+            const string label = " | lease fs | short name | ";
+            if (length == 0 || length >= buffer.Capacity)
+            {
+                results.Add("FAIL" + label + "GetShortPathName Win32 " + Marshal.GetLastWin32Error());
+                return;
+            }
+            string alias = buffer.ToString();
+            if (String.Equals(alias, file, StringComparison.OrdinalIgnoreCase))
+            {
+                results.Add("SKIP" + label + "N/A: 8.3 dezactivat");
+                return;
+            }
+            if (!File.Exists(alias)) { results.Add("FAIL" + label + "alias missing"); return; }
+            using (var lease = reader.Acquire(alias))
+            {
+                if (lease == null) { results.Add("PASS" + label + "null"); return; }
+                bool write = LeaseBlocked(() => { using (File.Open(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) { } });
+                bool rename = LeaseBlocked(() => File.Move(file, file + ".moved"));
+                if (!rename) File.Move(file + ".moved", file);
+                bool delete = LeaseBlocked(() => File.Delete(file));
+                results.Add((write && rename && delete && File.Exists(file) ? "PASS" : "FAIL") +
+                    label + "lease blocked write=" + write + " rename=" + rename + " delete=" + delete);
+            }
+        }
+
         private static void TestLeaseBoundaries(List<string> results)
         {
             var reader = new WindowsExecutableIdentityReader();
@@ -210,15 +247,30 @@ namespace NetworkMonitorApp
             Directory.CreateDirectory(root);
             try
             {
+                TestLeaseShortName(root, reader, results);
                 Directory.CreateDirectory(c);
                 File.WriteAllText(file, "test only");
                 foreach (string dir in new[] { a, b, c })
                 {
                     string moved = dir + ".moved", name = Path.GetFileName(dir);
+                    bool denied = false;
                     using (var lease = reader.Acquire(file))
-                        check(name + " blocked", lease != null && LeaseBlocked(() => Directory.Move(dir, moved)) && File.Exists(file));
+                    {
+                        if (lease != null)
+                        {
+                            try { Directory.Move(dir, moved); }
+                            catch (Exception e)
+                            {
+                                denied = (e is IOException || e is UnauthorizedAccessException) &&
+                                    (e.HResult == unchecked((int)0x80070020) || e.HResult == unchecked((int)0x80070005));
+                            }
+                        }
+                        denied = denied && Directory.Exists(dir) && File.Exists(file) &&
+                            !Directory.Exists(moved) && !File.Exists(moved);
+                    }
                     bool restored = Directory.Exists(dir) && !Directory.Exists(moved);
                     if (restored) Directory.Move(dir, moved);
+                    check(name + " blocked", denied && restored && Directory.Exists(moved) && !Directory.Exists(dir));
                     check(name + " after dispose", restored && Directory.Exists(moved));
                     Directory.Move(moved, dir);
                 }
