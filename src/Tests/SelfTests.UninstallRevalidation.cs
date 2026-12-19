@@ -18,6 +18,15 @@ namespace NetworkMonitorApp
             internal MsiProductState State = MsiProductState.Installed;
             internal string Mode = "";
             internal bool Link;
+            internal bool LeaseOpen;
+            internal string LeaseMode { get; set; }
+            public ExecutableLease Acquire(string path)
+            {
+                if (LeaseMode == "blocked") return null;
+                LeaseOpen = true;
+                var identity = LeaseMode == "changed" ? new ExecutableIdentity(9,2,3,4,5) : Current;
+                return new ExecutableLease(identity, () => LeaseOpen = false);
+            }
             internal string TestKey = "example";
             internal readonly Dictionary<string, object> Values = new Dictionary<string, object> {
                 { "DisplayName", "Sample" }, { "Publisher", "Example" }, { "InstallLocation", Location },

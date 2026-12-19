@@ -8,6 +8,7 @@ namespace NetworkMonitorApp
 {
     internal sealed class WindowsExecutableIdentityReader : IExecutableIdentityReader
     {
+        private const uint FileReadData = 0x00000001;
         private const uint OpenExisting = 3;
         private const uint OpenReparsePoint = 0x00200000;
         private const uint BackupSemantics = 0x02000000;
@@ -43,6 +44,18 @@ namespace NetworkMonitorApp
 
         public ExecutableIdentity Read(string path)
         {
+            using (var lease = Open(path, false))
+                return lease == null ? null : lease.Identity;
+        }
+
+        public ExecutableLease Acquire(string path)
+        {
+            return Open(path, true);
+        }
+
+        private static ExecutableLease Open(string path, bool protectFile)
+        {
+            bool transferred = false;
             var handles = new Stack<SafeFileHandle>();
             try
             {
@@ -56,7 +69,8 @@ namespace NetworkMonitorApp
                 {
                     current = Path.Combine(current, part);
                     bool last = current == path;
-                    var handle = CreateFileW(current, 0, last ? FileShare.Read : FileShare.ReadWrite,
+                    uint access = last && protectFile ? FileReadData : 0u;
+                    var handle = CreateFileW(current, access, last ? FileShare.Read : FileShare.ReadWrite,
                         IntPtr.Zero, OpenExisting, OpenReparsePoint | BackupSemantics, IntPtr.Zero);
                     handles.Push(handle);
                     FileDetails details;
@@ -70,7 +84,10 @@ namespace NetworkMonitorApp
                         (uint)Marshal.SizeOf(typeof(FileIdentifier))) || (id.Low == 0 && id.High == 0)) return null;
                     long size = ((long)details.SizeHigh << 32) | details.SizeLow;
                     long time = ((long)details.Modified.dwHighDateTime << 32) | (uint)details.Modified.dwLowDateTime;
-                    return new ExecutableIdentity(id.Volume, id.Low, id.High, size, time);
+                    var identity = new ExecutableIdentity(id.Volume, id.Low, id.High, size, time);
+                    var lease = new ExecutableLease(identity, () => Close(handles));
+                    transferred = true;
+                    return lease;
                 }
                 return null;
             }
@@ -83,8 +100,13 @@ namespace NetworkMonitorApp
             }
             finally
             {
-                while (handles.Count != 0) handles.Pop().Dispose();
+                if (!transferred) Close(handles);
             }
+        }
+
+        private static void Close(Stack<SafeFileHandle> handles)
+        {
+            while (handles.Count != 0) handles.Pop().Dispose();
         }
     }
 }
