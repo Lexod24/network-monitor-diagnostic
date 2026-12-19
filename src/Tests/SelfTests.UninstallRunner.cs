@@ -1,3 +1,5 @@
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
 using System.IO;
 using System;
 using System.Collections.Generic;
@@ -108,6 +110,7 @@ namespace NetworkMonitorApp
             var before = clock.Now;
             check("elapsed advances", SpinWait.SpinUntil(() => clock.Now > before, 1000));
             TestLeaseFileSystem(results);
+            TestLeaseBoundaries(results);
         }
 
         private static void TestLeaseFileSystem(List<string> results)
@@ -181,6 +184,102 @@ namespace NetworkMonitorApp
             {
                 Directory.Delete(root, true);
             }
+        }
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern SafeFileHandle OpenLeaseTestDir(string path, uint access, uint share, IntPtr sa, int mode, int flags, IntPtr template);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
+        private static extern bool SetLeaseJunction(SafeFileHandle h, uint code, byte[] input, int length, IntPtr output, int size, out int bytes, IntPtr asyncData);
+
+        private static bool LeaseBlocked(Action action)
+        {
+            try { action(); return false; }
+            catch (IOException e) { return e.HResult == unchecked((int)0x80070020); }
+        }
+
+        private static void TestLeaseBoundaries(List<string> results)
+        {
+            var reader = new WindowsExecutableIdentityReader();
+            Action<string, bool> check = (name, ok) => results.Add((ok ? "PASS" : "FAIL") + " | lease fs | " + name);
+            string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            string a = Path.Combine(root, "first"), b = Path.Combine(a, "second"), c = Path.Combine(b, "third.exe");
+            string file = Path.Combine(c, "dummy.exe");
+            Directory.CreateDirectory(root);
+            try
+            {
+                Directory.CreateDirectory(c);
+                File.WriteAllText(file, "test only");
+                foreach (string dir in new[] { a, b, c })
+                {
+                    string moved = dir + ".moved", name = Path.GetFileName(dir);
+                    using (var lease = reader.Acquire(file))
+                        check(name + " blocked", lease != null && LeaseBlocked(() => Directory.Move(dir, moved)) && File.Exists(file));
+                    bool restored = Directory.Exists(dir) && !Directory.Exists(moved);
+                    if (restored) Directory.Move(dir, moved);
+                    check(name + " after dispose", restored && Directory.Exists(moved));
+                    Directory.Move(moved, dir);
+                }
+                using (File.Open(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                using (var lease = reader.Acquire(file)) check("writer active", lease == null);
+                using (var lease = reader.Acquire(file)) check("writer closed", lease != null);
+                using (var lease = reader.Acquire(c)) check("directory", lease == null);
+                using (var lease = reader.Acquire(file + ".missing.exe")) check("missing", lease == null);
+
+                var forms = new Dictionary<string, string> {
+                    { "forward slash", file.Replace('\\', '/') }, { "double separator", c + @"\\dummy.exe" },
+                    { "trailing separator", file + "\\" }, { "parent segment", c + @"\..\third.exe\dummy.exe" },
+                    { "case", Path.Combine(c, "DUMMY.EXE") }, { "extended", @"\\?\" + file },
+                    { "UNC syntax", @"\\localhost\" + file[0] + "$" + file.Substring(2) }
+                };
+                foreach (var form in forms)
+                {
+                    using (var lease = reader.Acquire(form.Value))
+                    {
+                        if (lease == null) { check(form.Key + " null", true); continue; }
+                        // Probe the canonical path, never the alias, to avoid false passes on malformed paths.
+                        bool write = LeaseBlocked(() => { using (File.Open(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) { } });
+                        bool rename = LeaseBlocked(() => File.Move(file, file + ".moved"));
+                        if (!rename) File.Move(file + ".moved", file);
+                        bool delete = LeaseBlocked(() => File.Delete(file));
+                        check(form.Key + " lease blocked write=" + write + " rename=" + rename + " delete=" + delete,
+                            write && rename && delete && File.Exists(file));
+                    }
+                    if (!File.Exists(file)) File.WriteAllText(file, "test only");
+                }
+
+                string link = Path.Combine(root, "link");
+                Directory.CreateDirectory(link);
+                try
+                {
+                    // IO_REPARSE_TAG_MOUNT_POINT with a local substitute name and empty print name.
+                    byte[] target = System.Text.Encoding.Unicode.GetBytes(@"\??\" + c);
+                    byte[] data = new byte[20 + target.Length];
+                    using (var w = new BinaryWriter(new MemoryStream(data)))
+                    {
+                        w.Write(0xA0000003u); w.Write((ushort)(data.Length - 8)); w.Write((ushort)0);
+                        w.Write((ushort)0); w.Write((ushort)target.Length);
+                        w.Write((ushort)(target.Length + 2)); w.Write((ushort)0); w.Write(target);
+                    }
+                    int bytes;
+                    using (var h = OpenLeaseTestDir(link, 0x40000000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero))
+                        if (h.IsInvalid || !SetLeaseJunction(h, 0x900A4, data, data.Length, IntPtr.Zero, 0, out bytes, IntPtr.Zero))
+                        {
+                            int error = Marshal.GetLastWin32Error();
+                            bool unavailable = error == 5 || error == 1314 || error == 1 || error == 50;
+                            results.Add((unavailable ? "SKIP" : "FAIL") + " | lease fs | junction Win32 " + error);
+                            return;
+                        }
+                    string alias = Path.Combine(link, "dummy.exe");
+                    using (var lease = reader.Acquire(alias))
+                        check("junction rejected", File.Exists(alias) && lease == null);
+                }
+                finally { Directory.Delete(link); }
+            }
+            finally { Directory.Delete(root, true); }
+            check("junction cleanup", !Directory.Exists(root));
         }
     }
 }
