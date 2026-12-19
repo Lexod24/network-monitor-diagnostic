@@ -8,6 +8,7 @@ namespace NetworkMonitorApp
 {
     internal sealed class WindowsExecutableIdentityReader : IExecutableIdentityReader
     {
+        private const uint FileReadData = 0x00000001;
         private const uint OpenExisting = 3;
         private const uint OpenReparsePoint = 0x00200000;
         private const uint BackupSemantics = 0x02000000;
@@ -43,11 +44,16 @@ namespace NetworkMonitorApp
 
         public ExecutableIdentity Read(string path)
         {
-            using (var lease = Acquire(path))
+            using (var lease = Open(path, false))
                 return lease == null ? null : lease.Identity;
         }
 
         public ExecutableLease Acquire(string path)
+        {
+            return Open(path, true);
+        }
+
+        private static ExecutableLease Open(string path, bool protectFile)
         {
             bool transferred = false;
             var handles = new Stack<SafeFileHandle>();
@@ -63,7 +69,8 @@ namespace NetworkMonitorApp
                 {
                     current = Path.Combine(current, part);
                     bool last = current == path;
-                    var handle = CreateFileW(current, 0, last ? FileShare.Read : FileShare.ReadWrite,
+                    uint access = last && protectFile ? FileReadData : 0u;
+                    var handle = CreateFileW(current, access, last ? FileShare.Read : FileShare.ReadWrite,
                         IntPtr.Zero, OpenExisting, OpenReparsePoint | BackupSemantics, IntPtr.Zero);
                     handles.Push(handle);
                     FileDetails details;
