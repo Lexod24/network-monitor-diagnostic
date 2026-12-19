@@ -1,6 +1,7 @@
 namespace NetworkMonitorApp
 {
-    internal enum ExecutionReason { None, NotInTestList, ConfirmationInvalid, AnotherOperationActive, RevalidationFailed }
+    internal enum ExecutionReason { None, NotInTestList, ConfirmationInvalid, AnotherOperationActive, RevalidationFailed,
+        RunnerFailed, UacCancelled, TimedOut, WaitingCancelled, Unconfirmed }
 
     internal sealed class ExecutionResult
     {
@@ -44,7 +45,8 @@ namespace NetworkMonitorApp
                 ? UninstallConfirmation.Capture(this, app, plan, reader, clock) : null;
         }
 
-        internal ExecutionResult Execute(InstalledApplication app, UninstallPlan plan, UninstallConfirmation token)
+        internal ExecutionResult Execute(InstalledApplication app, UninstallPlan plan, UninstallConfirmation token,
+            System.Threading.CancellationToken cancel = default(System.Threading.CancellationToken))
         {
             if (!testGate.Allows(app, plan))
             {
@@ -53,6 +55,7 @@ namespace NetworkMonitorApp
             }
             if (!UninstallOperationGate.TryEnter())
                 return new ExecutionResult(ExecutionReason.AnotherOperationActive);
+            bool releaseGate = true;
             try
             {
                 if (token == null || !token.Consume(this, app, plan, clock))
@@ -62,10 +65,32 @@ namespace NetworkMonitorApp
                     registry, ownDirectory, files, reader, msi);
                 if (!result.Approved)
                     return new ExecutionResult(ExecutionReason.RevalidationFailed, result.Reason);
-                runner.Run(plan);
-                return new ExecutionResult(ExecutionReason.None);
+                // Obtain a fresh identity under locks that survive until Start returns.
+                using (var lease = reader.Acquire(plan.Executable))
+                {
+                    if (lease == null || !token.File.Matches(lease.Identity))
+                        return new ExecutionResult(ExecutionReason.RevalidationFailed,
+                            lease == null ? RevalidationReason.UnsafeFile : RevalidationReason.FileChanged);
+                    if (cancel.IsCancellationRequested)
+                        return new ExecutionResult(ExecutionReason.WaitingCancelled);
+
+                    // Until 6E reconciles child processes, even parent exit retains the gate
+                    // for this app lifetime. UAC refusal is a definite non-launch.
+                    releaseGate = false;
+                    ExecutionReason reason;
+                    try { reason = runner.Run(plan, lease, cancel); }
+                    catch (System.Exception e)
+                    {
+                        if (!(e is System.ComponentModel.Win32Exception || e is System.IO.IOException ||
+                            e is System.UnauthorizedAccessException || e is System.Security.SecurityException ||
+                            e is System.InvalidOperationException)) throw;
+                        return new ExecutionResult(ExecutionReason.RunnerFailed);
+                    }
+                    releaseGate = reason == ExecutionReason.UacCancelled;
+                    return new ExecutionResult(reason);
+                }
             }
-            finally { UninstallOperationGate.Exit(); }
+            finally { if (releaseGate) UninstallOperationGate.Exit(); }
         }
     }
 }

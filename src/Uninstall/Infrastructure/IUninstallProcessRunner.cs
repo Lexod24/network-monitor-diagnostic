@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 
 namespace NetworkMonitorApp
 {
@@ -10,7 +11,11 @@ namespace NetworkMonitorApp
 
     internal interface IUninstallProcessRunner
     {
-        // Synchronous contract: return only when the operation is no longer active.
-        void Run(UninstallPlan plan);
+        ExecutionReason Run(UninstallPlan plan, ExecutableLease lease, CancellationToken cancel);
+    }
+
+    internal interface IStartedUninstaller : IDisposable
+    {
+        bool WaitForExit(int milliseconds);
     }
 }

@@ -12,10 +12,11 @@ namespace NetworkMonitorApp
             internal int Calls;
             internal Action DuringRun;
             public TimeSpan Now { get; set; }
-            public void Run(UninstallPlan plan)
+            public ExecutionReason Run(UninstallPlan plan, ExecutableLease lease, CancellationToken cancel)
             {
                 Interlocked.Increment(ref Calls);
                 if (DuringRun != null) DuringRun();
+                return ExecutionReason.None;
             }
         }
 
@@ -119,6 +120,7 @@ namespace NetworkMonitorApp
                 var c = new ExecutionCase(msi,msi);
                 c.Runner.Now = TimeSpan.FromSeconds(59);
                 check(msi ? "MSI once" : "EXE once", c.Execute().Launched && c.Runner.Calls == 1);
+                UninstallOperationGate.Exit(); // Simulate reconciliation after the fake launch.
                 var retry = c.Execute();
                 check(msi ? "MSI replay" : "EXE replay", !retry.Launched &&
                     retry.Reason == ExecutionReason.ConfirmationInvalid && c.Runner.Calls == 1);
@@ -136,7 +138,7 @@ namespace NetworkMonitorApp
                     entered.WaitOne(5000);
                     refuse("already active", second, ExecutionReason.AnotherOperationActive);
                 }
-                finally { release.Set(); thread.Join(); }
+                finally { release.Set(); thread.Join(); UninstallOperationGate.Exit(); }
                 check("concurrent single launch", first.Runner.Calls + second.Runner.Calls == 1);
             }
         }

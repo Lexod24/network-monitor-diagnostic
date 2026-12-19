@@ -3,6 +3,7 @@ namespace NetworkMonitorApp
     internal interface IExecutableIdentityReader
     {
         ExecutableIdentity Read(string path);
+        ExecutableLease Acquire(string path);
     }
 
     internal sealed class ExecutableIdentity

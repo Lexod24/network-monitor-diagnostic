@@ -43,6 +43,13 @@ namespace NetworkMonitorApp
 
         public ExecutableIdentity Read(string path)
         {
+            using (var lease = Acquire(path))
+                return lease == null ? null : lease.Identity;
+        }
+
+        public ExecutableLease Acquire(string path)
+        {
+            bool transferred = false;
             var handles = new Stack<SafeFileHandle>();
             try
             {
@@ -70,7 +77,10 @@ namespace NetworkMonitorApp
                         (uint)Marshal.SizeOf(typeof(FileIdentifier))) || (id.Low == 0 && id.High == 0)) return null;
                     long size = ((long)details.SizeHigh << 32) | details.SizeLow;
                     long time = ((long)details.Modified.dwHighDateTime << 32) | (uint)details.Modified.dwLowDateTime;
-                    return new ExecutableIdentity(id.Volume, id.Low, id.High, size, time);
+                    var identity = new ExecutableIdentity(id.Volume, id.Low, id.High, size, time);
+                    var lease = new ExecutableLease(identity, () => Close(handles));
+                    transferred = true;
+                    return lease;
                 }
                 return null;
             }
@@ -83,8 +93,13 @@ namespace NetworkMonitorApp
             }
             finally
             {
-                while (handles.Count != 0) handles.Pop().Dispose();
+                if (!transferred) Close(handles);
             }
+        }
+
+        private static void Close(Stack<SafeFileHandle> handles)
+        {
+            while (handles.Count != 0) handles.Pop().Dispose();
         }
     }
 }
