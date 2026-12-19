@@ -12,8 +12,9 @@ namespace NetworkMonitorApp
             internal int Calls;
             internal Action DuringRun;
             public TimeSpan Now { get; set; }
-            public ExecutionReason Run(UninstallPlan plan, ExecutableLease lease, CancellationToken cancel)
+            public ExecutionReason Run(UninstallPlan plan, ExecutableLease lease, UninstallOperationGate operation)
             {
+                operation.Started();
                 Interlocked.Increment(ref Calls);
                 if (DuringRun != null) DuringRun();
                 return ExecutionReason.None;
@@ -50,7 +51,7 @@ namespace NetworkMonitorApp
                 Token = Coordinator.Confirm(App, Plan);
             }
 
-            internal ExecutionResult Execute() { return Coordinator.Execute(App, Plan, Token); }
+            internal ExecutionResult Execute() { return Coordinator.Execute(Guid.NewGuid(), App, Plan, Token); }
         }
 
         private static void TestUninstallCoordinator(List<string> results)
@@ -60,14 +61,14 @@ namespace NetworkMonitorApp
             Action<string,ExecutionCase,ExecutionReason> refuse = (name, c, reason) =>
             {
                 var r = c.Execute();
-                check(name, !r.Launched && r.Reason == reason && c.Runner.Calls == 0);
+                check(name, !r.ProcessMayHaveStarted && r.Reason != ExecutionReason.None && r.Reason == reason && c.Runner.Calls == 0);
             };
             Action<string,Action<ExecutionCase>,RevalidationReason> changed = (name, change, reason) =>
             {
                 var c = new ExecutionCase();
                 change(c);
                 var r = c.Execute();
-                check(name, !r.Launched && r.Reason == ExecutionReason.RevalidationFailed &&
+                check(name, !r.ProcessMayHaveStarted && r.Reason != ExecutionReason.None && r.Reason == ExecutionReason.RevalidationFailed &&
                     r.Detail == reason && c.Runner.Calls == 0);
             };
             refuse("publisher case", new ExecutionCase(false,false,"nsm test"), ExecutionReason.NotInTestList);
@@ -87,7 +88,7 @@ namespace NetworkMonitorApp
                 var c = new ExecutionCase(true,true);
                 c.Source.State = state;
                 var r = c.Execute();
-                check("MSI " + state, !r.Launched && r.Detail == RevalidationReason.MsiNotInstalled && c.Runner.Calls == 0);
+                check("MSI " + state, !r.ProcessMayHaveStarted && r.Reason != ExecutionReason.None && r.Detail == RevalidationReason.MsiNotInstalled && c.Runner.Calls == 0);
             }
             foreach (var kind in new[] { PlanKind.Fallback, PlanKind.Refused })
             {
@@ -119,10 +120,12 @@ namespace NetworkMonitorApp
             {
                 var c = new ExecutionCase(msi,msi);
                 c.Runner.Now = TimeSpan.FromSeconds(59);
-                check(msi ? "MSI once" : "EXE once", c.Execute().Launched && c.Runner.Calls == 1);
-                UninstallOperationGate.Exit(); // Simulate reconciliation after the fake launch.
+                var launched = c.Execute();
+                check(msi ? "MSI once" : "EXE once", launched.Reason == ExecutionReason.None &&
+                    launched.State == LaunchState.Started && c.Runner.Calls == 1);
+                UninstallOperationGate.ResetForTests(); // Simulate reconciliation after the fake launch.
                 var retry = c.Execute();
-                check(msi ? "MSI replay" : "EXE replay", !retry.Launched &&
+                check(msi ? "MSI replay" : "EXE replay", !retry.ProcessMayHaveStarted &&
                     retry.Reason == ExecutionReason.ConfirmationInvalid && c.Runner.Calls == 1);
             }
             var first = new ExecutionCase();
@@ -138,7 +141,7 @@ namespace NetworkMonitorApp
                     entered.WaitOne(5000);
                     refuse("already active", second, ExecutionReason.AnotherOperationActive);
                 }
-                finally { release.Set(); thread.Join(); UninstallOperationGate.Exit(); }
+                finally { release.Set(); thread.Join(); UninstallOperationGate.ResetForTests(); }
                 check("concurrent single launch", first.Runner.Calls + second.Runner.Calls == 1);
             }
         }
