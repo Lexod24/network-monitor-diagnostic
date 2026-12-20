@@ -11,11 +11,12 @@ namespace NetworkMonitorApp
 
     internal interface IUninstallProcessRunner
     {
-        ExecutionReason Run(UninstallPlan plan, ExecutableLease lease, CancellationToken cancel);
+        ExecutionReason Run(UninstallPlan plan, ExecutableLease lease, UninstallOperationGate operation);
     }
 
     internal interface IStartedUninstaller : IDisposable
     {
+        int ExitCode { get; }
         bool WaitForExit(int milliseconds);
     }
 }

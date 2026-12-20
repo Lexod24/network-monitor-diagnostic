@@ -1,15 +1,32 @@
+using System;
 namespace NetworkMonitorApp
 {
+    internal enum LaunchState { NotStarted, Started, Unknown }
+    internal enum FailureStage { Validation, Preparing, Starting, Wrapping, Waiting, ReadingExitCode, Disposing }
     internal enum ExecutionReason { None, NotInTestList, ConfirmationInvalid, AnotherOperationActive, RevalidationFailed,
-        RunnerFailed, UacCancelled, TimedOut, WaitingCancelled, Unconfirmed }
+        RunnerFailed, UacCancelled, TimedOut, WaitingCancelled, Unconfirmed, CancelledBeforeLaunch, NotLaunched, Superseded }
 
     internal sealed class ExecutionResult
     {
         internal readonly ExecutionReason Reason;
         internal readonly RevalidationReason Detail;
-        internal bool Launched { get { return Reason == ExecutionReason.None; } }
-        internal ExecutionResult(ExecutionReason reason, RevalidationReason detail = RevalidationReason.None)
+        internal readonly Guid OperationId;
+        internal readonly LaunchState State;
+        internal readonly FailureStage Stage;
+        internal readonly int? NativeErrorCode, ExitCode;
+        internal bool ProcessMayHaveStarted { get { return State != LaunchState.NotStarted; } }
+
+        internal ExecutionResult(Guid id, ExecutionReason reason, RevalidationReason detail = RevalidationReason.None,
+            UninstallOperationGate operation = null)
         {
+            OperationId = id;
+            if (operation != null)
+            {
+                State = operation.State;
+                Stage = operation.Stage;
+                NativeErrorCode = operation.NativeErrorCode;
+                ExitCode = operation.ExitCode;
+            }
             Reason = reason;
             Detail = detail;
         }
@@ -45,52 +62,60 @@ namespace NetworkMonitorApp
                 ? UninstallConfirmation.Capture(this, app, plan, reader, clock) : null;
         }
 
-        internal ExecutionResult Execute(InstalledApplication app, UninstallPlan plan, UninstallConfirmation token,
+        internal ExecutionResult Execute(Guid id, InstalledApplication app, UninstallPlan plan, UninstallConfirmation token,
             System.Threading.CancellationToken cancel = default(System.Threading.CancellationToken))
         {
             if (!testGate.Allows(app, plan))
             {
                 if (token != null) token.Invalidate();
-                return new ExecutionResult(ExecutionReason.NotInTestList);
+                return new ExecutionResult(id, ExecutionReason.NotInTestList);
             }
-            if (!UninstallOperationGate.TryEnter())
-                return new ExecutionResult(ExecutionReason.AnotherOperationActive);
-            bool releaseGate = true;
+            var operation = UninstallOperationGate.TryEnter(id, cancel);
+            if (operation == null)
+                return new ExecutionResult(id, ExecutionReason.AnotherOperationActive);
             try
             {
                 if (token == null || !token.Consume(this, app, plan, clock))
-                    return new ExecutionResult(ExecutionReason.ConfirmationInvalid);
+                    return new ExecutionResult(id, ExecutionReason.ConfirmationInvalid);
 
                 var result = UninstallRevalidation.Check(token.Target, plan, token.File,
                     registry, ownDirectory, files, reader, msi);
                 if (!result.Approved)
-                    return new ExecutionResult(ExecutionReason.RevalidationFailed, result.Reason);
+                    return new ExecutionResult(id, ExecutionReason.RevalidationFailed, result.Reason);
                 // Obtain a fresh identity under locks that survive until Start returns.
                 using (var lease = reader.Acquire(plan.Executable))
                 {
                     if (lease == null || !token.File.Matches(lease.Identity))
-                        return new ExecutionResult(ExecutionReason.RevalidationFailed,
+                        return new ExecutionResult(id, ExecutionReason.RevalidationFailed,
                             lease == null ? RevalidationReason.UnsafeFile : RevalidationReason.FileChanged);
-                    if (cancel.IsCancellationRequested)
-                        return new ExecutionResult(ExecutionReason.WaitingCancelled);
+                    if (operation.Token.IsCancellationRequested)
+                        return new ExecutionResult(id, ExecutionReason.CancelledBeforeLaunch);
 
-                    // Until 6E reconciles child processes, even parent exit retains the gate
-                    // for this app lifetime. UAC refusal is a definite non-launch.
-                    releaseGate = false;
+                    operation.Stage = FailureStage.Preparing;
                     ExecutionReason reason;
-                    try { reason = runner.Run(plan, lease, cancel); }
-                    catch (System.Exception e)
+                    try { reason = runner.Run(plan, lease, operation); }
+                    catch (System.ComponentModel.Win32Exception e)
                     {
-                        if (!(e is System.ComponentModel.Win32Exception || e is System.IO.IOException ||
-                            e is System.UnauthorizedAccessException || e is System.Security.SecurityException ||
-                            e is System.InvalidOperationException)) throw;
-                        return new ExecutionResult(ExecutionReason.RunnerFailed);
+                        operation.NativeErrorCode = e.NativeErrorCode;
+                        reason = ExecutionReason.RunnerFailed;
                     }
-                    releaseGate = reason == ExecutionReason.UacCancelled;
-                    return new ExecutionResult(reason);
+                    catch (System.IO.IOException) { reason = ExecutionReason.RunnerFailed; }
+                    catch (UnauthorizedAccessException) { reason = ExecutionReason.RunnerFailed; }
+                    catch (System.Security.SecurityException) { reason = ExecutionReason.RunnerFailed; }
+                    catch (InvalidOperationException) { reason = ExecutionReason.RunnerFailed; }
+                    if (!operation.IsCurrent) reason = ExecutionReason.Superseded;
+                    return new ExecutionResult(id, reason, operation: operation);
                 }
             }
-            finally { if (releaseGate) UninstallOperationGate.Exit(); }
+            catch (Exception e)
+            {
+                if (e is OutOfMemoryException || e is StackOverflowException ||
+                    e is AccessViolationException || e is System.Threading.ThreadAbortException) throw;
+                e.Data["OperationId"] = id;
+                e.Data["LaunchState"] = operation.State;
+                throw;
+            }
+            finally { operation.Finish(); }
         }
     }
 }

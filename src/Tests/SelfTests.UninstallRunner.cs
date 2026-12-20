@@ -34,6 +34,7 @@ namespace NetworkMonitorApp
                 return this;
             }
 
+            public int ExitCode { get { return 0; } }
             public bool WaitForExit(int milliseconds)
             {
                 Released = !Case.Source.LeaseOpen;
@@ -51,7 +52,7 @@ namespace NetworkMonitorApp
                 var coordinator = new UninstallExecutionCoordinator(f, RecheckFake.Own, f, f, f,
                     Case.Runner, new WindowsUninstallProcessRunner(Start));
                 var token = coordinator.Confirm(Case.App, Case.Plan);
-                return coordinator.Execute(Case.App, Case.Plan, token, Cancel.Token);
+                return coordinator.Execute(Guid.NewGuid(), Case.App, Case.Plan, token, Cancel.Token);
             }
         }
 
@@ -71,7 +72,7 @@ namespace NetworkMonitorApp
                     try { result = s.Execute(); }
                     catch (NullReferenceException) { propagated = true; }
                     bool rejected = mode == "blocked" || mode == "changed";
-                    bool free = UninstallOperationGate.TryEnter();
+                    bool free = UninstallOperationGate.TryEnter(Guid.NewGuid(), CancellationToken.None) != null;
                     check(mode + " gate", free == (rejected || mode == "UAC"));
                     check(mode + " starts", s.Calls == (rejected ? 0 : 1) && !s.Case.Source.LeaseOpen);
                     if (mode == "unexpected") check("unexpected propagated", propagated);
@@ -97,18 +98,19 @@ namespace NetworkMonitorApp
                 }
                 finally
                 {
-                    UninstallOperationGate.Exit(); // Only simulated operations exist in this isolated test.
+                    UninstallOperationGate.ResetForTests(); // Only simulated operations exist in this isolated test.
                     s.Cancel.Dispose();
                 }
             }
             int releases = 0;
-            var lease = new ExecutableLease(new ExecutableIdentity(1,2,3,4,5), () => releases++);
+            var lease = new ExecutableLease("test.exe", new ExecutableIdentity(1,2,3,4,5), () => releases++);
             lease.Dispose();
             lease.Dispose();
             check("release once", releases == 1);
             var clock = new StopwatchClock();
             var before = clock.Now;
             check("elapsed advances", SpinWait.SpinUntil(() => clock.Now > before, 1000));
+            TestExecutionState(results);
             TestLeaseFileSystem(results);
             TestLeaseBoundaries(results);
         }

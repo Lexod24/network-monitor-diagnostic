@@ -5,11 +5,13 @@ namespace NetworkMonitorApp
 {
     internal sealed class ExecutableLease : IDisposable
     {
+        internal readonly string Path;
         internal readonly ExecutableIdentity Identity;
         private Action release;
 
-        internal ExecutableLease(ExecutableIdentity identity, Action release)
+        internal ExecutableLease(string path, ExecutableIdentity identity, Action release)
         {
+            Path = path;
             Identity = identity;
             this.release = release;
         }

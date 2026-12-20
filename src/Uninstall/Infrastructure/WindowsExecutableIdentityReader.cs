@@ -85,7 +85,7 @@ namespace NetworkMonitorApp
                     long size = ((long)details.SizeHigh << 32) | details.SizeLow;
                     long time = ((long)details.Modified.dwHighDateTime << 32) | (uint)details.Modified.dwLowDateTime;
                     var identity = new ExecutableIdentity(id.Volume, id.Low, id.High, size, time);
-                    var lease = new ExecutableLease(identity, () => Close(handles));
+                    var lease = new ExecutableLease(path, identity, () => Close(handles));
                     transferred = true;
                     return lease;
                 }
