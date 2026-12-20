@@ -33,6 +33,8 @@ namespace NetworkMonitorApp
 
             var completed = c.Coordinator.Execute(owner, c.App, c.Plan, c.Token);
             var finished = c.Runner.Operation;
+            check("completion after handoff", completed.Reason == ExecutionReason.LaunchAccepted &&
+                finished != null && finished.DisposeCount == 0 && finished.Complete(owner, false));
             check("post start finish disposes", completed.OperationId == owner && finished != null &&
                 finished.IsCurrent && finished.DisposeCount == 1);
             bool released = UninstallOperationGate.ReleaseByUser(owner);

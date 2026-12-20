@@ -10,6 +10,7 @@ namespace NetworkMonitorApp
         private static void TestExecutionState(List<string> results)
         {
             TestOperationId(results);
+            TestHandoff(results);
             Action<string, bool> check = (name, ok) =>
                 results.Add((ok ? "PASS" : "FAIL") + " | execution | " + name);
             foreach (int code in new[] { 1223, 2, 3, 5, 32, 740, 1260, 9999 })
@@ -168,7 +169,7 @@ namespace NetworkMonitorApp
                 {
                     if (name == "closed") lease.Dispose();
                     ExecutionReason reason;
-                    try { reason = runner.Run(plan, lease, gate); }
+                    try { reason = runner.Start(plan, lease, gate).Reason; }
                     catch (ArgumentException) { reason = ExecutionReason.RunnerFailed; }
                     check("lease " + (name == "" ? "empty" : name ?? "null"), name == "ok.EXE" ?
                         calls == 1 && reason == ExecutionReason.Unconfirmed :
@@ -181,9 +182,23 @@ namespace NetworkMonitorApp
         private static ExecutionResult ExecuteWith(RunnerScenario s, Guid id, IUninstallProcessRunner runner)
         {
             var f = s.Case.Source;
-            var coordinator = new UninstallExecutionCoordinator(f, RecheckFake.Own, f, f, f, s.Case.Runner, runner);
+            var monitor = new TestMonitor();
+            var coordinator = new UninstallExecutionCoordinator(f, RecheckFake.Own, f, f, f, s.Case.Runner, runner, monitor);
             var token = coordinator.Confirm(s.Case.App, s.Case.Plan);
-            return coordinator.Execute(id, s.Case.App, s.Case.Plan, token, s.Cancel.Token);
+            var immediate = coordinator.Execute(id, s.Case.App, s.Case.Plan, token, s.Cancel.Token);
+            if (immediate.Reason != ExecutionReason.LaunchAccepted) return immediate;
+            var h = monitor.Accepted;
+            if (immediate.OperationId != id || h.OperationId != id || immediate.State != h.Operation.State ||
+                immediate.NativeErrorCode != h.Operation.NativeErrorCode || immediate.Stage != h.Operation.Stage)
+                throw new InvalidOperationException("Inconsistent handoff");
+            var reason = h.StartReason;
+            try
+            {
+                if (h.Child != null)
+                    reason = ProcessWatcher.Wait(h.Child, h.Operation, s.Case.Runner, h.ReturnedAt);
+            }
+            finally { monitor.Complete(id, false); }
+            return new ExecutionResult(id, reason, operation: h.Operation);
         }
 
         private sealed class ExitProbe : IStartedUninstaller

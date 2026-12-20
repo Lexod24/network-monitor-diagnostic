@@ -39,6 +39,7 @@ namespace NetworkMonitorApp
             {
                 Released = !Case.Source.LeaseOpen;
                 Waited += milliseconds;
+                Case.Runner.Now += TimeSpan.FromMilliseconds(milliseconds);
                 if (Mode == "wait error") throw new InvalidOperationException();
                 if (Mode == "cancel") Cancel.Cancel();
                 return Mode == "exit";
@@ -48,11 +49,7 @@ namespace NetworkMonitorApp
 
             internal ExecutionResult Execute()
             {
-                var f = Case.Source;
-                var coordinator = new UninstallExecutionCoordinator(f, RecheckFake.Own, f, f, f,
-                    Case.Runner, new WindowsUninstallProcessRunner(Start));
-                var token = coordinator.Confirm(Case.App, Case.Plan);
-                return coordinator.Execute(UninstallOperationId.Create(), Case.App, Case.Plan, token, Cancel.Token);
+                return ExecuteWith(this, UninstallOperationId.Create(), new WindowsUninstallProcessRunner(Start));
             }
         }
 

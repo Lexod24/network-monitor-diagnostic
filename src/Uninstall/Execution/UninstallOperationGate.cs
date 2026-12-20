@@ -28,7 +28,9 @@ namespace NetworkMonitorApp
         private static UninstallOperationGate current;
         private readonly Guid owner;
         private CancellationTokenSource cancellation;
-        private bool releasedByUser;
+        private bool releasedByUser, handedOff;
+        internal IClock Clock { get; set; }
+        internal TimeSpan? ReturnedAt { get; set; }
         private volatile Phase phase;
 
         private UninstallOperationGate(Guid id, CancellationToken token)
@@ -72,6 +74,7 @@ namespace NetworkMonitorApp
             {
                 if (current != this)
                     return releasedByUser ? ExecutionReason.ReleasedByUser : ExecutionReason.Superseded;
+                if (handedOff) return reason;
                 if (State == LaunchState.NotStarted) current = null;
                 else phase = Phase.PostStart;
                 source = cancellation;
@@ -79,6 +82,32 @@ namespace NetworkMonitorApp
             }
             if (source != null) DisposeSource(source);
             return reason;
+        }
+
+        internal bool HandOff()
+        {
+            lock (Sync)
+            {
+                if (current != this || handedOff || cancellation == null || State == LaunchState.NotStarted)
+                    return false;
+                phase = Phase.PostStart;
+                handedOff = true;
+                return true;
+            }
+        }
+
+        internal bool Complete(Guid id, bool releaseGate)
+        {
+            CancellationTokenSource source;
+            lock (Sync)
+            {
+                if (current != this || owner != id || !handedOff || cancellation == null) return false;
+                if (releaseGate) current = null;
+                source = cancellation;
+                cancellation = null;
+            }
+            DisposeSource(source);
+            return true;
         }
 
         internal static bool ReleaseByUser(Guid id)
