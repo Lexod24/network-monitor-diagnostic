@@ -14,26 +14,8 @@ namespace NetworkMonitorApp
 
     internal enum UninstallOutcome
     {
-        Confirmed, Unconfirmed, TimedOut, ProductAbsentProcessRunning,
+        Validating, Starting, LaunchAccepted, Running, Reconciling, NotLaunched, Confirmed, Unconfirmed, TimedOut, ProductAbsentProcessRunning,
         ProductAbsentProcessUnknown, WaitingCancelled, ReleasedByUser
-    }
-
-    internal sealed class MonitorResult
-    {
-        internal readonly Guid Id;
-        internal readonly UninstallOutcome Outcome;
-        internal readonly string Reason;
-        internal readonly int? ExitCode;
-        internal readonly bool Reboot;
-
-        internal MonitorResult(Guid id, UninstallOutcome outcome, string reason, int? code, bool reboot)
-        {
-            Id = id;
-            Outcome = outcome;
-            Reason = reason;
-            ExitCode = code;
-            Reboot = reboot;
-        }
     }
 
     internal interface IMonitorLog { void Failed(Guid id); }
@@ -43,19 +25,17 @@ namespace NetworkMonitorApp
         private readonly IClock clock;
         private readonly ITargetedApplicationReader registry;
         private readonly IMsiProductQuery msi;
-        private readonly Action<MonitorResult> sink;
         private readonly Func<ThreadStart, Thread> factory;
         private readonly IMonitorLog log;
         private readonly Action<CancellationToken, int> delay;
 
         internal UninstallMonitor(IClock clock, ITargetedApplicationReader registry, IMsiProductQuery msi,
-            Action<MonitorResult> sink, Func<ThreadStart, Thread> factory = null, IMonitorLog log = null,
+            Func<ThreadStart, Thread> factory = null, IMonitorLog log = null,
             Action<CancellationToken, int> delay = null)
         {
             this.clock = clock;
             this.registry = registry;
             this.msi = msi;
-            this.sink = sink;
             this.factory = factory ?? (action => new Thread(action));
             this.log = log;
             this.delay = delay ?? ((token, ms) => Thread.Sleep(ms));
@@ -89,35 +69,53 @@ namespace NetworkMonitorApp
             try
             {
                 var child = h.Child;
-                MonitorResult result;
+                OperationStatus result;
                 try { result = Observe(h, ref child); }
                 finally { if (child != null) child.Dispose(); }
                 if (h.Operation.Token.IsCancellationRequested || !h.Operation.IsCurrent) result = Cancelled(h);
-                sink(result);
-                confirmed = result.Outcome == UninstallOutcome.Confirmed;
+                confirmed = h.Operation.TryPublish(h.OperationId, h.Operation.Generation, result) &&
+                    result.State == UninstallOutcome.Confirmed;
             }
             catch (Exception e)
             {
                 if (Fatal(e)) throw;
-                try { sink(new MonitorResult(h.OperationId, UninstallOutcome.Unconfirmed, "MonitorError", null, false)); }
-                catch (Exception failure) { if (Fatal(failure)) throw; }
-                try { if (log != null) log.Failed(h.OperationId); }
-                catch (Exception failure) { if (Fatal(failure)) throw; }
+                var error = Snapshot(h, UninstallOutcome.Unconfirmed, reason: "MonitorError");
+                h.Operation.TryPublish(h.OperationId, h.Operation.Generation, error);
+                Log(h);
             }
             finally { h.Operation.Complete(h.OperationId, confirmed); }
         }
 
-        private static MonitorResult Cancelled(UninstallHandoff h)
+        private void Log(UninstallHandoff h)
         {
-            var outcome = h.Operation.IsCurrent ? UninstallOutcome.WaitingCancelled : UninstallOutcome.ReleasedByUser;
-            return new MonitorResult(h.OperationId, outcome, null, null, false);
+            try { if (log != null) log.Failed(h.OperationId); }
+            catch (Exception failure) { if (Fatal(failure)) throw; }
         }
 
-        private MonitorResult Observe(UninstallHandoff h, ref IStartedUninstaller child)
+        private static OperationStatus Snapshot(UninstallHandoff h, UninstallOutcome state,
+            ProcessState process = ProcessState.UnknownNoHandle, string reason = null)
+        {
+            var previous = UninstallOperationGate.Status(h.OperationId);
+            return new OperationStatus(h.Operation, previous == null ? 1 : previous.Sequence + 1,
+                state, process, previous == null ? null : previous.RegistryResult,
+                previous == null ? null : previous.MsiState, code: previous == null ? null : previous.ExitCode,
+                reason: reason);
+        }
+
+        private static OperationStatus Cancelled(UninstallHandoff h)
+        {
+            var outcome = h.Operation.IsCurrent ? UninstallOutcome.WaitingCancelled : UninstallOutcome.ReleasedByUser;
+            return Snapshot(h, outcome);
+        }
+
+        private OperationStatus Observe(UninstallHandoff h, ref IStartedUninstaller child)
         {
             var token = h.Operation.Token;
             var deadline = h.ReturnedAt + TimeSpan.FromMinutes(15);
             var next = h.ReturnedAt;
+            var gate = h.Operation;
+            if (child != null)
+                gate.TryPublish(h.OperationId, gate.Generation, Snapshot(h, UninstallOutcome.Running, ProcessState.Running));
             bool installer = h.Kind == PlanKind.Msi;
             var confirmer = new AbsenceConfirmer(installer);
             var process = child == null ? ProcessState.UnknownNoHandle : ProcessState.Running;
@@ -135,10 +133,15 @@ namespace NetworkMonitorApp
                     if (deadline < grace) deadline = grace;
                     var exited = child;
                     child = null;
-                    using (exited)
+                    try
                     {
                         try { code = exited.ExitCode; }
                         catch (Exception e) { if (Fatal(e)) throw; }
+                    }
+                    finally
+                    {
+                        try { exited.Dispose(); }
+                        catch (Exception e) { if (Fatal(e)) throw; Log(h); }
                     }
                 }
                 if (token.IsCancellationRequested || !h.Operation.IsCurrent) break;
@@ -146,7 +149,7 @@ namespace NetworkMonitorApp
                 if (process == ProcessState.Running && now >= deadline && !passive)
                 {
                     passive = true;
-                    sink(new MonitorResult(h.OperationId, UninstallOutcome.TimedOut, null, null, false));
+                    gate.TryPublish(h.OperationId, gate.Generation, Snapshot(h, UninstallOutcome.TimedOut, process));
                 }
                 if (token.IsCancellationRequested) break;
                 if (now >= next)
@@ -158,17 +161,18 @@ namespace NetworkMonitorApp
                     if (token.IsCancellationRequested || !h.Operation.IsCurrent) break;
                     var state = confirmer.Observe(observed, process, key, product);
                     next = observed + TimeSpan.FromSeconds(2);
-                    if (state == AbsenceState.Confirmed)
-                    {
-                        bool restart = installer && MsiExit.Interpret(h.Kind, code) == MsiExitInterpretation.RebootRequired;
-                        return new MonitorResult(h.OperationId, UninstallOutcome.Confirmed, null, code, restart);
-                    }
+                    Func<UninstallOutcome, OperationStatus> sample = outcome =>
+                        new OperationStatus(gate, Snapshot(h, outcome).Sequence, outcome, process, key,
+                            product, confirmer.Count, observed, code);
+                    if (state == AbsenceState.Confirmed) return sample(UninstallOutcome.Confirmed);
                     if (state == AbsenceState.ProductAbsentProcessUnknown)
-                        return new MonitorResult(h.OperationId, UninstallOutcome.ProductAbsentProcessUnknown, null, null, false);
+                        return sample(UninstallOutcome.ProductAbsentProcessUnknown);
+                    if (process == ProcessState.Exited)
+                        gate.TryPublish(h.OperationId, gate.Generation, sample(UninstallOutcome.Reconciling));
                     if (!passive && !reported && state == AbsenceState.ProductAbsentProcessRunning)
                     {
                         reported = true;
-                        sink(new MonitorResult(h.OperationId, UninstallOutcome.ProductAbsentProcessRunning, null, null, false));
+                        gate.TryPublish(h.OperationId, gate.Generation, sample(UninstallOutcome.ProductAbsentProcessRunning));
                     }
                     reason = confirmer.RegistryBlock.HasValue ? key.ToString() :
                         confirmer.MsiBlock.HasValue ? confirmer.MsiBlock.ToString() : state.ToString();
@@ -176,7 +180,7 @@ namespace NetworkMonitorApp
                 if (child == null)
                 {
                     if (clock.Now >= deadline)
-                        return new MonitorResult(h.OperationId, UninstallOutcome.Unconfirmed, reason, code, false);
+                        return Snapshot(h, UninstallOutcome.Unconfirmed, process, reason);
                     delay(token, 500);
                 }
             }

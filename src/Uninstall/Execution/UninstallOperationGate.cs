@@ -8,7 +8,7 @@ namespace NetworkMonitorApp
         internal static Guid Create() { return Guid.NewGuid(); }
     }
 
-    internal sealed class UninstallOperationGate
+    internal sealed partial class UninstallOperationGate
     {
         internal LaunchState State { get; private set; }
         internal FailureStage Stage { get; set; }
@@ -46,23 +46,31 @@ namespace NetworkMonitorApp
             {
                 if (current != null || id == Guid.Empty) return null;
                 current = new UninstallOperationGate(id, token);
+                current.Move(UninstallOutcome.Validating);
                 return current;
             }
         }
 
         internal void Starting()
         {
-            phase = Phase.Starting;
-            Stage = FailureStage.Starting;
-            State = LaunchState.Unknown;
+            lock (Sync)
+            {
+                phase = Phase.Starting;
+                Stage = FailureStage.Starting;
+                State = LaunchState.Unknown;
+                Move(UninstallOutcome.Starting);
+            }
         }
 
-        internal void NotStarted() { State = LaunchState.NotStarted; }
+        internal void NotStarted() { lock (Sync) State = LaunchState.NotStarted; }
 
         internal void Started()
         {
-            State = LaunchState.Started;
-            phase = Phase.PostStart;
+            lock (Sync)
+            {
+                State = LaunchState.Started;
+                phase = Phase.PostStart;
+            }
         }
 
         internal bool IsCurrent { get { lock (Sync) return current == this; } }
@@ -75,7 +83,7 @@ namespace NetworkMonitorApp
                 if (current != this)
                     return releasedByUser ? ExecutionReason.ReleasedByUser : ExecutionReason.Superseded;
                 if (handedOff) return reason;
-                if (State == LaunchState.NotStarted) current = null;
+                if (State == LaunchState.NotStarted) Move(UninstallOutcome.NotLaunched);
                 else phase = Phase.PostStart;
                 source = cancellation;
                 cancellation = null;
@@ -84,7 +92,7 @@ namespace NetworkMonitorApp
             return reason;
         }
 
-        internal bool HandOff()
+        internal bool HandOff(PlanKind kind = PlanKind.Exe)
         {
             lock (Sync)
             {
@@ -92,6 +100,8 @@ namespace NetworkMonitorApp
                     return false;
                 phase = Phase.PostStart;
                 handedOff = true;
+                Kind = kind;
+                Move(UninstallOutcome.LaunchAccepted);
                 return true;
             }
         }
@@ -101,8 +111,12 @@ namespace NetworkMonitorApp
             CancellationTokenSource source;
             lock (Sync)
             {
-                if (current != this || owner != id || !handedOff || (!releaseGate && cancellation == null)) return false;
-                if (releaseGate) current = null;
+                bool detached = latest.State == UninstallOutcome.Confirmed && cancellation != null;
+                if ((!detached && current != this) || owner != id || !handedOff ||
+                    (!releaseGate && cancellation == null)) return false;
+                if (!releaseGate && latest.State == UninstallOutcome.LaunchAccepted)
+                    Record(new OperationStatus(this, latest.Sequence + 1, UninstallOutcome.Unconfirmed, reason: "MonitorRefused"));
+                if (releaseGate && !detached) Move(UninstallOutcome.ReleasedByUser);
                 source = cancellation;
                 cancellation = null;
             }
@@ -120,7 +134,7 @@ namespace NetworkMonitorApp
                 if (operation == null || operation.owner != id || operation.phase != Phase.PostStart)
                     return false;
                 operation.releasedByUser = true;
-                current = null;
+                operation.Move(UninstallOutcome.ReleasedByUser);
                 source = operation.cancellation;
                 operation.cancellation = null;
             }
