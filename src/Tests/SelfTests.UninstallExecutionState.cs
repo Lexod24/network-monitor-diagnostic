@@ -26,6 +26,8 @@ namespace NetworkMonitorApp
                     return new FailingWait(code);
                 });
                 var result = ExecuteWith(s, id, runner);
+                check("stage " + stage + " " + code, result.Stage == (stage == "start" ? FailureStage.Starting :
+                    stage == "wrap" ? FailureStage.Wrapping : FailureStage.Waiting));
                 bool uac = stage == "start" && code == 1223;
                 var state = uac ? LaunchState.NotStarted : stage == "start" ? LaunchState.Unknown : LaunchState.Started;
                 check(stage + " " + code, result.OperationId == id && result.State == state &&
@@ -99,11 +101,55 @@ namespace NetworkMonitorApp
             bool monitorStopped = false;
             op.Token.Register(() => monitorStopped = true);
             op.Started();
+            check("release empty", !UninstallOperationGate.ReleaseByUser(Guid.Empty));
             check("foreign id", !UninstallOperationGate.ReleaseByUser(Guid.NewGuid()) && !op.Token.IsCancellationRequested);
             check("owner cancellation", UninstallOperationGate.ReleaseByUser(owner) && op.Token.IsCancellationRequested && monitorStopped);
-            var next = UninstallOperationGate.TryEnter(Guid.NewGuid(), CancellationToken.None);
+            check("release twice", !UninstallOperationGate.ReleaseByUser(owner));
+            var nextId = Guid.NewGuid();
+            var next = UninstallOperationGate.TryEnter(nextId, CancellationToken.None);
+            check("enter after release", next != null);
             check("stale id", next != null && !UninstallOperationGate.ReleaseByUser(owner) && !next.Token.IsCancellationRequested);
-            UninstallOperationGate.ResetForTests();
+            next.Finish();
+            check("release after finish", !UninstallOperationGate.ReleaseByUser(nextId));
+            var empty = new RunnerScenario();
+            var rejected = ExecuteWith(empty, Guid.Empty, new WindowsUninstallProcessRunner(empty.Start));
+            check("empty operation id", empty.Calls == 0 && !rejected.ProcessMayHaveStarted);
+            empty.Cancel.Dispose();
+
+            foreach (int code in new[] { 0, 5, 3010, -1, -2, -3 })
+            {
+                var scenario = new RunnerScenario();
+                var id = Guid.NewGuid();
+                var runner = new WindowsUninstallProcessRunner(info => new ExitProbe { Code = code });
+                var result = ExecuteWith(scenario, id, runner);
+                bool started = result.State == LaunchState.Started;
+                if (code >= 0)
+                    check("exit " + code, started && result.Reason == ExecutionReason.None && result.ExitCode == code);
+                else
+                    check(code == -3 ? "dispose Win32" : code == -2 ? "exit invalid operation" : "exit Win32",
+                        started && result.Reason == ExecutionReason.RunnerFailed &&
+                        result.Stage == (code == -3 ? FailureStage.Disposing : FailureStage.ReadingExitCode) &&
+                        UninstallOperationGate.ReleaseByUser(id));
+                UninstallOperationGate.ResetForTests();
+                scenario.Cancel.Dispose();
+            }
+
+            for (int round = 1; round <= 50; round++)
+            using (var barrier = new Barrier(8))
+            {
+                var id = Guid.NewGuid();
+                UninstallOperationGate.TryEnter(id, CancellationToken.None).Started();
+                int wins = 0;
+                var threads = Array.ConvertAll(new int[8], _ => new Thread(() =>
+                {
+                    barrier.SignalAndWait();
+                    if (UninstallOperationGate.ReleaseByUser(id)) Interlocked.Increment(ref wins);
+                }));
+                foreach (var thread in threads) thread.Start();
+                foreach (var thread in threads) thread.Join();
+                check("release race " + round, wins == 1);
+                UninstallOperationGate.ResetForTests();
+            }
 
             foreach (string name in new[] { "other.exe", "TEST.exe", "bad.cmd", "bad.bat", "bad.dll",
                 "bad.msi", "bad.exe.txt", "", null, "closed", "missing", "cancel", "ok.EXE" })
@@ -136,6 +182,22 @@ namespace NetworkMonitorApp
             var coordinator = new UninstallExecutionCoordinator(f, RecheckFake.Own, f, f, f, s.Case.Runner, runner);
             var token = coordinator.Confirm(s.Case.App, s.Case.Plan);
             return coordinator.Execute(id, s.Case.App, s.Case.Plan, token, s.Cancel.Token);
+        }
+
+        private sealed class ExitProbe : IStartedUninstaller
+        {
+            internal int Code;
+            public bool WaitForExit(int ms) { return true; }
+            public int ExitCode
+            {
+                get
+                {
+                    if (Code == -1) throw new Win32Exception(1223);
+                    if (Code == -2) throw new InvalidOperationException();
+                    return Code;
+                }
+            }
+            public void Dispose() { if (Code == -3) throw new Win32Exception(1223); }
         }
 
         private sealed class FailingWait : IStartedUninstaller
