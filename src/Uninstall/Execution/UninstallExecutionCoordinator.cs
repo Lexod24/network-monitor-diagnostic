@@ -147,7 +147,16 @@ namespace NetworkMonitorApp
         private ExecutionReason Offer(Guid id, PlanKind kind, UninstallOperationGate operation,
             IStartedUninstaller child, ExecutionReason reason)
         {
-            if (!operation.HandOff()) return operation.Finish(reason);
+            if (!operation.HandOff())
+            {
+                try { if (child != null) child.Dispose(); }
+                catch (Exception error)
+                {
+                    if (IsFatal(error)) throw;
+                    operation.Stage = FailureStage.Disposing;
+                }
+                return operation.Finish(reason);
+            }
             bool accepted = false;
             try
             {

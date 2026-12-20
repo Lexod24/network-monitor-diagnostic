@@ -8,10 +8,12 @@ namespace NetworkMonitorApp
     {
         private sealed class SingleRunner : IUninstallProcessRunner
         {
-            internal readonly HandoffChild Child = new HandoffChild();
+            internal Guid ReleaseId;
+            internal HandoffChild Child = new HandoffChild();
             public StartResult Start(UninstallPlan plan, ExecutableLease lease, UninstallOperationGate operation)
             {
                 operation.Started();
+                if (ReleaseId != Guid.Empty) UninstallOperationGate.ReleaseByUser(ReleaseId);
                 operation.ReturnedAt = TimeSpan.Zero;
                 return new StartResult(ExecutionReason.None, Child);
             }
@@ -21,6 +23,30 @@ namespace NetworkMonitorApp
         {
             Action<string, bool> check = (name, ok) =>
                 results.Add((ok ? "PASS" : "FAIL") + " | single | " + name);
+            foreach (string scenario in new[] { "child", "throw", "null" })
+            {
+                var s = new RunnerScenario();
+                var f = s.Case.Source;
+                var id = Guid.NewGuid();
+                var runner = new SingleRunner { ReleaseId = id };
+                if (scenario == "null") runner.Child = null;
+                else runner.Child.FailDispose = scenario == "throw";
+                var monitor = new TestMonitor();
+                var coordinator = new UninstallExecutionCoordinator(f, RecheckFake.Own, f, f, f,
+                    s.Case.Runner, runner, monitor);
+                string name = "release during start " + scenario;
+                try
+                {
+                    var token = coordinator.Confirm(s.Case.App, s.Case.Plan);
+                    var result = coordinator.Execute(id, s.Case.App, s.Case.Plan, token);
+                    var successor = UninstallOperationGate.TryEnter(Guid.NewGuid(), CancellationToken.None);
+                    check(name, result.Reason == ExecutionReason.ReleasedByUser && result.ProcessMayHaveStarted &&
+                        monitor.Offers == 0 && successor != null && (scenario == "null" || runner.Child.Disposals == 1) &&
+                        (scenario != "throw" || result.Stage == FailureStage.Disposing));
+                }
+                catch (InvalidOperationException) { check(name, false); }
+                finally { UninstallOperationGate.ResetForTests(); s.Cancel.Dispose(); }
+            }
             foreach (string mode in new[] { "accept", "refuse", "throw", "worker" })
             {
                 var s = new RunnerScenario();
