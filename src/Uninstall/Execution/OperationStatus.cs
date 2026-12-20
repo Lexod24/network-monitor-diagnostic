@@ -5,6 +5,8 @@ using Outcome = NetworkMonitorApp.UninstallOutcome;
 
 namespace NetworkMonitorApp
 {
+    internal enum MonitorFailure { None, Wait, ExitCode, Dispose, Observation }
+
     internal sealed class OperationStatus
     {
         internal readonly Guid OperationId;
@@ -13,6 +15,10 @@ namespace NetworkMonitorApp
         internal readonly string Reason;
         internal readonly ProcessState ProcessState;
         internal readonly int? ExitCode;
+        internal readonly FailureStage? FailureStage;
+        internal readonly int? NativeErrorCode;
+        internal readonly bool ExitCodeReadFailed, DisposeFailed;
+        internal readonly MonitorFailure MonitorFailure;
         internal readonly MsiExitInterpretation MsiInterpretation;
         internal readonly TargetedResult? RegistryResult;
         internal readonly MsiProductState? MsiState;
@@ -20,6 +26,7 @@ namespace NetworkMonitorApp
         internal readonly TimeSpan At;
         internal bool RebootRequired { get { return MsiInterpretation == MsiExitInterpretation.RebootRequired; } }
         private bool Proven { get { return State == Outcome.Confirmed || State == Outcome.AcknowledgedCompletion; } }
+        // Scan actions must re-evaluate this dynamic permission at the point of use.
         internal bool CanScanLeftovers { get { return Proven && UninstallOperationGate.IsLatest(this); } }
         internal bool CanRecheck { get { return State == Outcome.Unconfirmed && UninstallOperationGate.Ready(this); } }
         internal bool CanAcknowledge { get { return State == Outcome.ProductAbsentProcessUnknown && UninstallOperationGate.Ready(this); } }
@@ -43,6 +50,11 @@ namespace NetworkMonitorApp
             ExitCode = code;
             MsiInterpretation = MsiExit.Interpret(gate.Kind, code);
             Reason = reason;
+            FailureStage = gate.DiagnosticStage;
+            NativeErrorCode = gate.DiagnosticCode;
+            ExitCodeReadFailed = gate.ExitReadError;
+            DisposeFailed = gate.DisposeError;
+            MonitorFailure = gate.Failure;
         }
     }
 
@@ -51,6 +63,21 @@ namespace NetworkMonitorApp
         private static readonly Queue<OperationStatus> history = new Queue<OperationStatus>();
         private static long counter;
         private OperationStatus latest;
+        internal FailureStage? DiagnosticStage;
+        internal int? DiagnosticCode;
+        internal bool ExitReadError, DisposeError;
+        internal MonitorFailure Failure;
+
+        internal void Failed(MonitorFailure failure, FailureStage? stage, Exception error)
+        {
+            ExitReadError |= failure == MonitorFailure.ExitCode;
+            DisposeError |= failure == MonitorFailure.Dispose;
+            if (Failure != MonitorFailure.None) return;
+            Failure = failure;
+            DiagnosticStage = stage;
+            var native = error as System.ComponentModel.Win32Exception;
+            if (native != null) DiagnosticCode = native.NativeErrorCode;
+        }
         internal readonly long Generation = Interlocked.Increment(ref counter);
         internal Guid Id { get { return owner; } }
         internal PlanKind Kind { get; private set; }

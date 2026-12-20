@@ -133,6 +133,21 @@ namespace NetworkMonitorApp
                 var fresh = Gate.TryEnter(c.Id, CancellationToken.None);
                 check("stale generation", fresh.Generation != old.Generation && !c.Start(false) && fresh.IsCurrent);
             }
+            using (var c = new ReviewCase(active: true))
+            {
+                c.Publish(State.Unconfirmed, ProcessState.Running);
+                c.Op.Complete(c.Id, false);
+                check("running without exit", c.Start(false) && c.Joined() &&
+                    c.Last.ProcessState == ProcessState.UnknownNoHandle && c.Last.State == State.ProductAbsentProcessUnknown);
+            }
+            using (var c = new ReviewCase(active: true))
+            {
+                var last = new OperationStatus(c.Op, Int64.MaxValue, State.ProductAbsentProcessUnknown,
+                    ProcessState.UnknownNoHandle, TargetedResult.Absent);
+                bool staged = c.Op.TryPublish(c.Id, c.Op.Generation, last) && c.Op.Complete(c.Id, false);
+                check("rejected acknowledging", staged && !c.Start(true) && c.Last == last &&
+                    c.Last.CanAcknowledge && c.Reads == 0 && Gate.ReleaseByUser(c.Id));
+            }
             foreach (bool ack in new[] { false, true })
             {
                 string name = ack ? "ack " : "recheck ";

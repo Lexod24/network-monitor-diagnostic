@@ -11,7 +11,7 @@ namespace NetworkMonitorApp
             IStartedUninstaller, IMonitorLog
         {
             internal string Mode;
-            internal int PresentReads;
+            internal int PresentReads, PassiveReads, PassiveQueries;
             internal readonly Guid Id = Guid.NewGuid();
             internal readonly CancellationTokenSource Stop = new CancellationTokenSource();
             internal UninstallOperationGate Gate;
@@ -58,6 +58,7 @@ namespace NetworkMonitorApp
             public TargetedResult Read(ApplicationIdentity target)
             {
                 Background = Thread.CurrentThread == Worker && Worker.IsBackground;
+                if (Now.TotalMinutes >= 15 && Now.TotalMilliseconds < ExitAt) PassiveReads++;
                 Reads++;
                 if (Reads <= PresentReads) return TargetedResult.Present;
                 if (Mode == "error" || Mode == "bad log") throw new InvalidOperationException();
@@ -67,6 +68,7 @@ namespace NetworkMonitorApp
             public MsiProductState Query(ApplicationIdentity target)
             {
                 if (!target.ProductCode.HasValue) throw new InvalidOperationException();
+                if (Now.TotalMinutes >= 15 && Now.TotalMilliseconds < ExitAt) PassiveQueries++;
                 return Msi;
             }
 
@@ -122,6 +124,15 @@ namespace NetworkMonitorApp
             const UninstallOutcome yes = UninstallOutcome.Confirmed;
             const UninstallOutcome no = UninstallOutcome.Unconfirmed;
             TestOperationStatus(results);
+            var hour = new MonitorCase { ExitAt = 4500000 };
+            check("passive hour", hour.Run("passive", yes, true) && hour.PassiveReads == 119 &&
+                hour.PassiveQueries == 119 && hour.Now.TotalSeconds == 4502);
+            var read = new MonitorCase();
+            check("exit diagnostics", read.Run("exit error", yes) && read.Last.ExitCodeReadFailed &&
+                read.Last.FailureStage == FailureStage.ReadingExitCode && read.Last.MonitorFailure == MonitorFailure.ExitCode);
+            var close = new MonitorCase();
+            check("dispose diagnostics", close.Run("dispose error", yes) && close.Last.DisposeFailed &&
+                close.Last.FailureStage == FailureStage.Disposing && close.Last.MonitorFailure == MonitorFailure.Dispose);
             var disposal = new MonitorCase();
             check("dispose after exit", disposal.Run("dispose error", yes) && disposal.Logs == 1);
             var fast = new MonitorCase();

@@ -80,8 +80,11 @@ namespace NetworkMonitorApp
                     gate.reviewing = true;
                     try
                     {
-                        if (ack)
-                            Publish(Outcome.Acknowledging, previous, 0, previous.RegistryResult, previous.MsiState);
+                        if (ack && !Publish(Outcome.Acknowledging, previous, 0, previous.RegistryResult, previous.MsiState))
+                        {
+                            End(previous, token, false, null, null);
+                            return false;
+                        }
                         var thread = new Thread(() => Run(previous, ack, token)) { IsBackground = true };
                         thread.Start();
                         reason = ReviewRefusal.None;
@@ -168,7 +171,8 @@ namespace NetworkMonitorApp
                 TargetedResult? key, MsiProductState? product, TimeSpan at = default(TimeSpan))
             {
                 var snapshot = new OperationStatus(gate, gate.latest.Sequence + 1, state,
-                    previous.ProcessState, key, product, count, at, previous.ExitCode,
+                    previous.ProcessState == ProcessState.Exited ? ProcessState.Exited : ProcessState.UnknownNoHandle,
+                    key, product, count, at, previous.ExitCode,
                     state == Outcome.Unconfirmed ? (count == 0 ? "ReviewFailed" : "Checking") : null);
                 return gate.TryPublish(gate.Id, previous.Generation, snapshot);
             }
