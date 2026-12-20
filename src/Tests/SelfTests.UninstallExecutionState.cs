@@ -12,6 +12,7 @@ namespace NetworkMonitorApp
             TestOperationId(results);
             TestHandoff(results);
             TestReconciliation(results);
+            TestMonitorLoop(results);
             Action<string, bool> check = (name, ok) =>
                 results.Add((ok ? "PASS" : "FAIL") + " | execution | " + name);
             foreach (int code in new[] { 1223, 2, 3, 5, 32, 740, 1260, 9999 })
@@ -198,7 +199,16 @@ namespace NetworkMonitorApp
                 if (h.Child != null)
                     reason = ProcessWatcher.Wait(h.Child, h.Operation, s.Case.Runner, h.ReturnedAt);
             }
-            finally { monitor.Complete(id, false); }
+            finally
+            {
+                try { if (h.Child != null) h.Child.Dispose(); }
+                catch (Win32Exception)
+                {
+                    h.Operation.Stage = FailureStage.Disposing;
+                    reason = ExecutionReason.RunnerFailed;
+                }
+                monitor.Complete(id, false);
+            }
             return new ExecutionResult(id, reason, operation: h.Operation);
         }
 

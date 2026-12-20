@@ -22,29 +22,19 @@ namespace NetworkMonitorApp
         private static ExecutionReason WaitCore(IStartedUninstaller child, UninstallOperationGate operation,
             IClock clock, TimeSpan returnedAt)
         {
-            try
+            operation.Stage = FailureStage.Waiting;
+            var deadline = returnedAt + TimeSpan.FromMinutes(15);
+            while (true)
             {
-                operation.Stage = FailureStage.Waiting;
-                var deadline = returnedAt + TimeSpan.FromMinutes(15);
-                while (true)
-                {
-                    if (operation.Token.IsCancellationRequested) return ExecutionReason.WaitingCancelled;
-                    var remaining = deadline - clock.Now;
-                    if (remaining <= TimeSpan.Zero) return ExecutionReason.TimedOut;
-                    bool exited = child.WaitForExit((int)Math.Min(500, Math.Ceiling(remaining.TotalMilliseconds)));
-                    if (operation.Token.IsCancellationRequested) return ExecutionReason.WaitingCancelled;
-                    if (!exited) continue;
-                    operation.Stage = FailureStage.ReadingExitCode;
-                    operation.ExitCode = child.ExitCode;
-                    return ExecutionReason.None;
-                }
-            }
-            finally
-            {
-                var stage = operation.Stage;
-                operation.Stage = FailureStage.Disposing;
-                child.Dispose();
-                operation.Stage = stage;
+                if (operation.Token.IsCancellationRequested) return ExecutionReason.WaitingCancelled;
+                var remaining = deadline - clock.Now;
+                if (remaining <= TimeSpan.Zero) return ExecutionReason.TimedOut;
+                bool exited = child.WaitForExit((int)Math.Min(500, Math.Ceiling(remaining.TotalMilliseconds)));
+                if (operation.Token.IsCancellationRequested) return ExecutionReason.WaitingCancelled;
+                if (!exited) continue;
+                operation.Stage = FailureStage.ReadingExitCode;
+                operation.ExitCode = child.ExitCode;
+                return ExecutionReason.None;
             }
         }
     }

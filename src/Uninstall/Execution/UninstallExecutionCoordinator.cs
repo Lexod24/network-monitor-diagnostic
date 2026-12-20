@@ -120,7 +120,7 @@ namespace NetworkMonitorApp
                     if (operation.State != LaunchState.NotStarted)
                     {
                         attempted = true;
-                        reason = Offer(id, plan.Kind, operation, child, reason);
+                        reason = Offer(id, plan.Kind, token.Target, operation, child, reason);
                     }
                     else reason = operation.Finish(reason);
                     return new ExecutionResult(id, reason, operation: operation);
@@ -130,7 +130,7 @@ namespace NetworkMonitorApp
             {
                 if (IsFatal(e)) throw;
                 if (!attempted && operation.State != LaunchState.NotStarted && operation.ReturnedAt.HasValue)
-                    Offer(id, plan.Kind, operation, null, ExecutionReason.RunnerFailed);
+                    Offer(id, plan.Kind, token.Target, operation, null, ExecutionReason.RunnerFailed);
                 e.Data["OperationId"] = id;
                 e.Data["LaunchState"] = operation.State;
                 throw;
@@ -144,7 +144,7 @@ namespace NetworkMonitorApp
                 error is AccessViolationException || error is System.Threading.ThreadAbortException;
         }
 
-        private ExecutionReason Offer(Guid id, PlanKind kind, UninstallOperationGate operation,
+        private ExecutionReason Offer(Guid id, PlanKind kind, ApplicationIdentity target, UninstallOperationGate operation,
             IStartedUninstaller child, ExecutionReason reason)
         {
             if (!operation.HandOff())
@@ -160,7 +160,7 @@ namespace NetworkMonitorApp
             bool accepted = false;
             try
             {
-                var handoff = new UninstallHandoff(id, kind, child, operation.ReturnedAt ?? clock.Now, operation, reason);
+                var handoff = new UninstallHandoff(id, kind, child, operation.ReturnedAt ?? clock.Now, operation, reason, target);
                 accepted = monitor.TryAccept(handoff);
             }
             catch (Exception error)
