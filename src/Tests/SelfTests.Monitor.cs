@@ -11,11 +11,12 @@ namespace NetworkMonitorApp
             IStartedUninstaller, IMonitorLog
         {
             internal string Mode;
+            internal int PresentReads;
             internal readonly Guid Id = Guid.NewGuid();
             internal readonly CancellationTokenSource Stop = new CancellationTokenSource();
             internal UninstallOperationGate Gate;
             internal Thread Worker;
-            internal MonitorResult Last;
+            internal OperationStatus Last;
             internal int Disposals, Logs, Reads, ExitAt, ExitReads;
             internal bool Background, TimeoutHeld, RunningAbsent, BadPoll;
             internal MsiProductState Msi = MsiProductState.Absent;
@@ -23,6 +24,14 @@ namespace NetworkMonitorApp
 
             public bool WaitForExit(int ms)
             {
+                Background = Thread.CurrentThread == Worker && Worker.IsBackground;
+                var status = UninstallOperationGate.Status(Id);
+                if (status.State == UninstallOutcome.ProductAbsentProcessRunning) RunningAbsent = true;
+                if (status.State == UninstallOutcome.TimedOut && !TimeoutHeld)
+                {
+                    TimeoutHeld = Now.TotalMinutes == 15 && Disposals == 0 && Gate.DisposeCount == 0 && Gate.IsCurrent;
+                    if (Mode == "release") UninstallOperationGate.ReleaseByUser(Id);
+                }
                 if (ms != 500 || Disposals != 0) BadPoll = true;
                 if (Mode == "cancel") Stop.Cancel();
                 if (Now.TotalMilliseconds < ExitAt) Now += TimeSpan.FromMilliseconds(ms);
@@ -40,11 +49,17 @@ namespace NetworkMonitorApp
                 }
             }
 
-            public void Dispose() { Disposals++; }
+            public void Dispose()
+            {
+                Disposals++;
+                if (Mode == "dispose error") throw new InvalidOperationException();
+            }
 
             public TargetedResult Read(ApplicationIdentity target)
             {
+                Background = Thread.CurrentThread == Worker && Worker.IsBackground;
                 Reads++;
+                if (Reads <= PresentReads) return TargetedResult.Present;
                 if (Mode == "error" || Mode == "bad log") throw new InvalidOperationException();
                 return Mode == "other" || Mode == "grace" ? TargetedResult.OtherViewPresent : TargetedResult.Absent;
             }
@@ -61,27 +76,17 @@ namespace NetworkMonitorApp
                 if (Mode == "bad log") throw new InvalidOperationException();
             }
 
-            private void Receive(MonitorResult result)
-            {
-                Background = Thread.CurrentThread == Worker && Worker.IsBackground;
-                Last = result;
-                if (result.Outcome == UninstallOutcome.ProductAbsentProcessRunning) RunningAbsent = true;
-                if (result.Outcome != UninstallOutcome.TimedOut) return;
-                TimeoutHeld = Now.TotalMinutes == 15 && Disposals == 0 && Gate.DisposeCount == 0 && Gate.IsCurrent;
-                if (Mode == "release") UninstallOperationGate.ReleaseByUser(Id);
-            }
-
             internal bool Run(string mode, UninstallOutcome expected, bool msi = false)
             {
                 Mode = mode;
                 Gate = UninstallOperationGate.TryEnter(Id, Stop.Token);
                 Gate.Started();
-                Gate.HandOff();
+                Gate.HandOff(msi ? PlanKind.Msi : PlanKind.Exe);
                 var target = new ApplicationIdentity(RegistryHive.CurrentUser, RegistryView.Registry32,
                     "test", msi ? Guid.NewGuid() : (Guid?)null);
                 var h = new UninstallHandoff(Id, msi ? PlanKind.Msi : PlanKind.Exe, mode == "missing" ? null : this,
                     TimeSpan.Zero, Gate, ExecutionReason.None, target);
-                var monitor = new UninstallMonitor(this, this, this, Receive, action =>
+                var monitor = new UninstallMonitor(this, this, this, action =>
                 {
                     if (mode == "worker") throw new InvalidOperationException();
                     return Worker = new Thread(action);
@@ -92,8 +97,11 @@ namespace NetworkMonitorApp
                     if (mode == "worker")
                         return !accepted && Last == null && Disposals == 0 && Gate.IsCurrent && Gate.DisposeCount == 0;
                     if (!accepted || !Worker.Join(5000)) return false;
+                    Last = UninstallOperationGate.Status(Id);
                     bool reserved = expected != UninstallOutcome.Confirmed && expected != UninstallOutcome.ReleasedByUser;
-                    return Background && Last != null && Last.Outcome == expected && Last.Id == Id && !BadPoll &&
+                    return Background && Last != null && Last.State == expected && Last.OperationId == Id && !BadPoll &&
+                        (Msi == MsiProductState.Absent || (Last.MsiState == Msi && Last.ExitCode == 3010 &&
+                            Last.RegistryResult == TargetedResult.Absent)) &&
                         Gate.IsCurrent == reserved && Gate.DisposeCount == 1 && Disposals == (mode == "missing" ? 0 : 1) &&
                         (!reserved || UninstallOperationGate.ReleaseByUser(Id));
                 }
@@ -113,9 +121,12 @@ namespace NetworkMonitorApp
                 results.Add((ok ? "PASS" : "FAIL") + " | monitor | " + name);
             const UninstallOutcome yes = UninstallOutcome.Confirmed;
             const UninstallOutcome no = UninstallOutcome.Unconfirmed;
+            TestOperationStatus(results);
+            var disposal = new MonitorCase();
+            check("dispose after exit", disposal.Run("dispose error", yes) && disposal.Logs == 1);
             var fast = new MonitorCase();
             check("immediate EXE", fast.Run("fast", yes) && fast.Now.TotalSeconds == 2 &&
-                !fast.Last.Reboot && fast.Last.ExitCode == 3010 && fast.Reads == 2);
+                !fast.Last.RebootRequired && fast.Last.ExitCode == 3010 && fast.Reads == 2);
             var late = new MonitorCase { ExitAt = 1200000 };
             check("20:02", late.Run("late", yes) && late.TimeoutHeld && late.RunningAbsent &&
                 late.Now.TotalSeconds == 1202 && late.ExitReads == 1);
@@ -136,7 +147,7 @@ namespace NetworkMonitorApp
             check("worker refused", new MonitorCase().Run("worker", no));
             check("other view and late release", new MonitorCase().Run("other", no));
             var reboot = new MonitorCase();
-            check("MSI 3010", reboot.Run("msi", yes, true) && reboot.Last.Reboot);
+            check("MSI 3010", reboot.Run("msi", yes, true) && reboot.Last.RebootRequired);
             foreach (MsiProductState state in Enum.GetValues(typeof(MsiProductState)))
                 if (state != MsiProductState.Absent)
                     check("MSI " + state, new MonitorCase { Msi = state }.Run("msi", no, true));

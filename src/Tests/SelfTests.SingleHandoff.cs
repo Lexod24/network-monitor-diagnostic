@@ -66,6 +66,7 @@ namespace NetworkMonitorApp
                         mode == "throw" ? "monitor throws before acceptance" :
                         mode == "worker" ? "monitor worker creation fails" : "refused disposes once";
                     check(name, mode != "accept" && r.Reason == ExecutionReason.Unconfirmed &&
+                        UninstallOperationGate.Status(id).State == UninstallOutcome.Unconfirmed &&
                         monitor.Offers == 1 && monitor.Accepted == null && child.Disposals == 1 &&
                         UninstallOperationGate.ReleaseByUser(id));
                 }
