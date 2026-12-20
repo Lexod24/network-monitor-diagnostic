@@ -11,9 +11,11 @@ namespace NetworkMonitorApp
         {
             internal int Calls;
             internal Action DuringRun;
+            internal UninstallOperationGate Operation;
             public TimeSpan Now { get; set; }
             public ExecutionReason Run(UninstallPlan plan, ExecutableLease lease, UninstallOperationGate operation)
             {
+                Operation = operation;
                 operation.Started();
                 Interlocked.Increment(ref Calls);
                 if (DuringRun != null) DuringRun();
@@ -51,7 +53,7 @@ namespace NetworkMonitorApp
                 Token = Coordinator.Confirm(App, Plan);
             }
 
-            internal ExecutionResult Execute() { return Coordinator.Execute(Guid.NewGuid(), App, Plan, Token); }
+            internal ExecutionResult Execute() { return Coordinator.Execute(UninstallOperationId.Create(), App, Plan, Token); }
         }
 
         private static void TestUninstallCoordinator(List<string> results)

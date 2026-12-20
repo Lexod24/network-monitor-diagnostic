@@ -4,7 +4,8 @@ namespace NetworkMonitorApp
     internal enum LaunchState { NotStarted, Started, Unknown }
     internal enum FailureStage { Validation, Preparing, Starting, Wrapping, Waiting, ReadingExitCode, Disposing }
     internal enum ExecutionReason { None, NotInTestList, ConfirmationInvalid, AnotherOperationActive, RevalidationFailed,
-        RunnerFailed, UacCancelled, TimedOut, WaitingCancelled, Unconfirmed, CancelledBeforeLaunch, NotLaunched, Superseded }
+        RunnerFailed, UacCancelled, TimedOut, WaitingCancelled, Unconfirmed, CancelledBeforeLaunch, NotLaunched, Superseded,
+        InvalidOperationId, ReleasedByUser }
 
     internal sealed class ExecutionResult
     {
@@ -65,6 +66,8 @@ namespace NetworkMonitorApp
         internal ExecutionResult Execute(Guid id, InstalledApplication app, UninstallPlan plan, UninstallConfirmation token,
             System.Threading.CancellationToken cancel = default(System.Threading.CancellationToken))
         {
+            if (id == Guid.Empty)
+                return new ExecutionResult(id, ExecutionReason.InvalidOperationId);
             if (!testGate.Allows(app, plan))
             {
                 if (token != null) token.Invalidate();
@@ -103,7 +106,7 @@ namespace NetworkMonitorApp
                     catch (UnauthorizedAccessException) { reason = ExecutionReason.RunnerFailed; }
                     catch (System.Security.SecurityException) { reason = ExecutionReason.RunnerFailed; }
                     catch (InvalidOperationException) { reason = ExecutionReason.RunnerFailed; }
-                    if (!operation.IsCurrent) reason = ExecutionReason.Superseded;
+                    reason = operation.Finish(reason);
                     return new ExecutionResult(id, reason, operation: operation);
                 }
             }
