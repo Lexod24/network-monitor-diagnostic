@@ -11,6 +11,7 @@ namespace NetworkMonitorApp
         {
             TestOperationId(results);
             TestHandoff(results);
+            TestReconciliation(results);
             Action<string, bool> check = (name, ok) =>
                 results.Add((ok ? "PASS" : "FAIL") + " | execution | " + name);
             foreach (int code in new[] { 1223, 2, 3, 5, 32, 740, 1260, 9999 })
