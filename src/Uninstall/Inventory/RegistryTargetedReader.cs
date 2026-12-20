@@ -49,11 +49,12 @@ namespace NetworkMonitorApp
         {
             string root = basePath(view);
             if (String.IsNullOrWhiteSpace(root)) return TargetedResult.Incomplete;
-            using (var hive = RegistryKey.OpenBaseKey(id.Hive, view))
+            // RegistryKey.Handle on a predefined root may request write access.
+            using (var hive = new SafeRegistryHandle(new IntPtr((int)id.Hive), false))
             {
                 // Only ERROR_FILE_NOT_FOUND proves absence. Request KEY_QUERY_VALUE in the explicit view.
                 SafeRegistryHandle handle;
-                int error = RegOpenKeyEx(hive.Handle, root + "\\" + id.SubKey, 0, 1 | (int)view, out handle);
+                int error = RegOpenKeyEx(hive, root + "\\" + id.SubKey, 0, 1 | (int)view, out handle);
                 using (handle)
                 {
                     if (error == 2) return TargetedResult.Absent;

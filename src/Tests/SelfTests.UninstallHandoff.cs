@@ -78,7 +78,9 @@ namespace NetworkMonitorApp
             timer.Started();
             var slow = new DelayedChild(clock);
             check("monotonic deadline", ProcessWatcher.Wait(slow, timer, clock, TimeSpan.Zero) == ExecutionReason.TimedOut &&
-                slow.Waits == 1 && slow.Disposals == 1);
+                slow.Waits == 1 && slow.Disposals == 0);
+            slow.Dispose();
+            check("owner disposes", slow.Disposals == 1);
             UninstallOperationGate.ResetForTests();
 
             foreach (string mode in new[] { "default", "dispose error", "throw", "refuse", "release", "reserve", "late", "null", "unknown" })
@@ -110,7 +112,7 @@ namespace NetworkMonitorApp
                     }
                     bool missing = mode == "unknown" || mode == "null";
                     check(mode, r.Reason == ExecutionReason.LaunchAccepted && monitor.Offers == 1 &&
-                        h != null && h.OperationId == id && h.Kind == PlanKind.Exe && !f.LeaseOpen &&
+                        h != null && h.OperationId == id && h.Kind == PlanKind.Exe && h.Target == token.Target && !f.LeaseOpen &&
                         h.Child == (missing ? null : child) && h.ReturnedAt == TimeSpan.FromSeconds(7) &&
                         r.State == (missing ? LaunchState.Unknown : LaunchState.Started) &&
                         h.Operation.DisposeCount == 0 && child.Waits == 0 && child.Disposals == 0);
