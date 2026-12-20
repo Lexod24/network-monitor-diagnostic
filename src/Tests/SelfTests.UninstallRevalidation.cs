@@ -25,7 +25,11 @@ namespace NetworkMonitorApp
                 if (LeaseMode == "blocked") return null;
                 LeaseOpen = true;
                 var identity = LeaseMode == "changed" ? new ExecutableIdentity(9,2,3,4,5) : Current;
-                return new ExecutableLease(path, identity, () => LeaseOpen = false);
+                return new ExecutableLease(path, identity, () =>
+                {
+                    LeaseOpen = false;
+                    if (LeaseMode == "throw on dispose") throw new InvalidOperationException();
+                });
             }
             internal string TestKey = "example";
             internal readonly Dictionary<string, object> Values = new Dictionary<string, object> {
