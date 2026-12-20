@@ -255,6 +255,8 @@ param([string]$Root)
     'src\Tests\SelfTests.UninstallHandoff.cs'
     'src\Tests\SelfTests.SingleHandoff.cs'
     'src\Tests\SelfTests.Monitor.cs'
+    'src\Tests\SelfTests.OperationReview.cs'
+    'src\Uninstall\Execution\OperationReview.cs'
     'src\Tests\SelfTests.OperationStatus.cs'
     'src\Uninstall\Execution\OperationStatus.cs'
     'src\Uninstall\Execution\OperationEvents.cs'

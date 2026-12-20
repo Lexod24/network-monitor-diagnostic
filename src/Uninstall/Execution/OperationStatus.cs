@@ -19,11 +19,12 @@ namespace NetworkMonitorApp
         internal readonly int ValidObservations;
         internal readonly TimeSpan At;
         internal bool RebootRequired { get { return MsiInterpretation == MsiExitInterpretation.RebootRequired; } }
-        internal bool CanScanLeftovers { get { return State == Outcome.Confirmed; } }
-        internal bool CanRecheck { get { return State == Outcome.TimedOut || State == Outcome.Unconfirmed; } }
-        internal bool CanAcknowledge { get { return State == Outcome.ProductAbsentProcessUnknown; } }
+        private bool Proven { get { return State == Outcome.Confirmed || State == Outcome.AcknowledgedCompletion; } }
+        internal bool CanScanLeftovers { get { return Proven && UninstallOperationGate.IsLatest(this); } }
+        internal bool CanRecheck { get { return State == Outcome.Unconfirmed && UninstallOperationGate.Ready(this); } }
+        internal bool CanAcknowledge { get { return State == Outcome.ProductAbsentProcessUnknown && UninstallOperationGate.Ready(this); } }
         internal bool CanRelease { get { return !Terminal && State != Outcome.Starting && State != Outcome.Validating; } }
-        internal bool Terminal { get { return CanScanLeftovers || State == Outcome.ReleasedByUser || State == Outcome.NotLaunched; } }
+        internal bool Terminal { get { return Proven || State == Outcome.ReleasedByUser || State == Outcome.NotLaunched; } }
 
         internal OperationStatus(UninstallOperationGate gate, long sequence, Outcome state,
             ProcessState process = ProcessState.UnknownNoHandle, TargetedResult? registry = null,
@@ -127,7 +128,14 @@ namespace NetworkMonitorApp
                         next.ProcessState == ProcessState.Exited && absent && next.ValidObservations == 2 &&
                         next.At - latest.At >= TimeSpan.FromSeconds(2) && !Token.IsCancellationRequested;
                 case Outcome.ProductAbsentProcessUnknown:
-                    return before == Outcome.LaunchAccepted && absent && next.ProcessState == ProcessState.UnknownNoHandle;
+                    return (before == Outcome.LaunchAccepted || before == Outcome.Unconfirmed ||
+                        before == Outcome.TimedOut) && absent && next.ProcessState == ProcessState.UnknownNoHandle;
+                case Outcome.Acknowledging:
+                    return reviewing && (before == Outcome.ProductAbsentProcessUnknown ||
+                        (before == Outcome.Acknowledging && absent && next.ValidObservations == 1));
+                case Outcome.AcknowledgedCompletion:
+                    return reviewing && before == Outcome.Acknowledging && latest.ValidObservations == 1 &&
+                        next.ValidObservations == 2 && absent && next.At - latest.At >= TimeSpan.FromSeconds(2);
                 case Outcome.WaitingCancelled:
                     return Token.IsCancellationRequested;
                 case Outcome.Unconfirmed:
