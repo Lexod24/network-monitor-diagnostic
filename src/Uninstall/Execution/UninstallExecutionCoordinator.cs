@@ -79,6 +79,7 @@ namespace NetworkMonitorApp
             var operation = UninstallOperationGate.TryEnter(id, cancel);
             if (operation == null)
                 return new ExecutionResult(id, ExecutionReason.AnotherOperationActive);
+            bool attempted = false;
             try
             {
                 if (token == null || !token.Consume(this, app, plan, clock))
@@ -117,7 +118,10 @@ namespace NetworkMonitorApp
                     catch (System.Security.SecurityException) { reason = ExecutionReason.RunnerFailed; }
                     catch (InvalidOperationException) { reason = ExecutionReason.RunnerFailed; }
                     if (operation.State != LaunchState.NotStarted)
+                    {
+                        attempted = true;
                         reason = Offer(id, plan.Kind, operation, child, reason);
+                    }
                     else reason = operation.Finish(reason);
                     return new ExecutionResult(id, reason, operation: operation);
                 }
@@ -125,7 +129,7 @@ namespace NetworkMonitorApp
             catch (Exception e)
             {
                 if (IsFatal(e)) throw;
-                if (operation.State != LaunchState.NotStarted && operation.ReturnedAt.HasValue)
+                if (!attempted && operation.State != LaunchState.NotStarted && operation.ReturnedAt.HasValue)
                     Offer(id, plan.Kind, operation, null, ExecutionReason.RunnerFailed);
                 e.Data["OperationId"] = id;
                 e.Data["LaunchState"] = operation.State;
@@ -143,10 +147,19 @@ namespace NetworkMonitorApp
         private ExecutionReason Offer(Guid id, PlanKind kind, UninstallOperationGate operation,
             IStartedUninstaller child, ExecutionReason reason)
         {
+            if (!operation.HandOff())
+            {
+                try { if (child != null) child.Dispose(); }
+                catch (Exception error)
+                {
+                    if (IsFatal(error)) throw;
+                    operation.Stage = FailureStage.Disposing;
+                }
+                return operation.Finish(reason);
+            }
             bool accepted = false;
             try
             {
-                if (!operation.HandOff()) return operation.Finish(reason);
                 var handoff = new UninstallHandoff(id, kind, child, operation.ReturnedAt ?? clock.Now, operation, reason);
                 accepted = monitor.TryAccept(handoff);
             }

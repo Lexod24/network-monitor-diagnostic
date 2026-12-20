@@ -15,6 +15,7 @@ namespace NetworkMonitorApp
             public bool TryAccept(UninstallHandoff handoff)
             {
                 Offers++;
+                if (Mode == "worker") return false;
                 if (Mode == "throw") throw new InvalidOperationException();
                 if (Mode == "refuse" || Mode == "dispose error") return false;
                 Accepted = handoff;
@@ -57,6 +58,7 @@ namespace NetworkMonitorApp
 
         private static void TestHandoff(List<string> results)
         {
+            TestSingleHandoff(results);
             Action<string, bool> check = (name, ok) =>
                 results.Add((ok ? "PASS" : "FAIL") + " | handoff | " + name);
             foreach (bool free in new[] { true, false })
@@ -127,7 +129,7 @@ namespace NetworkMonitorApp
                     {
                         bool free = mode != "reserve";
                         check(mode + " complete", monitor.Complete(id, free) && h.Operation.IsCurrent != free &&
-                            !monitor.Complete(id, true) && (free || UninstallOperationGate.ReleaseByUser(id)));
+                            monitor.Complete(id, true) == !free && !h.Operation.IsCurrent && !monitor.Complete(id, true));
                     }
                     check(mode + " ownership", h.Operation.DisposeCount == 1 && child.Disposals == (missing ? 0 : 1));
                 }

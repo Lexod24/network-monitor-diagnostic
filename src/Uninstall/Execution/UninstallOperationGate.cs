@@ -101,12 +101,12 @@ namespace NetworkMonitorApp
             CancellationTokenSource source;
             lock (Sync)
             {
-                if (current != this || owner != id || !handedOff || cancellation == null) return false;
+                if (current != this || owner != id || !handedOff || (!releaseGate && cancellation == null)) return false;
                 if (releaseGate) current = null;
                 source = cancellation;
                 cancellation = null;
             }
-            DisposeSource(source);
+            if (source != null) DisposeSource(source);
             return true;
         }
 

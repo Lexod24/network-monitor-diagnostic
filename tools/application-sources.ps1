@@ -253,6 +253,7 @@ param([string]$Root)
     'src\Tests\SelfTests.UninstallExecutionState.cs'
     'src\Tests\SelfTests.UninstallOperationId.cs'
     'src\Tests\SelfTests.UninstallHandoff.cs'
+    'src\Tests\SelfTests.SingleHandoff.cs'
     'src\Tests\SelfTests.Reconciliation.cs'
     'src\Uninstall\Inventory\RegistryTargetedReader.cs'
     'src\Uninstall\Execution\AbsenceConfirmer.cs'
