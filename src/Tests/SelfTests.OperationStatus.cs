@@ -72,6 +72,7 @@ namespace NetworkMonitorApp
             Gate.ResetForTests();
             TestOperationEvents(check);
             TestStatusBoundaries(check);
+            TestReview((name, ok) => check("review " + name, ok));
         }
 
         private static OperationStatus Evidence(Gate op, long sequence, State state, int count)

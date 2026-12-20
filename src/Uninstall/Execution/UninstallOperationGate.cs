@@ -92,7 +92,7 @@ namespace NetworkMonitorApp
             return reason;
         }
 
-        internal bool HandOff(PlanKind kind = PlanKind.Exe)
+        internal bool HandOff(PlanKind kind = PlanKind.Exe, ApplicationIdentity target = null)
         {
             lock (Sync)
             {
@@ -101,6 +101,7 @@ namespace NetworkMonitorApp
                 phase = Phase.PostStart;
                 handedOff = true;
                 Kind = kind;
+                this.target = target;
                 Move(UninstallOutcome.LaunchAccepted);
                 return true;
             }
@@ -111,8 +112,9 @@ namespace NetworkMonitorApp
             CancellationTokenSource source;
             lock (Sync)
             {
-                if (current != this || owner != id || !handedOff ||
+                if (current != this || owner != id || !handedOff || reviewing ||
                     (!releaseGate && cancellation == null)) return false;
+                if (!releaseGate) monitorEnded = true;
                 if (!releaseGate && latest.State == UninstallOutcome.LaunchAccepted)
                     Record(new OperationStatus(this, latest.Sequence + 1, UninstallOutcome.Unconfirmed, reason: "MonitorRefused"));
                 if (releaseGate) Move(UninstallOutcome.ReleasedByUser);

@@ -15,7 +15,7 @@ namespace NetworkMonitorApp
     internal enum UninstallOutcome
     {
         Validating, Starting, LaunchAccepted, Running, Reconciling, NotLaunched, Confirmed, Unconfirmed, TimedOut, ProductAbsentProcessRunning,
-        ProductAbsentProcessUnknown, WaitingCancelled, ReleasedByUser
+        ProductAbsentProcessUnknown, WaitingCancelled, ReleasedByUser, Acknowledging, AcknowledgedCompletion
     }
 
     internal interface IMonitorLog { void Failed(Guid id); }
