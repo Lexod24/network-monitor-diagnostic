@@ -29,13 +29,13 @@ namespace NetworkMonitorApp
             public void Dispose() { process.Dispose(); }
         }
 
-        public ExecutionReason Run(UninstallPlan plan, ExecutableLease lease, UninstallOperationGate operation)
+        public StartResult Start(UninstallPlan plan, ExecutableLease lease, UninstallOperationGate operation)
         {
             if (lease == null || !lease.IsOpen || plan == null ||
                 (plan.Kind != PlanKind.Exe && plan.Kind != PlanKind.Msi) ||
                 !String.Equals(lease.Path, plan.Executable, StringComparison.Ordinal) ||
                 !String.Equals(Path.GetExtension(plan.Executable), ".exe", StringComparison.OrdinalIgnoreCase))
-                return ExecutionReason.NotLaunched;
+                return new StartResult(ExecutionReason.NotLaunched);
             var info = new ProcessStartInfo
             {
                 FileName = plan.Executable,
@@ -55,7 +55,7 @@ namespace NetworkMonitorApp
                     if (operation.Token.IsCancellationRequested)
                     {
                         operation.NotStarted();
-                        return ExecutionReason.CancelledBeforeLaunch;
+                        return new StartResult(ExecutionReason.CancelledBeforeLaunch);
                     }
                     raw = start(info);
                 }
@@ -64,40 +64,31 @@ namespace NetworkMonitorApp
                     if (error.NativeErrorCode != 1223) throw;
                     operation.NativeErrorCode = 1223;
                     operation.NotStarted();
-                    return ExecutionReason.UacCancelled;
+                    return new StartResult(ExecutionReason.UacCancelled);
                 }
                 finally
                 {
                     if (raw != null) operation.Started();
-                    lease.Dispose();
+                    try { if (operation.Clock != null) operation.ReturnedAt = operation.Clock.Now; }
+                    finally { lease.Dispose(); }
                 }
 
-                if (raw == null) return operation.Token.IsCancellationRequested ?
-                    ExecutionReason.WaitingCancelled : ExecutionReason.Unconfirmed;
+                if (raw == null) return new StartResult(operation.Token.IsCancellationRequested ?
+                    ExecutionReason.WaitingCancelled : ExecutionReason.Unconfirmed);
                 operation.Stage = FailureStage.Wrapping;
                 child = wrap(raw);
-                if (child == null) return ExecutionReason.Unconfirmed;
-                operation.Stage = FailureStage.Waiting;
-                const int interval = 500;
-                for (int remaining = 15 * 60 * 1000; remaining > 0; remaining -= interval)
-                {
-                    if (operation.Token.IsCancellationRequested) return ExecutionReason.WaitingCancelled;
-                    bool exited = child.WaitForExit(interval);
-                    if (operation.Token.IsCancellationRequested) return ExecutionReason.WaitingCancelled;
-                    if (!exited) continue;
-                    operation.Stage = FailureStage.ReadingExitCode;
-                    operation.ExitCode = child.ExitCode;
-                    return ExecutionReason.None;
-                }
-                return ExecutionReason.TimedOut;
+                if (child == null) return new StartResult(ExecutionReason.Unconfirmed);
+                return new StartResult(ExecutionReason.None, child);
             }
             finally
             {
-                var stage = operation.Stage;
-                operation.Stage = FailureStage.Disposing;
-                if (child != null) child.Dispose();
-                else if (raw != null) raw.Dispose();
-                operation.Stage = stage;
+                if (child == null && raw != null)
+                {
+                    var stage = operation.Stage;
+                    operation.Stage = FailureStage.Disposing;
+                    raw.Dispose();
+                    operation.Stage = stage;
+                }
             }
         }
     }

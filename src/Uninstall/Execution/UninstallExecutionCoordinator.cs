@@ -5,7 +5,7 @@ namespace NetworkMonitorApp
     internal enum FailureStage { Validation, Preparing, Starting, Wrapping, Waiting, ReadingExitCode, Disposing }
     internal enum ExecutionReason { None, NotInTestList, ConfirmationInvalid, AnotherOperationActive, RevalidationFailed,
         RunnerFailed, UacCancelled, TimedOut, WaitingCancelled, Unconfirmed, CancelledBeforeLaunch, NotLaunched, Superseded,
-        InvalidOperationId, ReleasedByUser }
+        InvalidOperationId, ReleasedByUser, LaunchAccepted }
 
     internal sealed class ExecutionResult
     {
@@ -43,10 +43,11 @@ namespace NetworkMonitorApp
         private readonly IMsiProductQuery msi;
         private readonly IClock clock;
         private readonly IUninstallProcessRunner runner;
+        private readonly IUninstallMonitor monitor;
 
         internal UninstallExecutionCoordinator(IApplicationRegistry registry, string ownDirectory,
             ICommandFiles files, IExecutableIdentityReader reader, IMsiProductQuery msi,
-            IClock clock, IUninstallProcessRunner runner)
+            IClock clock, IUninstallProcessRunner runner, IUninstallMonitor monitor = null)
         {
             this.registry = registry;
             this.ownDirectory = ownDirectory;
@@ -55,6 +56,7 @@ namespace NetworkMonitorApp
             this.msi = msi;
             this.clock = clock;
             this.runner = runner;
+            this.monitor = monitor ?? new RefusingMonitor();
         }
 
         internal UninstallConfirmation Confirm(InstalledApplication app, UninstallPlan plan)
@@ -63,6 +65,7 @@ namespace NetworkMonitorApp
                 ? UninstallConfirmation.Capture(this, app, plan, reader, clock) : null;
         }
 
+        // None is internal to Start and Wait. Execute returns LaunchAccepted only after transfer.
         internal ExecutionResult Execute(Guid id, InstalledApplication app, UninstallPlan plan, UninstallConfirmation token,
             System.Threading.CancellationToken cancel = default(System.Threading.CancellationToken))
         {
@@ -95,8 +98,15 @@ namespace NetworkMonitorApp
                         return new ExecutionResult(id, ExecutionReason.CancelledBeforeLaunch);
 
                     operation.Stage = FailureStage.Preparing;
+                    operation.Clock = clock;
+                    IStartedUninstaller child = null;
                     ExecutionReason reason;
-                    try { reason = runner.Run(plan, lease, operation); }
+                    try
+                    {
+                        var start = runner.Start(plan, lease, operation);
+                        child = start.Child;
+                        reason = start.Reason;
+                    }
                     catch (System.ComponentModel.Win32Exception e)
                     {
                         operation.NativeErrorCode = e.NativeErrorCode;
@@ -106,19 +116,61 @@ namespace NetworkMonitorApp
                     catch (UnauthorizedAccessException) { reason = ExecutionReason.RunnerFailed; }
                     catch (System.Security.SecurityException) { reason = ExecutionReason.RunnerFailed; }
                     catch (InvalidOperationException) { reason = ExecutionReason.RunnerFailed; }
-                    reason = operation.Finish(reason);
+                    if (operation.State != LaunchState.NotStarted)
+                        reason = Offer(id, plan.Kind, operation, child, reason);
+                    else reason = operation.Finish(reason);
                     return new ExecutionResult(id, reason, operation: operation);
                 }
             }
             catch (Exception e)
             {
-                if (e is OutOfMemoryException || e is StackOverflowException ||
-                    e is AccessViolationException || e is System.Threading.ThreadAbortException) throw;
+                if (IsFatal(e)) throw;
+                if (operation.State != LaunchState.NotStarted && operation.ReturnedAt.HasValue)
+                    Offer(id, plan.Kind, operation, null, ExecutionReason.RunnerFailed);
                 e.Data["OperationId"] = id;
                 e.Data["LaunchState"] = operation.State;
                 throw;
             }
             finally { operation.Finish(); }
+        }
+
+        private static bool IsFatal(Exception error)
+        {
+            return error is OutOfMemoryException || error is StackOverflowException ||
+                error is AccessViolationException || error is System.Threading.ThreadAbortException;
+        }
+
+        private ExecutionReason Offer(Guid id, PlanKind kind, UninstallOperationGate operation,
+            IStartedUninstaller child, ExecutionReason reason)
+        {
+            bool accepted = false;
+            try
+            {
+                if (!operation.HandOff()) return operation.Finish(reason);
+                var handoff = new UninstallHandoff(id, kind, child, operation.ReturnedAt ?? clock.Now, operation, reason);
+                accepted = monitor.TryAccept(handoff);
+            }
+            catch (Exception error)
+            {
+                if (IsFatal(error)) throw;
+            }
+            finally
+            {
+                if (!accepted)
+                {
+                    operation.Complete(id, false);
+                    if (child != null)
+                    {
+                        try { child.Dispose(); }
+                        catch (Exception error)
+                        {
+                            if (IsFatal(error)) throw;
+                            operation.Stage = FailureStage.Disposing;
+                        }
+                    }
+                }
+            }
+            return accepted ? ExecutionReason.LaunchAccepted : ExecutionReason.Unconfirmed;
         }
     }
 }

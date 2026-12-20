@@ -13,13 +13,13 @@ namespace NetworkMonitorApp
             internal Action DuringRun;
             internal UninstallOperationGate Operation;
             public TimeSpan Now { get; set; }
-            public ExecutionReason Run(UninstallPlan plan, ExecutableLease lease, UninstallOperationGate operation)
+            public StartResult Start(UninstallPlan plan, ExecutableLease lease, UninstallOperationGate operation)
             {
                 Operation = operation;
                 operation.Started();
                 Interlocked.Increment(ref Calls);
                 if (DuringRun != null) DuringRun();
-                return ExecutionReason.None;
+                return new StartResult(ExecutionReason.None);
             }
         }
 
@@ -43,7 +43,7 @@ namespace NetworkMonitorApp
                 App = item.Application;
                 Plan = UninstallCommandPolicy.Build(item, inventory, Source);
                 Coordinator = new UninstallExecutionCoordinator(Source, RecheckFake.Own, Source, Source,
-                    Source, Runner, Runner);
+                    Source, Runner, Runner, new TestMonitor());
                 // Only this fake instance sees a synthetic MSI list. Production has no list override.
                 if (admitDummy)
                     typeof(UninstallExecutionCoordinator).GetField("testGate", BindingFlags.NonPublic |
@@ -123,7 +123,7 @@ namespace NetworkMonitorApp
                 var c = new ExecutionCase(msi,msi);
                 c.Runner.Now = TimeSpan.FromSeconds(59);
                 var launched = c.Execute();
-                check(msi ? "MSI once" : "EXE once", launched.Reason == ExecutionReason.None &&
+                check(msi ? "MSI once" : "EXE once", launched.Reason == ExecutionReason.LaunchAccepted &&
                     launched.State == LaunchState.Started && c.Runner.Calls == 1);
                 UninstallOperationGate.ResetForTests(); // Simulate reconciliation after the fake launch.
                 var retry = c.Execute();
