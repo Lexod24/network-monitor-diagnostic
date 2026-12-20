@@ -3,6 +3,11 @@ using System.Threading;
 
 namespace NetworkMonitorApp
 {
+    internal static class UninstallOperationId
+    {
+        internal static Guid Create() { return Guid.NewGuid(); }
+    }
+
     internal sealed class UninstallOperationGate
     {
         internal LaunchState State { get; private set; }
@@ -10,11 +15,20 @@ namespace NetworkMonitorApp
         internal int? NativeErrorCode { get; set; }
         internal int? ExitCode { get; set; }
         internal CancellationToken Token { get; private set; }
+        internal int DisposeCount { get; private set; }
+
+        private void DisposeSource(CancellationTokenSource source)
+        {
+            source.Dispose();
+            DisposeCount++;
+        }
+
         private enum Phase { Validating, Starting, PostStart }
         private static readonly object Sync = new object();
         private static UninstallOperationGate current;
         private readonly Guid owner;
-        private readonly CancellationTokenSource cancellation;
+        private CancellationTokenSource cancellation;
+        private bool releasedByUser;
         private volatile Phase phase;
 
         private UninstallOperationGate(Guid id, CancellationToken token)
@@ -51,33 +65,45 @@ namespace NetworkMonitorApp
 
         internal bool IsCurrent { get { lock (Sync) return current == this; } }
 
-        internal void Finish()
+        internal ExecutionReason Finish(ExecutionReason reason = ExecutionReason.None)
         {
+            CancellationTokenSource source;
             lock (Sync)
             {
-                if (current != this) return;
-                if (State != LaunchState.NotStarted)
-                {
-                    phase = Phase.PostStart;
-                    return;
-                }
-                current = null;
+                if (current != this)
+                    return releasedByUser ? ExecutionReason.ReleasedByUser : ExecutionReason.Superseded;
+                if (State == LaunchState.NotStarted) current = null;
+                else phase = Phase.PostStart;
+                source = cancellation;
+                cancellation = null;
             }
-            cancellation.Dispose();
+            if (source != null) DisposeSource(source);
+            return reason;
         }
 
         internal static bool ReleaseByUser(Guid id)
         {
             UninstallOperationGate operation;
+            CancellationTokenSource source;
             lock (Sync)
             {
                 operation = current;
                 if (operation == null || operation.owner != id || operation.phase != Phase.PostStart)
                     return false;
+                operation.releasedByUser = true;
                 current = null;
+                source = operation.cancellation;
+                operation.cancellation = null;
             }
-            try { operation.cancellation.Cancel(); }
-            finally { operation.cancellation.Dispose(); }
+            if (source == null) return true;
+            try { source.Cancel(); }
+            catch (AggregateException errors)
+            {
+                errors.Flatten().Handle(error => !(error is OutOfMemoryException ||
+                    error is StackOverflowException || error is AccessViolationException ||
+                    error is ThreadAbortException));
+            }
+            finally { operation.DisposeSource(source); }
             return true;
         }
 
@@ -85,7 +111,8 @@ namespace NetworkMonitorApp
         {
             lock (Sync)
             {
-                if (current != null) current.cancellation.Dispose();
+                if (current != null && current.cancellation != null)
+                    current.DisposeSource(current.cancellation);
                 current = null;
             }
         }

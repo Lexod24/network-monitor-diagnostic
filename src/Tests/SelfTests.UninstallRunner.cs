@@ -52,7 +52,7 @@ namespace NetworkMonitorApp
                 var coordinator = new UninstallExecutionCoordinator(f, RecheckFake.Own, f, f, f,
                     Case.Runner, new WindowsUninstallProcessRunner(Start));
                 var token = coordinator.Confirm(Case.App, Case.Plan);
-                return coordinator.Execute(Guid.NewGuid(), Case.App, Case.Plan, token, Cancel.Token);
+                return coordinator.Execute(UninstallOperationId.Create(), Case.App, Case.Plan, token, Cancel.Token);
             }
         }
 

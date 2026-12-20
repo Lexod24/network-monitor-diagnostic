@@ -9,13 +9,14 @@ namespace NetworkMonitorApp
     {
         private static void TestExecutionState(List<string> results)
         {
+            TestOperationId(results);
             Action<string, bool> check = (name, ok) =>
                 results.Add((ok ? "PASS" : "FAIL") + " | execution | " + name);
             foreach (int code in new[] { 1223, 2, 3, 5, 32, 740, 1260, 9999 })
             foreach (string stage in new[] { "start", "wrap", "wait" })
             {
                 var s = new RunnerScenario { Mode = "exit" };
-                var id = Guid.NewGuid();
+                var id = UninstallOperationId.Create();
                 var runner = new WindowsUninstallProcessRunner(info =>
                 {
                     if (stage == "start") throw new Win32Exception(code);
@@ -42,7 +43,7 @@ namespace NetworkMonitorApp
             foreach (string mode in new[] { "before", "after", "unknown", "timeout", "null", "exception", "fatal", "release" })
             {
                 var s = new RunnerScenario { Mode = mode };
-                var id = Guid.NewGuid();
+                var id = UninstallOperationId.Create();
                 bool refused = false, released = false;
                 UninstallOperationGate successor = null;
                 var runner = new WindowsUninstallProcessRunner(info =>
@@ -71,7 +72,7 @@ namespace NetworkMonitorApp
                     else if (mode == "before")
                         check(mode, r.Reason == ExecutionReason.CancelledBeforeLaunch && !r.ProcessMayHaveStarted && s.Calls == 0);
                     else if (mode == "release")
-                        check(mode, refused && released && r.Reason == ExecutionReason.Superseded && s.Waited == 0 &&
+                        check(mode, refused && released && r.Reason == ExecutionReason.ReleasedByUser && s.Waited == 0 &&
                             successor != null && successor.IsCurrent && !successor.Token.IsCancellationRequested);
                     else
                     {
@@ -113,13 +114,14 @@ namespace NetworkMonitorApp
             check("release after finish", !UninstallOperationGate.ReleaseByUser(nextId));
             var empty = new RunnerScenario();
             var rejected = ExecuteWith(empty, Guid.Empty, new WindowsUninstallProcessRunner(empty.Start));
-            check("empty operation id", empty.Calls == 0 && !rejected.ProcessMayHaveStarted);
+            check("empty operation id", empty.Calls == 0 && !rejected.ProcessMayHaveStarted &&
+                rejected.Reason == ExecutionReason.InvalidOperationId);
             empty.Cancel.Dispose();
 
             foreach (int code in new[] { 0, 5, 3010, -1, -2, -3 })
             {
                 var scenario = new RunnerScenario();
-                var id = Guid.NewGuid();
+                var id = UninstallOperationId.Create();
                 var runner = new WindowsUninstallProcessRunner(info => new ExitProbe { Code = code });
                 var result = ExecuteWith(scenario, id, runner);
                 bool started = result.State == LaunchState.Started;
@@ -137,7 +139,7 @@ namespace NetworkMonitorApp
             for (int round = 1; round <= 50; round++)
             using (var barrier = new Barrier(8))
             {
-                var id = Guid.NewGuid();
+                var id = UninstallOperationId.Create();
                 UninstallOperationGate.TryEnter(id, CancellationToken.None).Started();
                 int wins = 0;
                 var threads = Array.ConvertAll(new int[8], _ => new Thread(() =>

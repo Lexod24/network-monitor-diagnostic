@@ -251,6 +251,7 @@ param([string]$Root)
     'src\Tests\SelfTests.UninstallCoordinator.cs'
     'src\Tests\SelfTests.UninstallRunner.cs'
     'src\Tests\SelfTests.UninstallExecutionState.cs'
+    'src\Tests\SelfTests.UninstallOperationId.cs'
     'src\Uninstall\Infrastructure\WindowsUninstallProcessRunner.cs'
     'src\Uninstall\Execution\ExecutableLease.cs'
     'src\Uninstall\Infrastructure\StopwatchClock.cs'
