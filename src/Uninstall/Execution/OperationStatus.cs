@@ -68,9 +68,15 @@ namespace NetworkMonitorApp
 
         private void Record(OperationStatus snapshot)
         {
+            if (!Monitor.IsEntered(Sync)) throw new SynchronizationLockException();
             latest = snapshot;
             if (snapshot.Terminal)
             {
+                if (snapshot.State == Outcome.Confirmed && cancellation != null)
+                {
+                    DisposeSource(cancellation);
+                    cancellation = null;
+                }
                 current = null;
                 history.Enqueue(snapshot);
                 if (history.Count > 20) history.Dequeue();

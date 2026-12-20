@@ -29,6 +29,7 @@ namespace NetworkMonitorApp
 
         private static void Notify(OperationStatus item)
         {
+            if (!Monitor.IsEntered(Sync)) throw new SynchronizationLockException();
             var subscribers = listeners;
             if (subscribers == null) return;
             if (pending.Count == 128) pending.Dequeue();

@@ -11,6 +11,7 @@ namespace NetworkMonitorApp
             IStartedUninstaller, IMonitorLog
         {
             internal string Mode;
+            internal int PresentReads;
             internal readonly Guid Id = Guid.NewGuid();
             internal readonly CancellationTokenSource Stop = new CancellationTokenSource();
             internal UninstallOperationGate Gate;
@@ -58,6 +59,7 @@ namespace NetworkMonitorApp
             {
                 Background = Thread.CurrentThread == Worker && Worker.IsBackground;
                 Reads++;
+                if (Reads <= PresentReads) return TargetedResult.Present;
                 if (Mode == "error" || Mode == "bad log") throw new InvalidOperationException();
                 return Mode == "other" || Mode == "grace" ? TargetedResult.OtherViewPresent : TargetedResult.Absent;
             }

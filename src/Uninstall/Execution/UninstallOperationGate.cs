@@ -111,12 +111,11 @@ namespace NetworkMonitorApp
             CancellationTokenSource source;
             lock (Sync)
             {
-                bool detached = latest.State == UninstallOutcome.Confirmed && cancellation != null;
-                if ((!detached && current != this) || owner != id || !handedOff ||
+                if (current != this || owner != id || !handedOff ||
                     (!releaseGate && cancellation == null)) return false;
                 if (!releaseGate && latest.State == UninstallOutcome.LaunchAccepted)
                     Record(new OperationStatus(this, latest.Sequence + 1, UninstallOutcome.Unconfirmed, reason: "MonitorRefused"));
-                if (releaseGate && !detached) Move(UninstallOutcome.ReleasedByUser);
+                if (releaseGate) Move(UninstallOutcome.ReleasedByUser);
                 source = cancellation;
                 cancellation = null;
             }
@@ -157,6 +156,10 @@ namespace NetworkMonitorApp
                 if (current != null && current.cancellation != null)
                     current.DisposeSource(current.cancellation);
                 current = null;
+                listeners = null;
+                pending.Clear();
+                history.Clear();
+                counter = 0;
             }
         }
     }
