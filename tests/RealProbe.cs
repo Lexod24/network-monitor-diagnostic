@@ -43,6 +43,7 @@ class RealProbe : IMsiProductQuery
         bool r = Blocked(() => File.Move(exe, exe + ".moved"));
         Console.WriteLine("lease write/delete/rename blocked={0}/{1}/{2}", w, d, r);
         Require(w && d && r, "lease");
+        stage = "Start";
         var process = Process.Start(info);
         Interlocked.Increment(ref calls);
         process.Disposed += delegate { disposed = true; };
@@ -57,19 +58,46 @@ class RealProbe : IMsiProductQuery
 
     int Starts() { return Directory.GetFiles(folder, "started-*").Length; }
 
-    bool ChildAlive()
+    Process child;
+    string stage = "Setup";
+
+    void Error(Exception e)
     {
-        foreach (var path in Directory.GetFiles(folder, "started-*"))
+        Console.WriteLine("stage={0} type={1} HRESULT=0x{2:X8}", stage, e.GetType().Name, e.HResult);
+    }
+
+    bool? ChildAlive()
+    {
+        stage = "ChildAlive";
+        try
         {
-            if (File.ReadAllText(path) != "Child") continue;
-            try
+            if (child == null)
             {
-                using (var p = Process.GetProcessById(Int32.Parse(Path.GetFileName(path).Substring(8))))
-                    return !p.HasExited && p.MainModule.FileName == exe;
+                var path = Directory.GetFiles(folder, "started-*").Single(p => File.ReadAllText(p) == "Child");
+                child = Process.GetProcessById(Int32.Parse(Path.GetFileName(path).Substring(8)));
+                if (child.Handle == IntPtr.Zero) return null;
             }
-            catch (ArgumentException) { return false; }
+            return !child.HasExited;
         }
-        return false;
+        catch (System.ComponentModel.Win32Exception e) { Error(e); }
+        catch (InvalidOperationException e) { Error(e); }
+        catch (UnauthorizedAccessException e) { Error(e); }
+        return null;
+    }
+
+    void Cleanup()
+    {
+        stage = "Cleanup";
+        for (int i = 0; ; i++)
+        {
+            try { Directory.Delete(folder, true); return; }
+            catch (Exception e)
+            {
+                Error(e);
+                if (i == 5 || !(e is IOException || e is UnauthorizedAccessException)) throw;
+                Thread.Sleep(300);
+            }
+        }
     }
 
     static bool Until(Func<bool> done, int ms)
@@ -93,16 +121,18 @@ class RealProbe : IMsiProductQuery
         active = id;
         try
         {
+            stage = "Install";
             Directory.CreateDirectory(folder);
             string own = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
             File.Copy(Path.Combine(own, "Dummy.exe"), exe);
             using (var k = Registry.CurrentUser.CreateSubKey(key))
             {
                 k.SetValue("DisplayName", "NSM Fixture");
-                k.SetValue("Publisher", "NSM Test");
+                k.SetValue("Publisher", test == "GateRefusesOther" ? "Other Co" : "NSM Test");
                 k.SetValue("InstallLocation", folder);
                 k.SetValue("UninstallString", "\"" + exe + "\" " + mode);
             }
+            stage = "Inventory";
             var registry = new WindowsApplicationRegistry();
             var inventory = ApplicationInventoryResult.Read(registry, own);
             var item = inventory.Entries.Single(x => x.Application.Identity.SubKey == name);
@@ -117,8 +147,10 @@ class RealProbe : IMsiProductQuery
                 (Func<IDisposable, IStartedUninstaller>)wrap.GetValue(new WindowsUninstallProcessRunner()));
             var coordinator = new UninstallExecutionCoordinator(registry, own, files,
                 new WindowsExecutableIdentityReader(), this, clock, runner, monitor);
+            stage = "Confirm";
             var token = coordinator.Confirm(app, plan);
             ExecutionResult result;
+            stage = "Execute";
             watch.Start();
             if (test == "Race")
             {
@@ -147,9 +179,32 @@ class RealProbe : IMsiProductQuery
             }
             else result = coordinator.Execute(id, app, plan, token, stop.Token);
             Console.WriteLine("Execute={0} native={1} calls={2}", result.Reason, result.NativeErrorCode, calls);
+            if (test == "GateRefusesOther")
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(key))
+                    Require(result.Reason == ExecutionReason.NotInTestList && calls == 0 && Starts() == 0 &&
+                        k != null && Equals(k.GetValue("Publisher"), "Other Co") &&
+                        Equals(k.GetValue("UninstallString"), app.UninstallString), "gate");
+                Console.WriteLine("key=True starts=0");
+                return;
+            }
+            stage = "Launch";
             Require(result.Reason == ExecutionReason.LaunchAccepted && calls == 1, "start");
             Require(Until(() => Starts() > 0, 3000), "dummy not running");
             Func<OperationStatus> status = () => Gate.Status(active);
+            if (test == "FailedUninstall")
+            {
+                stage = "FailedUninstall";
+                Thread.Sleep(10000);
+                var failed = status();
+                bool released = Gate.ReleaseByUser(active);
+                Console.WriteLine("10s={0} exit={1} msi={2} released={3} key={4}", failed.State,
+                    failed.ExitCode, failed.MsiInterpretation, released, Present());
+                Require(failed.State == UninstallOutcome.Reconciling && failed.ExitCode == 5 &&
+                    failed.MsiInterpretation == MsiExitInterpretation.Unknown && released && Present(), "failed");
+                return;
+            }
+            stage = "Detach";
             if (test == "Release" || test == "Shutdown" || test == "UserCancel")
             {
                 if (test == "UserCancel")
@@ -164,25 +219,47 @@ class RealProbe : IMsiProductQuery
                 var state = status();
                 Console.WriteLine("state={0} free={1} disposed={2} alive={3} key={4} scan={5}",
                     state.State, !owner.IsCurrent, disposed, !observer.HasExited, Present(), state.CanScanLeftovers);
+                if (test == "Shutdown")
+                {
+                    var retry = coordinator.Execute(UninstallOperationId.Create(), app, plan, coordinator.Confirm(app, plan));
+                    Console.WriteLine("retry=" + retry.Reason);
+                    Require(state.State == UninstallOutcome.WaitingCancelled && owner.IsCurrent && disposed &&
+                        !observer.HasExited && !state.CanScanLeftovers && calls == 1 &&
+                        retry.Reason == ExecutionReason.AnotherOperationActive, "shutdown");
+                    return;
+                }
                 Require(disposed && !owner.IsCurrent && !state.CanScanLeftovers &&
                     (test == "UserCancel" ? Present() : !observer.HasExited) &&
-                    (test == "Shutdown" || state.State == UninstallOutcome.ReleasedByUser), "detach");
+                    state.State == UninstallOutcome.ReleasedByUser, "detach");
                 return;
             }
+            stage = "Monitor";
+            if (test == "ChildContinues")
+                Require(Until(() => Starts() == 2 && Directory.GetFiles(folder, "started-*").All(p => new FileInfo(p).Length > 0), 4000) &&
+                    ChildAlive() == true, "child handle");
             Until(() => status().State == UninstallOutcome.Confirmed && !owner.IsCurrent, 14000);
             var final = status();
-            bool child = test == "ChildContinues" && ChildAlive();
+            bool? live = test == "ChildContinues" ? ChildAlive() : false;
             Console.WriteLine("state={0} ms={1} exit={2} reboot={3} free={4} key={5} starts={6} file={7}",
                 final.State, watch.ElapsedMilliseconds, final.ExitCode, final.RebootRequired, !owner.IsCurrent,
                 Present(), Starts(), File.Exists(exe));
             if (test == "ChildContinues")
             {
-                Console.WriteLine("childAlive={0} scanPermission={1}", child, final.CanScanLeftovers);
-                if (child) Console.WriteLine("KNOWN LIMITATION: Confirmed while child alive");
+                Console.WriteLine("childAlive={0} scanPermission={1}", live, final.CanScanLeftovers);
+                if (live == true) Console.WriteLine("KNOWN LIMITATION: Confirmed while child alive");
                 // Confirmed is insufficient for this fixture until the child completes.
-                if (child) Require(Until(() => !ChildAlive(), 5000), "child still active");
-                Require(final.CanScanLeftovers && !ChildAlive(), "scan barrier");
+                stage = "WaitChild";
+                Require(child.WaitForExit(15000) && !Present() && final.CanScanLeftovers, "scan barrier");
+                Console.WriteLine("childExited=True key=False scan=True");
                 Require(Starts() == 2, "missing child");
+            }
+            stage = "Completion";
+            if (test == "SelfDeleteCmd")
+            {
+                stage = "SelfDeleteCmd";
+                bool early = final.State == UninstallOutcome.Confirmed && File.Exists(exe);
+                Require(Until(() => !File.Exists(exe), Math.Max(0, 15000 - (int)watch.ElapsedMilliseconds)), "file retained");
+                Console.WriteLine("confirmedBeforeDelete={0} file=False ms={1}", early, watch.ElapsedMilliseconds);
             }
             if (test == "ImmediateSuccess") Require(watch.ElapsedMilliseconds <= 10000, "late");
             if (test == "Race") Require(Starts() == 1, "multiple processes");
@@ -190,19 +267,21 @@ class RealProbe : IMsiProductQuery
             Require(final.State == UninstallOutcome.Confirmed && !Present() && !owner.IsCurrent &&
                 final.ExitCode == expected && !final.RebootRequired && disposed, "completion");
         }
+        catch (Exception e) { Error(e); throw; }
         finally
         {
+            stage = "Cleanup";
             Gate.ReleaseByUser(active);
             if (observer != null)
             {
                 observer.WaitForExit(12000);
                 observer.Dispose();
             }
-            if (test == "ChildContinues") Until(() => !ChildAlive(), 12000);
+            if (child != null) { child.WaitForExit(15000); child.Dispose(); }
             stop.Dispose();
             Gate.ResetForTests();
             Registry.CurrentUser.DeleteSubKey(key, false);
-            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+            if (Directory.Exists(folder)) Cleanup();
         }
     }
 
@@ -217,12 +296,14 @@ class RealProbe : IMsiProductQuery
         }
         int failures = 0;
         foreach (var mode in new[] { "ImmediateSuccess", "DelayedSuccess", "UserCancel", "ChildContinues",
-            "SelfDelete", "ExitCode 5", "Exit3010", "Race", "Release", "Shutdown" })
+            "SelfDelete", "SelfDeleteCmd", "GateRefusesOther", "FailedUninstall", "ExitCode 5", "Exit3010", "Race", "Release", "Shutdown" })
         {
             Console.WriteLine("CASE " + mode);
-            try { new RealProbe().Run(mode); Console.WriteLine("PASS " + mode); }
+            var probe = new RealProbe();
+            try { probe.Run(mode); Console.WriteLine("PASS " + mode); }
             catch (Exception e)
             {
+                probe.Error(e);
                 Console.WriteLine("FAIL {0} {1} {2}", mode, e.GetType().Name,
                     e.GetType() == typeof(Exception) ? e.Message : e.HResult.ToString());
                 failures++;

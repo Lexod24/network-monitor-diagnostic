@@ -22,6 +22,7 @@ class RealDummy
         string mode = args[0];
         File.WriteAllText(Path.Combine(root.FullName, "started-" + Process.GetCurrentProcess().Id), mode);
         if (mode == "UserCancel") return 1;
+        if (mode == "FailedUninstall") return 5;
         if (mode == "ChildContinues")
         {
             using (Process.Start(new ProcessStartInfo(exe, "Child") { UseShellExecute = false })) { }
@@ -30,6 +31,16 @@ class RealDummy
         if (mode == "Child") Thread.Sleep(6000);
         if (mode == "DelayedSuccess") Thread.Sleep(5000);
         Registry.CurrentUser.DeleteSubKey(key);
+        if (mode == "SelfDeleteCmd")
+        {
+            if (exe.IndexOfAny(new[] { '%', '!', '"', '\r', '\n' }) >= 0) return 93;
+            var cmd = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                "/d /c ping -n 4 127.0.0.1 > nul & del /f /q \"" + exe + "\"")
+            {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory
+            };
+            using (Process.Start(cmd)) { }
+        }
         if (mode == "Child") Thread.Sleep(3000);
         if (mode == "SelfDelete")
         {
