@@ -95,7 +95,7 @@ namespace NetworkMonitorApp
             SoftSurfacePanel profileCard = new SoftSurfacePanel { Name = "GameBoosterProfiles", Location = new Point(20, 108), Size = new Size(900, 210), CornerRadius = 20, Padding = new Padding(16), BorderColor = Color.FromArgb(100, 117, 146, 184), FillTopColor = Color.FromArgb(255, 25, 38, 57), FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(35, 122, 172, 255) };
             profile.Location = new Point(20, 14); profile.Size = new Size(600, 24); profile.AutoSize = false; profile.ForeColor = LiquidGlassTheme.Text; profile.Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold); profile.BackColor = Color.Transparent;
             gameSelector.Location = new Point(20, 46); gameSelector.Size = new Size(600, 38); gameSelector.DropDownStyle = ComboBoxStyle.DropDownList;
-            foreach (GlassButton button in new[] { choose, launch, remove, benchmarkButton, comparisonToggle, comparisonBenchmark, resetBenchmark })
+            foreach (GlassButton button in new[] { choose, launch, remove, closeSessionReport, benchmarkButton, comparisonToggle, comparisonBenchmark, resetBenchmark })
             {
                 button.Size = new Size(160, 38); button.BackColor = LiquidGlassTheme.GlassInset; button.ForeColor = LiquidGlassTheme.Text; button.Font = new Font("Segoe UI Semibold", 8.5F, FontStyle.Bold); button.Cursor = Cursors.Hand;
             }
@@ -136,6 +136,7 @@ namespace NetworkMonitorApp
             SoftSurfacePanel sessionCard = new SoftSurfacePanel { Name = "GameBoosterSession", Location = new Point(20, 338), Size = new Size(900, 280), CornerRadius = 20, Padding = new Padding(16), BorderColor = Color.FromArgb(100, 117, 146, 184), FillTopColor = Color.FromArgb(255, 25, 38, 57), FillBottomColor = Color.FromArgb(255, 9, 15, 26), HighlightColor = Color.FromArgb(35, 83, 220, 183) };
             status.Location = new Point(20, 22); status.Size = new Size(840, 40); status.AutoSize = false; status.ForeColor = LiquidGlassTheme.Text; status.Font = new Font("Segoe UI Semibold", 15F, FontStyle.Bold); status.BackColor = Color.Transparent;
             report.Location = new Point(20, 76); report.Size = new Size(840, 182); report.AutoSize = false; report.ForeColor = LiquidGlassTheme.SecondaryText; report.Font = new Font("Segoe UI", 9F); report.BackColor = Color.Transparent;
+            InitializeSessionReport(sessionCard);
             sessionCard.Controls.Add(status); sessionCard.Controls.Add(report); content.Controls.Add(sessionCard);
             SoftSurfacePanel benchmarkCard = new SoftSurfacePanel
             {
@@ -177,16 +178,15 @@ namespace NetworkMonitorApp
                 int extraHeight = compact ? 46 : 0;
                 title.Width = subtitle.Width = note.Width = Math.Max(0, width - 52);
                 profileCard.SetBounds(20, 108, cardWidth, 210 + extraHeight);
-                sessionCard.SetBounds(20, 338 + extraHeight, cardWidth, 280);
+                sessionCard.SetBounds(20, 338 + extraHeight, cardWidth, FitSessionReport(innerWidth));
                 int summaryHeight = comparisonExpanded ? (compact ? 152 : 108) : 68;
                 int summaryTop = comparisonExpanded ? 248 : 153;
-                benchmarkCard.SetBounds(20, 634 + extraHeight, cardWidth, summaryTop + summaryHeight + 10);
+                benchmarkCard.SetBounds(20, sessionCard.Bottom + 16, cardWidth, summaryTop + summaryHeight + 10);
                 note.Top = benchmarkCard.Bottom + 16;
 
                 gameSelector.Width = innerWidth; profile.Width = innerWidth; boostPriority.Width = innerWidth; boostPowerPlan.Width = innerWidth;
                 boostPriority.Top = 143 + extraHeight;
                 boostPowerPlan.Top = 168 + extraHeight;
-                status.Width = report.Width = innerWidth;
                 benchmarkTitle.Width = benchmarkHelp.Width = benchmarkSummary.Width = innerWidth;
 
                 int gap = Math.Min(8, innerWidth / 3);
@@ -212,6 +212,7 @@ namespace NetworkMonitorApp
                 fitContent();
                 RenderBenchmark();
             };
+            resizeSession = delegate { layoutWidth = -1; fitContent(); };
             content.ClientSizeChanged += delegate { fitContent(); };
             Controls.Add(content);
             fitContent();
