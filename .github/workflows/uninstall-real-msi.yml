@@ -1,0 +1,21 @@
+name: NSM real MSI
+on:
+  pull_request:
+    paths:
+      - 'tests/RealMsi.*'
+      - 'tests/run-uninstall-real-msi.ps1'
+      - '.github/workflows/uninstall-real-msi.yml'
+permissions:
+  contents: read
+jobs:
+  msi:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: powershell
+        env:
+          NSM_REAL_UNINSTALL: '1'
+        run: .\tests\run-uninstall-real-msi.ps1

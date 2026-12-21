@@ -1,0 +1,20 @@
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="$(var.Code)" Name="NSM Test $(var.Token)" Manufacturer="NSM Test"
+           Language="1033" Version="1.0.0">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited"/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="Fixture" Name="NSM-Test-$(var.Token)">
+          <Component Id="Data" Guid="*">
+            <File Source="marker.txt"/>
+            <RemoveFolder Id="RemoveFixture" On="uninstall"/>
+            <RegistryValue Root="HKCU" Key="Software\NSM-Test-$(var.Token)"
+                           Value="1" Type="integer" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Level="1"><ComponentRef Id="Data"/></Feature>
+  </Product>
+</Wix>
