@@ -12,6 +12,7 @@ namespace NetworkMonitorApp
         internal readonly Guid OperationId;
         internal readonly long Generation, Sequence;
         internal readonly Outcome State;
+        internal readonly PlanKind? Kind;
         internal readonly string Reason;
         internal readonly ProcessState ProcessState;
         internal readonly int? ExitCode;
@@ -42,6 +43,7 @@ namespace NetworkMonitorApp
             Generation = gate.Generation;
             Sequence = sequence;
             State = state;
+            if (gate.HasHandedOff) Kind = gate.Kind;
             ProcessState = process;
             RegistryResult = registry;
             MsiState = msi;
@@ -80,6 +82,7 @@ namespace NetworkMonitorApp
         }
         internal readonly long Generation = Interlocked.Increment(ref counter);
         internal Guid Id { get { return owner; } }
+        internal bool HasHandedOff { get { return handedOff; } }
         internal PlanKind Kind { get; private set; }
         internal static bool InStatusLock { get { return Monitor.IsEntered(Sync); } }
 
