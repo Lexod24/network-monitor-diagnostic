@@ -1,0 +1,18 @@
+name: NSM Test EXE
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  real:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: .\build.ps1
+        shell: powershell
+      - run: .\tests\run-uninstall-real.ps1
+        shell: powershell
+        env:
+          NSM_REAL_UNINSTALL: '1'
