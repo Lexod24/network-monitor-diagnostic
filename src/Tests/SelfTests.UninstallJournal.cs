@@ -77,6 +77,48 @@ namespace NetworkMonitorApp
                 if (lineBytes.Length > 0) files.Append(row(utc.AddDays(15)), utc.AddDays(15));
                 check("14 days", Directory.GetFiles(root, "nsm-*.jsonl").Length == 1 &&
                     Array.TrueForAll(found, path => !File.Exists(path)) && File.ReadAllText(unrelated) == secret);
+                foreach (bool expired in new[] { false, true })
+                foreach (string kind in new[] { "empty", "prefix", "mimic" })
+                {
+                    foreach (var old in Directory.GetFiles(root, "nsm-*.jsonl")) File.Delete(old);
+                    var time = utc.AddDays(20);
+                    var stamp = time.AddDays(expired ? -15 : -1);
+                    string segment = Path.Combine(root, "nsm-" + stamp.Ticks.ToString("D19") + "-" + id.ToString("N") + ".jsonl");
+                    string content = kind == "empty" ? "" : data.Substring(0, 24) + (kind == "mimic" ? "!" : "");
+                    File.WriteAllText(segment, content);
+                    bool ok = false;
+                    try
+                    {
+                        for (int i = 0; i < 4; i++)
+                        {
+                            var now = time.AddSeconds(i);
+                            files.Append(row(now), now);
+                            string current = Path.Combine(root, "nsm-" + now.Ticks.ToString("D19") + "-" + id.ToString("N") + ".jsonl");
+                            if (!File.Exists(current) || File.ReadAllText(current) != System.Text.Encoding.UTF8.GetString(row(now))) break;
+                            if (i < 3)
+                                using (var full = File.OpenWrite(current)) full.SetLength(1048576);
+                            else ok = true;
+                        }
+                    }
+                    catch (IOException) { }
+                    bool foreign = kind == "mimic";
+                    check((expired ? "expired " : "recent ") + kind, ok &&
+                        Directory.GetFiles(root, "nsm-*.jsonl").Length == (foreign ? 4 : 3) &&
+                        (foreign ? File.ReadAllText(segment) == content : !File.Exists(segment)));
+                }
+                foreach (var old in Directory.GetFiles(root, "nsm-*.jsonl")) File.Delete(old);
+                string collision = Path.Combine(root, "nsm-" + utc.Ticks.ToString("D19") + "-" + id.ToString("N") + ".jsonl");
+                File.WriteAllText(collision, secret);
+                bool appended = false;
+                try
+                {
+                    files.Append(row(utc), utc);
+                    files.Append(row(utc), utc);
+                    var other = Array.Find(Directory.GetFiles(root, "nsm-*.jsonl"), p => p != collision);
+                    appended = other != null && File.ReadAllText(other) == data + data;
+                }
+                catch (IOException) { }
+                check("mimic at new segment name", appended && File.ReadAllText(collision) == secret);
                 string mimic = Path.Combine(root, "nsm-0000000000000000001-" + id.ToString("N") + ".jsonl");
                 File.WriteAllText(mimic, "{\"OperationId\":\"" + secret);
                 using (var log = new UninstallJournal(files.Append, () => utc.AddDays(16))) log.Failed(id);

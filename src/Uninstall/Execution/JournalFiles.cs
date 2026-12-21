@@ -85,11 +85,14 @@ namespace NetworkMonitorApp
                     long ticks;
                     Guid nonce;
                     if (!String.Equals(Path.GetExtension(path), ".jsonl", StringComparison.OrdinalIgnoreCase) ||
-                        name.Length != 56 || name[23] != '-' ||
+                        (name.Length != 56 && (name.Length != 89 || name[56] != '-' ||
+                            !Guid.TryParseExact(name.Substring(57), "N", out nonce))) ||
+                        name[23] != '-' ||
                         !Int64.TryParse(name.Substring(4, 19), NumberStyles.None, CultureInfo.InvariantCulture, out ticks) ||
-                        !Guid.TryParseExact(name.Substring(24), "N", out nonce)) continue;
-                    if (ticks <= utc.AddDays(-14).Ticks) Access(path, null, false);
-                    else logs.Add(path);
+                        !Guid.TryParseExact(name.Substring(24, 32), "N", out nonce)) continue;
+                    if (ticks > DateTime.MaxValue.Ticks) continue;
+                    bool keep = ticks > utc.AddDays(-14).Ticks;
+                    if (Access(path, null, false, keep) && keep) logs.Add(path);
                 }
                 logs.Sort(StringComparer.Ordinal);
                 if (logs.Count > 0 && Access(logs[logs.Count - 1], line, false)) return;
@@ -101,7 +104,11 @@ namespace NetworkMonitorApp
                 string firstId = Encoding.UTF8.GetString(line, 16, 36);
                 string file = "nsm-" + utc.Ticks.ToString("D19", CultureInfo.InvariantCulture) +
                     "-" + Guid.ParseExact(firstId, "D").ToString("N") + ".jsonl";
-                Access(Path.Combine(folder, file), line, true);
+                string target = Path.Combine(folder, file);
+                if (File.Exists(target))
+                    target = Path.Combine(folder, Path.GetFileNameWithoutExtension(file) + "-" +
+                        Guid.NewGuid().ToString("N") + ".jsonl");
+                Access(target, line, true);
             }
             finally
             {
@@ -109,7 +116,7 @@ namespace NetworkMonitorApp
             }
         }
 
-        private static bool Access(string path, byte[] line, bool create)
+        private static bool Access(string path, byte[] line, bool create, bool inspectOnly = false)
         {
             using (var handle = CreateFileW(path, ReadWriteDelete, FileShare.None, IntPtr.Zero,
                 create ? CreateNew : OpenExisting, OpenLink, IntPtr.Zero))
@@ -120,19 +127,30 @@ namespace NetworkMonitorApp
                     if (!create)
                     {
                         string name = Path.GetFileNameWithoutExtension(path);
-                        var first = Guid.ParseExact(name.Substring(24), "N");
+                        var first = Guid.ParseExact(name.Substring(24, 32), "N");
                         var stamp = new DateTime(Int64.Parse(name.Substring(4, 19), CultureInfo.InvariantCulture), DateTimeKind.Utc);
                         var header = Encoding.UTF8.GetBytes("{\"OperationId\":\"" + first + "\",\"Utc\":\"" +
                             stamp.ToString("O", CultureInfo.InvariantCulture) + "\"");
                         foreach (byte value in header)
-                            if (file.ReadByte() != value) throw new IOException();
+                        {
+                            int actual = file.ReadByte();
+                            if (actual < 0)
+                            {
+                                // Only an empty file or an exact prefix can be a torn header.
+                                line = null;
+                                inspectOnly = false;
+                                break;
+                            }
+                            if (actual != value) return false;
+                        }
+                        if (inspectOnly) return true;
                     }
                     if (line == null)
                     {
                         int remove = 1;
                         // FileDispositionInfo targets the validated handle, never a reopened path.
                         if (!SetFileInformationByHandle(handle, 4, ref remove, 4)) throw new IOException();
-                        return true;
+                        return false;
                     }
                     if (file.Length + line.Length > Limit) return false;
                     file.Seek(0, SeekOrigin.End);
