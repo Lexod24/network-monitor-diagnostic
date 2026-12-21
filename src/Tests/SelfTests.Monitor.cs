@@ -10,6 +10,7 @@ namespace NetworkMonitorApp
         private sealed class MonitorCase : IClock, ITargetedApplicationReader, IMsiProductQuery,
             IStartedUninstaller, IMonitorLog
         {
+            internal IMonitorLog Journal;
             internal string Mode;
             internal int PresentReads, PassiveReads, PassiveQueries;
             internal readonly Guid Id = Guid.NewGuid();
@@ -92,7 +93,7 @@ namespace NetworkMonitorApp
                 {
                     if (mode == "worker") throw new InvalidOperationException();
                     return Worker = new Thread(action);
-                }, this, (token, ms) => Now += TimeSpan.FromMilliseconds(ms));
+                }, Journal ?? this, (token, ms) => Now += TimeSpan.FromMilliseconds(ms));
                 try
                 {
                     bool accepted = monitor.TryAccept(h);
@@ -123,6 +124,7 @@ namespace NetworkMonitorApp
                 results.Add((ok ? "PASS" : "FAIL") + " | monitor | " + name);
             const UninstallOutcome yes = UninstallOutcome.Confirmed;
             const UninstallOutcome no = UninstallOutcome.Unconfirmed;
+            TestJournal(results);
             TestOperationStatus(results);
             var hour = new MonitorCase { ExitAt = 4500000 };
             check("passive hour", hour.Run("passive", yes, true) && hour.PassiveReads == 119 &&
