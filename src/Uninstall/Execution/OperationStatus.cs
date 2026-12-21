@@ -31,7 +31,7 @@ namespace NetworkMonitorApp
         internal bool CanScanLeftovers { get { return Proven && UninstallOperationGate.IsLatest(this); } }
         internal bool CanRecheck { get { return State == Outcome.Unconfirmed && UninstallOperationGate.Ready(this); } }
         internal bool CanAcknowledge { get { return State == Outcome.ProductAbsentProcessUnknown && UninstallOperationGate.Ready(this); } }
-        internal bool CanRelease { get { return !Terminal && State != Outcome.Starting && State != Outcome.Validating; } }
+        internal bool CanRelease { get { return !UninstallOperationGate.IsClosing && !Terminal && State != Outcome.Starting && State != Outcome.Validating; } }
         internal bool Terminal { get { return Proven || State == Outcome.ReleasedByUser || State == Outcome.NotLaunched; } }
 
         internal OperationStatus(UninstallOperationGate gate, long sequence, Outcome state,
@@ -117,7 +117,7 @@ namespace NetworkMonitorApp
 
         private void Move(Outcome state)
         {
-            if (current == this)
+            if (current == this && (!closingGate || state == Outcome.WaitingCancelled))
                 Record(new OperationStatus(this, latest == null ? 1 : latest.Sequence + 1, state));
         }
 
@@ -128,6 +128,8 @@ namespace NetworkMonitorApp
                 if (current != this || !handedOff || id != owner || generation != Generation ||
                     snapshot == null || snapshot.OperationId != id || snapshot.Generation != generation ||
                     latest.Terminal || snapshot.Sequence <= latest.Sequence || !Allowed(snapshot)) return false;
+                if (closingGate && (snapshot.State != Outcome.WaitingCancelled ||
+                    latest.State == Outcome.WaitingCancelled)) return false;
                 Record(snapshot);
                 return true;
             }

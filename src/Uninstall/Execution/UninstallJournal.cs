@@ -118,7 +118,7 @@ namespace NetworkMonitorApp
                 stopped = true;
                 Monitor.Pulse(queue);
             }
-            if (Thread.CurrentThread != worker) worker.Join(1000);
+            if (Thread.CurrentThread != worker) worker.Join(850);
         }
     }
 }

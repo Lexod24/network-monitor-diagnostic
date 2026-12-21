@@ -262,6 +262,7 @@ if ($PWD.Provider.Name -eq 'FileSystem' -and $PWD.ProviderPath -ceq $Root) { $Ro
     'src\Uninstall\Execution\UninstallJournal.cs'
     'src\Uninstall\Execution\JournalFiles.cs'
     'src\Tests\SelfTests.Monitor.cs'
+    'src\Tests\SelfTests.Closing.cs'
     'src\Tests\SelfTests.OperationReview.cs'
     'src\Uninstall\Execution\OperationReview.cs'
     'src\Tests\SelfTests.OperationStatus.cs'
