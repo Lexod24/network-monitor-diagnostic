@@ -92,7 +92,12 @@ namespace NetworkMonitorApp
                         !Guid.TryParseExact(name.Substring(24, 32), "N", out nonce)) continue;
                     if (ticks > DateTime.MaxValue.Ticks) continue;
                     bool keep = ticks > utc.AddDays(-14).Ticks;
-                    if (Access(path, null, false, keep) && keep) logs.Add(path);
+                    try
+                    {
+                        if (Access(path, null, false, keep) && keep) logs.Add(path);
+                    }
+                    catch (IOException) { continue; }
+                    catch (UnauthorizedAccessException) { continue; }
                 }
                 logs.Sort(StringComparer.Ordinal);
                 if (logs.Count > 0 && Access(logs[logs.Count - 1], line, false)) return;

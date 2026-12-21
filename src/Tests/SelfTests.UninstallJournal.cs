@@ -8,6 +8,14 @@ namespace NetworkMonitorApp
 {
     internal static partial class SelfTests
     {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode,
+            EntryPoint = "CreateHardLinkW", ExactSpelling = true)]
+        private static extern bool JournalHardLink(string link, string target, IntPtr reserved);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode,
+            EntryPoint = "CreateSymbolicLinkW", ExactSpelling = true, SetLastError = true)]
+        private static extern byte JournalSymlink(string link, string target, int flags);
+
         private static void TestJournal(List<string> results)
         {
             Action<string, bool> check = (name, ok) =>
@@ -52,7 +60,9 @@ namespace NetworkMonitorApp
                         var log = new UninstallJournal(files.Append, () => utc);
                         log.Failed(id);
                         log.Dispose();
-                        check("locked counted", log.Dropped == 1);
+                        check("locked rerouted", log.Dropped == 0 &&
+                            Array.Exists(Directory.GetFiles(root), path => path != first &&
+                                File.ReadAllText(path).Contains("MonitorError")));
                     }
                 }
                 check("locked", found.Length == 1 && File.ReadAllText(first) == data);
@@ -107,6 +117,37 @@ namespace NetworkMonitorApp
                         (foreign ? File.ReadAllText(segment) == content : !File.Exists(segment)));
                 }
                 foreach (var old in Directory.GetFiles(root, "nsm-*.jsonl")) File.Delete(old);
+                foreach (var kind in new[] { "hardlink", "exclusive lock", "symlink" })
+                {
+                    string link = Path.Combine(root, "nsm-" + utc.Ticks.ToString("D19") + "-" + id.ToString("N") + ".jsonl");
+                    string targetFile = Path.Combine(root, "target.txt");
+                    File.WriteAllText(targetFile, secret);
+                    if (kind == "hardlink" && !JournalHardLink(link, targetFile, IntPtr.Zero))
+                    {
+                        check(kind, false);
+                        continue;
+                    }
+                    if (kind == "symlink" && JournalSymlink(link, targetFile, 2) == 0)
+                    {
+                        results.Add("SKIP | journal | symlink | N/A Win32 " + System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+                        continue;
+                    }
+                    if (kind == "exclusive lock") File.WriteAllText(link, secret);
+                    bool written = false;
+                    try
+                    {
+                        using (kind == "exclusive lock" ? File.Open(link, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+                        {
+                            files.Append(row(utc), utc);
+                            written = Array.Exists(Directory.GetFiles(root, "nsm-*.jsonl"),
+                                path => path != link && File.ReadAllText(path) == data);
+                        }
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    check(kind, written && File.ReadAllText(link) == secret && File.ReadAllText(targetFile) == secret);
+                    foreach (var segment in Directory.GetFiles(root, "nsm-*.jsonl")) File.Delete(segment);
+                }
                 string collision = Path.Combine(root, "nsm-" + utc.Ticks.ToString("D19") + "-" + id.ToString("N") + ".jsonl");
                 File.WriteAllText(collision, secret);
                 bool appended = false;
