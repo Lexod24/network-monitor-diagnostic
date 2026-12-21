@@ -1,5 +1,8 @@
 param([string]$Root)
 
+# Avoid the Windows command-line limit when csc runs from the repository root.
+if ($PWD.Provider.Name -eq 'FileSystem' -and $PWD.ProviderPath -ceq $Root) { $Root = '.' }
+
 @(
     'src\Diagnostics\ConnectionAlertKind.cs'
     'src\Diagnostics\ConnectionAlertTracker.cs'
