@@ -16,6 +16,7 @@ namespace NetworkMonitorApp
             {
                 lock (Sync)
                 {
+                    if (closingGate) return;
                     if (dispatcher == null)
                     {
                         dispatcher = new Thread(Dispatch) { IsBackground = true };
@@ -37,6 +38,7 @@ namespace NetworkMonitorApp
             {
                 foreach (Action<OperationStatus> subscriber in subscribers.GetInvocationList())
                 {
+                    lock (Sync) if (dispatcher != Thread.CurrentThread) return;
                     try { subscriber(item); }
                     catch (Exception e)
                     {
@@ -55,7 +57,8 @@ namespace NetworkMonitorApp
                 Action deliver;
                 lock (Sync)
                 {
-                    while (pending.Count == 0) Monitor.Wait(Sync);
+                    while (pending.Count == 0 && dispatcher == Thread.CurrentThread) Monitor.Wait(Sync);
+                    if (dispatcher != Thread.CurrentThread) return;
                     deliver = pending.Dequeue();
                 }
                 deliver();

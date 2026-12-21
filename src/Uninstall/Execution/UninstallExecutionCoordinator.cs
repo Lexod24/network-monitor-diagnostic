@@ -5,7 +5,7 @@ namespace NetworkMonitorApp
     internal enum FailureStage { Validation, Preparing, Starting, Wrapping, Waiting, ReadingExitCode, Disposing }
     internal enum ExecutionReason { None, NotInTestList, ConfirmationInvalid, AnotherOperationActive, RevalidationFailed,
         RunnerFailed, UacCancelled, TimedOut, WaitingCancelled, Unconfirmed, CancelledBeforeLaunch, NotLaunched, Superseded,
-        InvalidOperationId, ReleasedByUser, LaunchAccepted }
+        InvalidOperationId, ReleasedByUser, LaunchAccepted, Closing }
 
     internal sealed class ExecutionResult
     {
@@ -76,9 +76,10 @@ namespace NetworkMonitorApp
                 if (token != null) token.Invalidate();
                 return new ExecutionResult(id, ExecutionReason.NotInTestList);
             }
-            var operation = UninstallOperationGate.TryEnter(id, cancel);
+            ExecutionReason refusal;
+            var operation = UninstallOperationGate.TryEnter(id, cancel, out refusal);
             if (operation == null)
-                return new ExecutionResult(id, ExecutionReason.AnotherOperationActive);
+                return new ExecutionResult(id, refusal);
             bool attempted = false;
             try
             {

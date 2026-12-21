@@ -26,6 +26,8 @@ namespace NetworkMonitorApp
         private enum Phase { Validating, Starting, PostStart }
         private static readonly object Sync = new object();
         private static UninstallOperationGate current;
+        internal static bool IsClosing { get { lock (Sync) return closingGate; } }
+        private static bool closingGate;
         private readonly Guid owner;
         private CancellationTokenSource cancellation;
         private bool releasedByUser, handedOff;
@@ -42,9 +44,18 @@ namespace NetworkMonitorApp
 
         internal static UninstallOperationGate TryEnter(Guid id, CancellationToken token)
         {
+            ExecutionReason reason;
+            return TryEnter(id, token, out reason);
+        }
+
+        internal static UninstallOperationGate TryEnter(Guid id, CancellationToken token, out ExecutionReason reason)
+        {
             lock (Sync)
             {
-                if (current != null || id == Guid.Empty) return null;
+                reason = closingGate ? ExecutionReason.Closing : id == Guid.Empty ?
+                    ExecutionReason.InvalidOperationId : current != null ?
+                    ExecutionReason.AnotherOperationActive : ExecutionReason.None;
+                if (reason != ExecutionReason.None) return null;
                 current = new UninstallOperationGate(id, token);
                 current.Move(UninstallOutcome.Validating);
                 return current;
@@ -96,7 +107,7 @@ namespace NetworkMonitorApp
         {
             lock (Sync)
             {
-                if (current != this || handedOff || cancellation == null || State == LaunchState.NotStarted)
+                if (current != this || handedOff || (!closingGate && cancellation == null) || State == LaunchState.NotStarted)
                     return false;
                 phase = Phase.PostStart;
                 handedOff = true;
@@ -112,6 +123,12 @@ namespace NetworkMonitorApp
             CancellationTokenSource source;
             lock (Sync)
             {
+                if (closingGate && current == this && owner == id && handedOff)
+                {
+                    if (latest.State != UninstallOutcome.WaitingCancelled)
+                        Move(UninstallOutcome.WaitingCancelled);
+                    return false;
+                }
                 if (current != this || owner != id || !handedOff || reviewing ||
                     (!releaseGate && cancellation == null)) return false;
                 if (!releaseGate) monitorEnded = true;
@@ -132,14 +149,20 @@ namespace NetworkMonitorApp
             lock (Sync)
             {
                 operation = current;
-                if (operation == null || operation.owner != id || operation.phase != Phase.PostStart)
+                if (closingGate || operation == null || operation.owner != id || operation.phase != Phase.PostStart)
                     return false;
                 operation.releasedByUser = true;
                 operation.Move(UninstallOutcome.ReleasedByUser);
                 source = operation.cancellation;
                 operation.cancellation = null;
             }
-            if (source == null) return true;
+            operation.CancelSource(source);
+            return true;
+        }
+
+        private void CancelSource(CancellationTokenSource source)
+        {
+            if (source == null) return;
             try { source.Cancel(); }
             catch (AggregateException errors)
             {
@@ -147,8 +170,30 @@ namespace NetworkMonitorApp
                     error is StackOverflowException || error is AccessViolationException ||
                     error is ThreadAbortException));
             }
-            finally { operation.DisposeSource(source); }
-            return true;
+            finally { DisposeSource(source); }
+        }
+
+        internal static void Close()
+        {
+            UninstallOperationGate operation;
+            CancellationTokenSource source;
+            lock (Sync)
+            {
+                if (closingGate) return;
+                closingGate = true;
+                listeners = null;
+                pending.Clear();
+                dispatcher = null;
+                Monitor.PulseAll(Sync);
+                operation = current;
+                if (operation == null) return;
+                // Claim the source under the lock. Never run cancellation callbacks under it.
+                source = operation.cancellation;
+                operation.cancellation = null;
+                if (!operation.handedOff || operation.monitorEnded)
+                    operation.Move(UninstallOutcome.WaitingCancelled);
+            }
+            operation.CancelSource(source);
         }
 
         internal static void ResetForTests()
@@ -157,6 +202,7 @@ namespace NetworkMonitorApp
             {
                 if (current != null && current.cancellation != null)
                     current.DisposeSource(current.cancellation);
+                closingGate = false;
                 current = null;
                 listeners = null;
                 pending.Clear();

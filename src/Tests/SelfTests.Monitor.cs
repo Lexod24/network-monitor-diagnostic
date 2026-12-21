@@ -125,6 +125,7 @@ namespace NetworkMonitorApp
             const UninstallOutcome yes = UninstallOutcome.Confirmed;
             const UninstallOutcome no = UninstallOutcome.Unconfirmed;
             TestJournal(results);
+            TestClosing(results);
             TestOperationStatus(results);
             var hour = new MonitorCase { ExitAt = 4500000 };
             check("passive hour", hour.Run("passive", yes, true) && hour.PassiveReads == 119 &&

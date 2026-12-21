@@ -4,7 +4,7 @@ using Outcome = NetworkMonitorApp.UninstallOutcome;
 
 namespace NetworkMonitorApp
 {
-    internal enum ReviewRefusal { None, MonitorActive, Unavailable }
+    internal enum ReviewRefusal { None, MonitorActive, Unavailable, Closing }
 
     internal sealed partial class UninstallOperationGate
     {
@@ -13,12 +13,12 @@ namespace NetworkMonitorApp
 
         internal static bool IsLatest(OperationStatus item)
         {
-            lock (Sync) return item.Generation == counter && Status(item.OperationId) == item;
+            lock (Sync) return !closingGate && item.Generation == counter && Status(item.OperationId) == item;
         }
 
         internal static bool Ready(OperationStatus item)
         {
-            lock (Sync) return current != null && current.latest == item && current.target != null &&
+            lock (Sync) return !closingGate && current != null && current.latest == item && current.target != null &&
                 current.monitorEnded && !current.reviewing;
         }
 
@@ -65,6 +65,11 @@ namespace NetworkMonitorApp
                 reason = ReviewRefusal.Unavailable;
                 lock (Sync)
                 {
+                    if (closingGate)
+                    {
+                        reason = ReviewRefusal.Closing;
+                        return false;
+                    }
                     if (current != gate || gate.Id != id || gate.target == null ||
                         closing.IsCancellationRequested || gate.reviewing) return false;
                     if (!gate.monitorEnded)
@@ -155,7 +160,7 @@ namespace NetworkMonitorApp
                 catch (Exception e) { if (Fatal(e)) throw; success = false; }
                 lock (Sync)
                 {
-                    if (current != gate) return;
+                    if (closingGate || current != gate) return;
                     var source = gate.cancellation;
                     gate.cancellation = null;
                     source.Dispose();

@@ -52,7 +52,7 @@ namespace NetworkMonitorApp
                 operation.Starting();
                 try
                 {
-                    if (operation.Token.IsCancellationRequested)
+                    if (UninstallOperationGate.IsClosing || operation.Token.IsCancellationRequested)
                     {
                         operation.NotStarted();
                         return new StartResult(ExecutionReason.CancelledBeforeLaunch);
