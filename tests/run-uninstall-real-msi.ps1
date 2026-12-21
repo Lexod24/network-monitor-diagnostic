@@ -7,13 +7,9 @@ if ($env:NSM_REAL_UNINSTALL -cne '1' -or $env:GITHUB_ACTIONS -cne 'true' -or
 foreach ($tool in 'candle.exe','light.exe') {
     $bin = Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (!$bin) { throw "Missing $tool (WiX 3.14.1.8722 required)" }
-    $version = (Get-Item $bin.Source).VersionInfo.FileVersionRaw
-    if (!$version) {
-        $v = (Get-Item $bin.Source).VersionInfo
-        $version = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart).$($v.FilePrivatePart)"
-    }
-    Write-Output "$tool $version"
-    if ("$version" -ne '3.14.1.8722') { throw "Expected $tool 3.14.1.8722" }
+    $banner = & $bin.Source '-?' | Select-Object -First 1
+    Write-Output "$tool $banner"
+    if ($banner -notmatch '\bversion\s+3\.14\.1\.8722\b') { throw "Expected $tool 3.14.1.8722" }
 }
 $dir = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $dir)
