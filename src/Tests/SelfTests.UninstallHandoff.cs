@@ -74,12 +74,17 @@ namespace NetworkMonitorApp
             }
 
             var clock = new FakeUninstallProcessRunner();
-            var timer = UninstallOperationGate.TryEnter(Guid.NewGuid(), CancellationToken.None);
+            var stop = new CancellationTokenSource();
+            var timer = UninstallOperationGate.TryEnter(Guid.NewGuid(), stop.Token);
             timer.Started();
             var slow = new DelayedChild(clock);
-            check("monotonic deadline", ProcessWatcher.Wait(slow, timer, clock, TimeSpan.Zero) == ExecutionReason.TimedOut &&
-                slow.Waits == 1 && slow.Disposals == 0);
-            slow.Dispose();
+            timer.HandOff();
+            bool retained = false;
+            var probe = new WatchProbe { Stop = stop, AtTimeout = () => retained = slow.Waits == 1 && slow.Disposals == 0 };
+            var timed = probe.Observe(new UninstallHandoff(timer.Id, PlanKind.Exe, slow, TimeSpan.Zero,
+                timer, ExecutionReason.None, null), clock);
+            check("monotonic deadline", timed.State == UninstallOutcome.TimedOut && retained && slow.Waits == 1);
+            stop.Dispose();
             check("owner disposes", slow.Disposals == 1);
             UninstallOperationGate.ResetForTests();
 

@@ -71,7 +71,7 @@ namespace NetworkMonitorApp
                 var child = h.Child;
                 OperationStatus result;
                 try { result = Observe(h, ref child); }
-                finally { if (child != null) child.Dispose(); }
+                finally { if (child != null) CloseChild(h, child); }
                 if (h.Operation.Token.IsCancellationRequested || !h.Operation.IsCurrent) result = Cancelled(h);
                 confirmed = h.Operation.TryPublish(h.OperationId, h.Operation.Generation, result) &&
                     result.State == UninstallOutcome.Confirmed;
@@ -79,11 +79,23 @@ namespace NetworkMonitorApp
             catch (Exception e)
             {
                 if (Fatal(e)) throw;
+                h.Operation.Failed(MonitorFailure.Observation, null, e);
                 var error = Snapshot(h, UninstallOutcome.Unconfirmed, reason: "MonitorError");
                 h.Operation.TryPublish(h.OperationId, h.Operation.Generation, error);
                 Log(h);
             }
             finally { h.Operation.Complete(h.OperationId, confirmed); }
+        }
+
+        private void CloseChild(UninstallHandoff h, IStartedUninstaller child)
+        {
+            try { child.Dispose(); }
+            catch (Exception e)
+            {
+                if (Fatal(e)) throw;
+                h.Operation.Failed(MonitorFailure.Dispose, FailureStage.Disposing, e);
+                Log(h);
+            }
         }
 
         private void Log(UninstallHandoff h)
@@ -124,7 +136,15 @@ namespace NetworkMonitorApp
             var reason = "NotConfirmed";
             while (!token.IsCancellationRequested)
             {
-                if (child != null && child.WaitForExit(500))
+                bool ended;
+                try { ended = child != null && child.WaitForExit(500); }
+                catch (Exception e)
+                {
+                    if (Fatal(e)) throw;
+                    gate.Failed(MonitorFailure.Wait, FailureStage.Waiting, e);
+                    throw;
+                }
+                if (ended)
                 {
                     if (token.IsCancellationRequested) break;
                     process = ProcessState.Exited;
@@ -133,22 +153,20 @@ namespace NetworkMonitorApp
                     if (deadline < grace) deadline = grace;
                     var exited = child;
                     child = null;
-                    try
+                    try { code = exited.ExitCode; }
+                    catch (Exception e)
                     {
-                        try { code = exited.ExitCode; }
-                        catch (Exception e) { if (Fatal(e)) throw; }
+                        if (Fatal(e)) throw;
+                        gate.Failed(MonitorFailure.ExitCode, FailureStage.ReadingExitCode, e);
                     }
-                    finally
-                    {
-                        try { exited.Dispose(); }
-                        catch (Exception e) { if (Fatal(e)) throw; Log(h); }
-                    }
+                    finally { CloseChild(h, exited); }
                 }
                 if (token.IsCancellationRequested || !h.Operation.IsCurrent) break;
                 var now = clock.Now;
                 if (process == ProcessState.Running && now >= deadline && !passive)
                 {
                     passive = true;
+                    next = now + TimeSpan.FromSeconds(30);
                     gate.TryPublish(h.OperationId, gate.Generation, Snapshot(h, UninstallOutcome.TimedOut, process));
                 }
                 if (token.IsCancellationRequested) break;
@@ -160,7 +178,7 @@ namespace NetworkMonitorApp
                     var observed = clock.Now;
                     if (token.IsCancellationRequested || !h.Operation.IsCurrent) break;
                     var state = confirmer.Observe(observed, process, key, product);
-                    next = observed + TimeSpan.FromSeconds(2);
+                    next = observed + TimeSpan.FromSeconds(passive && child != null ? 30 : 2);
                     Func<UninstallOutcome, OperationStatus> sample = outcome =>
                         new OperationStatus(gate, Snapshot(h, outcome).Sequence, outcome, process, key,
                             product, confirmer.Count, observed, code);

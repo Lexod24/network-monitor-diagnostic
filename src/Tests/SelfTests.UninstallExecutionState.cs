@@ -32,6 +32,13 @@ namespace NetworkMonitorApp
                 var result = ExecuteWith(s, id, runner);
                 check("stage " + stage + " " + code, result.Stage == (stage == "start" ? FailureStage.Starting :
                     stage == "wrap" ? FailureStage.Wrapping : FailureStage.Waiting));
+                if (stage == "wait")
+                {
+                    var failure = UninstallOperationGate.Status(id);
+                    check("snapshot wait " + code, failure.MonitorFailure == MonitorFailure.Wait &&
+                        failure.FailureStage == FailureStage.Waiting && failure.NativeErrorCode == code &&
+                        failure.State == UninstallOutcome.Unconfirmed && !failure.CanScanLeftovers);
+                }
                 bool uac = stage == "start" && code == 1223;
                 var state = uac ? LaunchState.NotStarted : stage == "start" ? LaunchState.Unknown : LaunchState.Started;
                 check(stage + " " + code, result.OperationId == id && result.State == state &&
@@ -127,7 +134,12 @@ namespace NetworkMonitorApp
                 var id = UninstallOperationId.Create();
                 var runner = new WindowsUninstallProcessRunner(info => new ExitProbe { Code = code });
                 var result = ExecuteWith(scenario, id, runner);
-                bool started = result.State == LaunchState.Started;
+                var snapshot = UninstallOperationGate.Status(id);
+                bool started = result.State == LaunchState.Started && snapshot.ProcessState == ProcessState.Exited;
+                if (code < 0)
+                    check("diagnostics " + code, snapshot.NativeErrorCode == (code == -2 ? (int?)null : 1223) &&
+                        snapshot.DisposeFailed == (code == -3) && snapshot.ExitCodeReadFailed == (code != -3) &&
+                        (code == -3 || snapshot.ExitCode == null));
                 if (code >= 0)
                     check("exit " + code, started && result.Reason == ExecutionReason.None && result.ExitCode == code);
                 else
@@ -193,22 +205,21 @@ namespace NetworkMonitorApp
             if (immediate.OperationId != id || h.OperationId != id || immediate.State != h.Operation.State ||
                 immediate.NativeErrorCode != h.Operation.NativeErrorCode || immediate.Stage != h.Operation.Stage)
                 throw new InvalidOperationException("Inconsistent handoff");
-            var reason = h.StartReason;
-            try
+            if (h.Child == null)
             {
-                if (h.Child != null)
-                    reason = ProcessWatcher.Wait(h.Child, h.Operation, s.Case.Runner, h.ReturnedAt);
-            }
-            finally
-            {
-                try { if (h.Child != null) h.Child.Dispose(); }
-                catch (Win32Exception)
-                {
-                    h.Operation.Stage = FailureStage.Disposing;
-                    reason = ExecutionReason.RunnerFailed;
-                }
                 monitor.Complete(id, false);
+                return new ExecutionResult(id, h.StartReason, operation: h.Operation);
             }
+            var status = new WatchProbe { Stop = s.Cancel }.Observe(h, s.Case.Runner);
+            if (status.OperationId != id || status.Generation != h.Operation.Generation || !h.Operation.IsCurrent)
+                throw new InvalidOperationException("Lost ownership");
+            var reason = status.State == UninstallOutcome.TimedOut ? ExecutionReason.TimedOut :
+                status.State == UninstallOutcome.WaitingCancelled ? ExecutionReason.WaitingCancelled :
+                status.MonitorFailure != MonitorFailure.None ? ExecutionReason.RunnerFailed :
+                status.ProcessState == ProcessState.Exited ? ExecutionReason.None : ExecutionReason.Unconfirmed;
+            h.Operation.Stage = status.FailureStage ?? h.Operation.Stage;
+            h.Operation.NativeErrorCode = status.NativeErrorCode;
+            h.Operation.ExitCode = status.ExitCode;
             return new ExecutionResult(id, reason, operation: h.Operation);
         }
 
